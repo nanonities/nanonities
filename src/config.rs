@@ -59,7 +59,7 @@ pub struct ShiftCfg {
     pub min_words: Option<usize>,
     pub same_above: Option<f32>,
     pub window: Option<usize>,
-    /// A new subject goes under a nitty of the current path only when it is
+    /// A new subject goes under a nitty of the tree only when it is
     /// at least this similar; else it opens at the top.
     pub place_above: Option<f32>,
     /// A new channel's nitty joins the nearest group of channels only when

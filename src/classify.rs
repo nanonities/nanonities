@@ -170,12 +170,12 @@ pub fn scores(message: &str, texts: &[String]) -> Result<Vec<f32>> {
     Ok(rest.iter().map(|t| cosine(t, line)).collect())
 }
 
-/// Where a new subject goes: under the most similar nitty of `path`
-/// (channel first, current last), the deeper one on a tie, or at the top
+/// Where a new subject goes: under the most similar of `candidates`, the
+/// later one on a tie (callers list them shallow first), or at the top
 /// (`None`) when none reaches `above`.
-pub fn place(path: &[(u32, f32)], above: f32) -> Option<u32> {
+pub fn place(candidates: &[(u32, f32)], above: f32) -> Option<u32> {
     let mut best: Option<(u32, f32)> = None;
-    for &(id, s) in path {
+    for &(id, s) in candidates {
         if s >= above && best.is_none_or(|(_, b)| s >= b) {
             best = Some((id, s));
         }
@@ -253,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_subject_goes_under_the_most_similar_on_the_path_or_on_top() {
+    fn a_new_subject_goes_under_the_most_similar_or_on_top() {
         assert_eq!(place(&[(1, 0.5), (4, 0.7), (9, 0.3)], 0.4), Some(4));
         assert_eq!(place(&[(1, 0.6), (4, 0.6)], 0.4), Some(4), "a tie goes deeper");
         assert_eq!(place(&[(1, 0.2), (4, 0.39)], 0.4), None);

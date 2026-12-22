@@ -425,21 +425,19 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<u32> {
     Ok(child.id)
 }
 
-/// The parent of a new subject: the most similar nitty on the current path,
-/// from the channel down to `n`, or none (the top). Placement follows
-/// meaning, not where the line was typed. Without the model it stays under
-/// `n`, as before.
+/// The parent of a new subject: the most similar nitty anywhere in the tree,
+/// or none (the top) when nothing reaches `[shift] place_above`. Placement
+/// follows meaning, not where the line was typed; the match only decides
+/// where the new nitty sits. Without the model it stays under `n`.
 pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u32> {
-    let mut path = Vec::new();
-    for id in n.ancestors.iter().copied().chain([n.id]) {
-        let Ok(a) = ctx.store.get(id) else { continue };
-        path.push((id, classify::about(&a.meta.title, &a.seed)));
-    }
-    let texts: Vec<String> = path.iter().map(|(_, t)| t.clone()).collect();
+    let Ok(mut all) = ctx.store.all() else { return Some(n.id) };
+    // Shallow first, then by id: a tie goes to the deeper, then the newer.
+    all.sort_by_key(|a| (a.level(), a.id));
+    let texts: Vec<String> = all.iter().map(|a| classify::about(&a.meta.title, &a.seed)).collect();
     let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
     match classify::scores(message, &texts) {
         Ok(scores) => {
-            let scored: Vec<(u32, f32)> = path.iter().map(|(id, _)| *id).zip(scores).collect();
+            let scored: Vec<(u32, f32)> = all.iter().map(|a| a.id).zip(scores).collect();
             classify::place(&scored, above)
         }
         Err(_) => Some(n.id),
