@@ -122,7 +122,7 @@ fn the_claude_hook_blocks_a_new_subject() {
 }
 
 /// Needs `minishlab/blink-8M`. A new subject goes under the most similar
-/// nitty on the current path, or at the top.
+/// nitty anywhere in the tree, or at the top.
 #[test]
 #[ignore]
 fn a_new_subject_is_placed_by_meaning() {
@@ -134,6 +134,11 @@ fn a_new_subject_is_placed_by_meaning() {
     assert_eq!(shift::placement(ctx, &here, "what should I cook for dinner tonight with pasta"), None);
     let p = shift::placement(ctx, &here, "make the parser recover from a missing semicolon in match arms");
     assert_eq!(p, Some(1), "the parser channel, not the lexer benchmark");
+    // Off the current path: another channel's child is found too.
+    store.create(None, "Weekly meal planning", "plan the meals of the week").unwrap();
+    let pasta = store.create(Some(4), "Pasta recipes for dinner", "cook pasta with tomatoes for dinner").unwrap();
+    let p = shift::placement(ctx, &here, "what should I cook for dinner tonight with pasta");
+    assert_eq!(p, Some(pasta.id), "the pasta nitty, in another channel");
 }
 
 /// Over budget, a line on the same subject waits, the session is asked for
