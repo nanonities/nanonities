@@ -1,0 +1,452 @@
+//! Nitties and their files.
+//!
+//! One folder per nitty, nested as the tree: `.nanonities/nitties/1/4/9/`.
+//! A folder is named by the nitty's id, a sequence number for the whole
+//! project; its depth is the level, with no limit: 1 a channel, 2 a
+//! message, 3 and deeper a thread reply. Each folder holds:
+//! - `nitty.md`: TOML front matter between `+++` lines, then the seed;
+//! - `AGENTS.md`: the summary for everything below, written by sessions;
+//! - `return.md`: written by the session, when it is asked to close;
+//! - `log.md`: only appended to: the seed, the events, every return.
+
+use crate::clock;
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+pub const DIR: &str = ".nanonities";
+pub const NITTY: &str = "nitty.md";
+pub const AGENTS: &str = "AGENTS.md";
+pub const RETURN: &str = "return.md";
+pub const LOG: &str = "log.md";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum State {
+    /// A title and a seed, no session yet.
+    Proposed,
+    /// Has a session.
+    Open,
+    /// Closed, with or without a return. Writing in it reopens it.
+    Closed,
+}
+
+impl State {
+    pub fn mark(self) -> &'static str {
+        match self {
+            State::Proposed => "·",
+            State::Open => "▶",
+            State::Closed => "✓",
+        }
+    }
+}
+
+/// The front matter of `nitty.md`. The id and the parent are not stored:
+/// they are the folder's name and its parent folder.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Meta {
+    pub title: String,
+    pub state: State,
+    pub created: String,
+    /// Pinned when the session starts: a session belongs to one harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub llm: Option<String>,
+    /// The session id, set when the nitty is first opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Nitty {
+    pub id: u32,
+    /// Ids from the channel down to the parent; empty for a channel.
+    pub ancestors: Vec<u32>,
+    pub meta: Meta,
+    pub seed: String,
+    /// The nitty's folder.
+    pub dir: PathBuf,
+}
+
+impl Nitty {
+    pub fn level(&self) -> usize {
+        self.ancestors.len() + 1
+    }
+
+    pub fn parent(&self) -> Option<u32> {
+        self.ancestors.last().copied()
+    }
+
+    pub fn file(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    /// The return the session wrote, if any.
+    pub fn read_return(&self) -> Result<Option<String>> {
+        let path = self.file(RETURN);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
+    }
+
+    fn render(&self) -> Result<String> {
+        let front = toml::to_string(&self.meta)?;
+        Ok(format!("+++\n{front}+++\n\n{}\n", self.seed.trim()))
+    }
+
+    fn parse(text: &str, id: u32, ancestors: Vec<u32>, dir: PathBuf) -> Result<Nitty> {
+        let ctx = || dir.join(NITTY).display().to_string();
+        let rest = text.strip_prefix("+++\n").with_context(|| format!("{}: no front matter", ctx()))?;
+        let (front, seed) = rest
+            .split_once("\n+++\n")
+            .with_context(|| format!("{}: front matter not closed", ctx()))?;
+        let meta: Meta = toml::from_str(front).with_context(ctx)?;
+        Ok(Nitty { id, ancestors, meta, seed: seed.trim().to_string(), dir })
+    }
+}
+
+/// The nitties of one project, under `<root>/.nanonities/`.
+pub struct Store {
+    pub root: PathBuf,
+}
+
+impl Store {
+    /// The nearest folder at or above `start` that holds `.nanonities/`.
+    pub fn find(start: &Path) -> Result<Store> {
+        for dir in start.ancestors() {
+            if dir.join(DIR).is_dir() {
+                return Ok(Store { root: dir.to_path_buf() });
+            }
+        }
+        bail!("no {DIR}/ here or above; run `n8s init` at the project's root")
+    }
+
+    /// Creates `.nanonities/` at `root`; it ignores itself in git.
+    pub fn init(root: &Path) -> Result<Store> {
+        let store = Store { root: root.to_path_buf() };
+        fs::create_dir_all(store.nitties_dir())?;
+        write_if_missing(&store.dir().join(".gitignore"), "*\n")?;
+        write_if_missing(&store.config_path(), PROJECT_CONFIG)?;
+        Ok(store)
+    }
+
+    pub fn dir(&self) -> PathBuf {
+        self.root.join(DIR)
+    }
+
+    pub fn nitties_dir(&self) -> PathBuf {
+        self.dir().join("nitties")
+    }
+
+    pub fn config_path(&self) -> PathBuf {
+        self.dir().join("config.toml")
+    }
+
+    /// Every nitty, by id.
+    pub fn all(&self) -> Result<Vec<Nitty>> {
+        let mut out = Vec::new();
+        walk(&self.nitties_dir(), &[], &mut out)?;
+        out.sort_by_key(|n| n.id);
+        Ok(out)
+    }
+
+    pub fn get(&self, id: u32) -> Result<Nitty> {
+        self.all()?.into_iter().find(|n| n.id == id).with_context(|| format!("no nitty {id}"))
+    }
+
+    pub fn save(&self, n: &Nitty) -> Result<()> {
+        let path = n.file(NITTY);
+        fs::write(&path, n.render()?).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// A new nitty in state `proposed`: a channel without a parent, else a
+    /// child of `parent`, at any depth.
+    pub fn create(&self, parent: Option<u32>, title: &str, seed: &str) -> Result<Nitty> {
+        // Ids are unique across the whole tree, so creation is serialised.
+        let lock = fs::File::create(self.dir().join("lock"))?;
+        lock.lock()?;
+        let (ancestors, base) = match parent {
+            None => (Vec::new(), self.nitties_dir()),
+            Some(p) => {
+                let p = self.get(p)?;
+                let mut a = p.ancestors.clone();
+                a.push(p.id);
+                (a, p.dir)
+            }
+        };
+        let id = self.all()?.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let dir = base.join(id.to_string());
+        fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        let seed = if seed.trim().is_empty() { title } else { seed };
+        let n = Nitty {
+            id,
+            ancestors,
+            meta: Meta {
+                title: title.trim().to_string(),
+                state: State::Proposed,
+                created: clock::now(),
+                harness: None,
+                llm: None,
+                session: None,
+            },
+            seed: seed.trim().to_string(),
+            dir,
+        };
+        self.save(&n)?;
+        log(&n, "created", Some(&n.seed))?;
+        Ok(n)
+    }
+
+    /// A proposal gets its session: `proposed` becomes `open`.
+    pub fn start(&self, id: u32, session: &str, harness: &str, llm: Option<&str>) -> Result<Nitty> {
+        let mut n = self.get(id)?;
+        if n.meta.state != State::Proposed {
+            bail!("nitty {id} already has a session");
+        }
+        n.meta.state = State::Open;
+        n.meta.session = Some(session.to_string());
+        n.meta.harness = Some(harness.to_string());
+        n.meta.llm = llm.map(str::to_string);
+        self.save(&n)?;
+        log(&n, &format!("opened: {harness}, session {session}"), None)?;
+        Ok(n)
+    }
+
+    /// Closes a nitty, with the return the session wrote if there is one.
+    /// The return is copied into the log; `return.md` stays while closed.
+    pub fn close(&self, id: u32) -> Result<Nitty> {
+        let mut n = self.get(id)?;
+        if n.meta.state != State::Open {
+            bail!("nitty {id} is not open");
+        }
+        n.meta.state = State::Closed;
+        self.save(&n)?;
+        match n.read_return()? {
+            Some(ret) => log(&n, "closed", Some(&ret))?,
+            None => log(&n, "closed without a return", None)?,
+        }
+        Ok(n)
+    }
+
+    /// Writing in a closed nitty reopens it: the same session resumes. The
+    /// last return is already in the log, so `return.md` is removed: while
+    /// open, its presence means the session has written a new one.
+    pub fn reopen(&self, id: u32) -> Result<Nitty> {
+        let mut n = self.get(id)?;
+        if n.meta.state != State::Closed || n.meta.session.is_none() {
+            bail!("nitty {id} is not a closed nitty with a session");
+        }
+        n.meta.state = State::Open;
+        self.save(&n)?;
+        let ret = n.file(RETURN);
+        if ret.exists() {
+            fs::remove_file(&ret)?;
+        }
+        log(&n, "reopened", None)?;
+        Ok(n)
+    }
+
+    /// Continue: a new nitty seeded with a closed nitty's return, as its
+    /// child.
+    pub fn continue_from(&self, id: u32, title: Option<&str>) -> Result<Nitty> {
+        let n = self.get(id)?;
+        if n.meta.state != State::Closed {
+            bail!("nitty {id} is not closed");
+        }
+        let ret = n.read_return()?.with_context(|| format!("nitty {id} closed without a return"))?;
+        let title = title.map(str::to_string).unwrap_or_else(|| format!("{} (continued)", n.meta.title));
+        let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.meta.title);
+        self.create(Some(n.id), &title, &seed)
+    }
+
+    /// The first user message of a nitty's session: a fixed header, then the
+    /// seed. The header never starts with `@`, which pi reads as a file.
+    pub fn first_message(&self, n: &Nitty) -> String {
+        let mut out = format!(
+            "[nanonities] nitty {}: {}\nReturn file: {}\n",
+            n.id,
+            n.meta.title,
+            n.file(RETURN).display()
+        );
+        let mut dir = self.nitties_dir();
+        let mut summaries = Vec::new();
+        for a in &n.ancestors {
+            dir = dir.join(a.to_string());
+            let path = dir.join(AGENTS);
+            if path.exists() {
+                summaries.push(path);
+            }
+        }
+        if !summaries.is_empty() {
+            out.push_str("Read first, the summaries above this nitty:\n");
+            for s in summaries {
+                out.push_str(&format!("- {}\n", s.display()));
+            }
+        }
+        out.push('\n');
+        out.push_str(&n.seed);
+        out
+    }
+}
+
+/// Collects the nitties in `dir` and below; `ancestors` are the ids above it.
+fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+            continue;
+        };
+        let sub = entry.path();
+        let file = sub.join(NITTY);
+        if !file.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
+        out.push(Nitty::parse(&text, id, ancestors.to_vec(), sub.clone())?);
+        let mut below = ancestors.to_vec();
+        below.push(id);
+        walk(&sub, &below, out)?;
+    }
+    Ok(())
+}
+
+/// Appends one event to the nitty's `log.md`.
+fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
+    let path = n.file(LOG);
+    let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut entry = format!("## {} {event}\n\n", clock::now());
+    if let Some(body) = body {
+        entry.push_str(body.trim());
+        entry.push_str("\n\n");
+    }
+    f.write_all(entry.as_bytes()).with_context(|| format!("writing {}", path.display()))
+}
+
+const PROJECT_CONFIG: &str = "\
+# Project layer: overrides the global layer, key by key; a nitty overrides it.
+# harness = \"pi\"                 # pi | claude
+# llm = \"anthropic/claude-sonnet-5-6\"
+# focus_key = \"M-s\"            # moves between the sidebar and the session
+# [commands]
+# pi = \"pi\"
+";
+
+fn write_if_missing(path: &Path, text: &str) -> Result<()> {
+    if !path.exists() {
+        fs::write(path, text)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn a_nitty_round_trips() {
+        let (_d, store) = store();
+        let n = store.create(None, "Root topic", "Start here.\n\nTwo lines.").unwrap();
+        assert_eq!((n.id, n.level(), n.meta.state), (1, 1, State::Proposed));
+        assert!(n.dir.ends_with("nitties/1"));
+        assert_eq!(store.get(1).unwrap(), n);
+        let log = fs::read_to_string(n.file(LOG)).unwrap();
+        assert!(log.contains("created\n\nStart here."));
+    }
+
+    #[test]
+    fn folders_nest_as_the_tree_and_ids_are_global() {
+        let (_d, store) = store();
+        store.create(None, "channel", "").unwrap();
+        store.create(None, "other channel", "").unwrap();
+        let msg = store.create(Some(1), "message", "").unwrap();
+        let reply = store.create(Some(3), "reply", "").unwrap();
+        assert_eq!((msg.id, msg.level()), (3, 2));
+        assert_eq!((reply.id, reply.ancestors.clone()), (4, vec![1, 3]));
+        assert!(reply.dir.ends_with("nitties/1/3/4"));
+        assert_eq!(reply.seed, "reply");
+        assert!(store.create(Some(9), "no parent", "").is_err());
+        let ids: Vec<u32> = store.all().unwrap().iter().map(|n| n.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn start_close_reopen() {
+        let (_d, store) = store();
+        store.create(None, "t", "").unwrap();
+        assert!(store.close(1).is_err());
+        let n = store.start(1, "S", "pi", None).unwrap();
+        assert_eq!((n.meta.state, n.meta.session.as_deref()), (State::Open, Some("S")));
+        assert!(store.start(1, "T", "pi", None).is_err());
+
+        fs::write(n.file(RETURN), "- Decided: x\n").unwrap();
+        let n = store.close(1).unwrap();
+        assert_eq!(n.meta.state, State::Closed);
+        assert_eq!(n.read_return().unwrap().as_deref(), Some("- Decided: x"));
+
+        let n = store.reopen(1).unwrap();
+        assert_eq!(n.meta.state, State::Open);
+        assert_eq!(n.read_return().unwrap(), None);
+        store.close(1).unwrap();
+        let log = fs::read_to_string(n.file(LOG)).unwrap();
+        assert!(log.contains("closed\n\n- Decided: x"));
+        assert!(log.contains("reopened"));
+        assert!(log.contains("closed without a return"));
+    }
+
+    #[test]
+    fn continue_is_a_child_at_any_depth() {
+        let (_d, store) = store();
+        for (parent, title) in [(None, "a"), (Some(1), "b"), (Some(2), "c")] {
+            let n = store.create(parent, title, "").unwrap();
+            store.start(n.id, "S", "pi", None).unwrap();
+            fs::write(n.file(RETURN), format!("return of {title}")).unwrap();
+            store.close(n.id).unwrap();
+        }
+        let next = store.continue_from(1, None).unwrap();
+        assert_eq!((next.parent(), next.meta.title.as_str()), (Some(1), "a (continued)"));
+        assert!(next.seed.ends_with("return of a"));
+        let next = store.continue_from(3, Some("c2")).unwrap();
+        assert_eq!((next.parent(), next.level()), (Some(3), 4));
+        let deeper = store.create(Some(next.id), "d", "").unwrap();
+        let read = store.get(deeper.id).unwrap();
+        assert_eq!((read.level(), read.ancestors), (5, vec![1, 2, 3, next.id]));
+    }
+
+    #[test]
+    fn the_first_message_points_to_the_summaries_above() {
+        let (_d, store) = store();
+        store.create(None, "channel", "").unwrap();
+        store.create(Some(1), "message", "").unwrap();
+        let reply = store.create(Some(2), "reply", "Do the thing.").unwrap();
+        fs::write(store.nitties_dir().join("1").join(AGENTS), "summary").unwrap();
+        let m = store.first_message(&reply);
+        assert!(m.starts_with("[nanonities] nitty 3: reply\nReturn file: "));
+        assert!(m.contains("nitties/1/2/3/return.md\n"));
+        assert!(m.contains("nitties/1/AGENTS.md\n"));
+        assert!(!m.contains("nitties/1/2/AGENTS.md"));
+        assert!(m.ends_with("\n\nDo the thing."));
+    }
+
+    #[test]
+    fn find_walks_up() {
+        let (dir, _store) = store();
+        let sub = dir.path().join("a/b");
+        fs::create_dir_all(&sub).unwrap();
+        assert_eq!(Store::find(&sub).unwrap().root, dir.path());
+    }
+}

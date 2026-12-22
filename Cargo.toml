@@ -1,0 +1,26 @@
+[package]
+name = "nanonities"
+version = "0.1.0"
+edition = "2024"
+description = "A tree of short LLM agent sessions: one topic per session, a return to continue from"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/humanetes-com/nanonities"
+readme = "README.md"
+
+[[bin]]
+name = "n8s"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+libc = "0.2.192"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.145"
+toml = "1.2.3"
+uuid = { version = "1.29.3", features = ["v4"] }
+model2vec-rs = "0.6.1"
+
+[dev-dependencies]
+tempfile = "3.27.0"

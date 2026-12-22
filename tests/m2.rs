@@ -1,0 +1,206 @@
+//! M2 end to end: the sidebar, driven with tmux keys on a private server,
+//! with the fake harness in place of pi (see `common`).
+
+mod common;
+
+use common::{Env, args, wait_for};
+use nanonities::nitty::{RETURN, State};
+use nanonities::run;
+use std::process::Command;
+
+fn tmux(env: &Env, args: &[&str]) -> String {
+    let out = Command::new("tmux").args(["-S", &env.server.0]).args(args).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim_end().to_string()
+}
+
+fn main_pane(env: &Env) -> String {
+    env.ctx.tmux.workspace().unwrap().unwrap().main
+}
+
+fn sidebar(env: &Env) -> String {
+    env.ctx.tmux.workspace().unwrap().unwrap().sidebar
+}
+
+fn screen(env: &Env, pane: &str) -> String {
+    env.ctx.tmux.capture(pane).unwrap()
+}
+
+fn shown(env: &Env, id: u32) -> bool {
+    env.ctx.tmux.pane_of(id).unwrap().is_some_and(|p| p.id == main_pane(env))
+}
+
+/// Moves the sidebar's cursor (`›`) to the row with `title`.
+fn select(env: &Env, title: &str) {
+    let side = sidebar(env);
+    let row = |what: &dyn Fn(&str) -> bool| screen(env, &side).lines().position(|l| what(l));
+    wait_for(&format!("row {title}"), || row(&|l| l.contains(title)).is_some());
+    let at = row(&|l| l.starts_with('›')).expect("a cursor");
+    let to = row(&|l| l.contains(title)).unwrap();
+    let key = if to > at { "j" } else { "k" };
+    for _ in 0..at.abs_diff(to) {
+        env.ctx.tmux.keys(&side, &[key]).unwrap();
+    }
+    wait_for(&format!("the cursor on {title}"), || row(&|l| l.starts_with('›') && l.contains(title)).is_some());
+}
+
+fn state(env: &Env, id: u32) -> State {
+    env.ctx.store.get(id).unwrap().meta.state
+}
+
+#[test]
+fn the_sidebar_drives_the_workspace() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let t = &ctx.tmux;
+
+    // The workspace: the sidebar, 30 columns wide, beside a blank main area;
+    // n8s's own settings, with the focus key and no prefix.
+    let ws = run::workspace(ctx).unwrap();
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", &ws.sidebar, "#{pane_width}"]), "30");
+    let keys = tmux(&env, &["list-keys", "-T", "root"]);
+    for k in ["M-s", "M-S-Left", "M-S-Right", "M-S-Up", "M-S-Down", "M-N", "M-X", "M-C", "M-H", "M-S"] {
+        assert!(keys.contains(&format!(" {k} ")), "{k} in {keys}");
+    }
+    // The global keys reach the sidebar as the left pane, the main area as
+    // the right one.
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{left}", "#{pane_id}"]), ws.sidebar);
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{right}", "#{pane_id}"]), ws.main);
+    assert_eq!(tmux(&env, &["show-options", "-gv", "prefix"]), "None");
+    assert_eq!(run::workspace(ctx).unwrap(), ws, "a second call joins the same workspace");
+
+    // First run: what the user types becomes the first channel, started at
+    // once and shown in the main area.
+    wait_for("the first-channel input", || screen(&env, &ws.sidebar).contains("Start a channel"));
+    t.type_line(&ws.sidebar, "First topic").unwrap();
+    wait_for("nitty 1 shown", || store.all().unwrap().len() == 1 && shown(&env, 1));
+    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    assert!(args(store, 1).last().unwrap().ends_with("\n\nFirst topic"));
+    assert_eq!(state(&env, 1), State::Open);
+
+    // N: a second channel takes the main area; the first keeps running.
+    t.keys(&ws.sidebar, &["N"]).unwrap();
+    t.type_line(&ws.sidebar, "Second topic").unwrap();
+    wait_for("nitty 2 shown", || store.all().unwrap().len() == 2 && shown(&env, 2));
+    assert_eq!(t.live().unwrap().keys().copied().collect::<Vec<_>>(), [1, 2]);
+
+    // Alt+Shift+n, as tmux forwards it: a message under the shown nitty;
+    // twice, a channel instead; esc cancels.
+    t.keys(&ws.sidebar, &["M-N"]).unwrap();
+    wait_for("the message input", || screen(&env, &ws.sidebar).contains("New message in Second topic"));
+    t.keys(&ws.sidebar, &["M-N"]).unwrap();
+    wait_for("the channel input", || screen(&env, &ws.sidebar).contains("New channel"));
+    t.keys(&ws.sidebar, &["Escape"]).unwrap();
+    wait_for("no input", || !screen(&env, &ws.sidebar).contains("New channel"));
+
+    // n: a message in the selected channel.
+    t.keys(&ws.sidebar, &["n"]).unwrap();
+    t.type_line(&ws.sidebar, "A message").unwrap();
+    wait_for("nitty 3 shown", || store.all().unwrap().len() == 3 && shown(&env, 3));
+    assert_eq!(store.get(3).unwrap().parent(), Some(2));
+    wait_for("the fake of 3", || !args(store, 3).is_empty());
+
+    // Moving the cursor shows the nitty; the keyboard stays in the sidebar.
+    // Enter (or →) gives it the keyboard. The others stay where they were.
+    t.select(&ws.sidebar).unwrap();
+    select(&env, "First topic");
+    wait_for("nitty 1 shown again", || shown(&env, 1));
+    let active = |p: &str| tmux(&env, &["display-message", "-p", "-t", p, "#{pane_active}"]) == "1";
+    assert!(active(&ws.sidebar));
+    wait_for("the sidebar shows it has the keyboard", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| l.contains('\u{258c}')));
+    t.keys(&ws.sidebar, &["Right"]).unwrap();
+    wait_for("the main area focused", || active(&main_pane(&env)));
+    wait_for("the sidebar shows the keyboard left", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| !l.contains('\u{258c}')));
+    // Alt+Shift+↑/↓ from the main area, as tmux forwards it: the next nitty is
+    // shown and keeps the keyboard.
+    let last = screen(&env, &ws.sidebar).lines().filter(|l| l.contains('#') || l.starts_with("   ")).last().unwrap().contains("First topic");
+    let (go, back) = if last { ("Up", "Down") } else { ("Down", "Up") };
+    t.keys(&ws.sidebar, &[go]).unwrap();
+    wait_for("another nitty shown", || !shown(&env, 1));
+    assert!(active(&main_pane(&env)) && !active(&ws.sidebar));
+    t.keys(&ws.sidebar, &[back]).unwrap();
+    wait_for("nitty 1 back", || shown(&env, 1));
+    t.select(&ws.sidebar).unwrap();
+    assert_eq!(t.live().unwrap().len(), 3);
+
+    // x on a channel is refused.
+    t.keys(&ws.sidebar, &["x"]).unwrap();
+    wait_for("the refusal", || screen(&env, &ws.sidebar).contains("channel is not closed"));
+
+    // x once: after the double-press window, the closing prompt; the return
+    // is written; x again closes. Another nitty took the main area, so the
+    // pane is hidden and is ended.
+    select(&env, "A message");
+    t.keys(&ws.sidebar, &["x"]).unwrap();
+    wait_for("the return of 3", || store.get(3).unwrap().file(RETURN).exists());
+    wait_for("the ↩ mark", || screen(&env, &ws.sidebar).lines().any(|l| l.contains("A message") && l.contains('↩')));
+    run::show(ctx, 1, false).unwrap();
+    t.keys(&ws.sidebar, &["x"]).unwrap();
+    wait_for("3 closed", || state(&env, 3) == State::Closed);
+    wait_for("3's pane ended", || t.pane_of(3).unwrap().is_none());
+
+    // Enter on a closed nitty: its card, with its return and a prompt.
+    t.keys(&ws.sidebar, &["Enter"]).unwrap();
+    wait_for("3's card", || shown(&env, 3) && screen(&env, &main_pane(&env)).contains("- Decided: fake 3"));
+    assert!(screen(&env, &main_pane(&env)).contains("Write to reopen it"));
+
+    // c: continue from it; the proposal shows its seed; writing starts it.
+    t.keys(&ws.sidebar, &["c"]).unwrap();
+    wait_for("4's card", || store.all().unwrap().len() == 4 && shown(&env, 4));
+    assert_eq!(store.get(4).unwrap().parent(), Some(3));
+    wait_for("4's seed", || screen(&env, &main_pane(&env)).contains("Continues nitty 3"));
+    t.type_line(&main_pane(&env), "and one more thing").unwrap();
+    wait_for("4 started", || !args(store, 4).is_empty());
+    let first = args(store, 4).last().unwrap().clone();
+    assert!(first.contains("- Decided: fake 3") && first.ends_with("\n\nand one more thing"), "{first}");
+    assert_eq!(state(&env, 4), State::Open);
+
+    // Writing in a closed nitty's card reopens the same session with that
+    // message.
+    let session = store.get(3).unwrap().meta.session.unwrap();
+    select(&env, "A message");
+    t.keys(&ws.sidebar, &["Enter"]).unwrap();
+    wait_for("3's card again", || shown(&env, 3));
+    t.type_line(&main_pane(&env), "go on").unwrap();
+    wait_for("3 reopened", || args(store, 3).last().map(String::as_str) == Some("go on"));
+    assert_eq!(args(store, 3)[..2], ["--session-id".to_string(), session]);
+    assert_eq!(state(&env, 3), State::Open);
+    assert!(!store.get(3).unwrap().file(RETURN).exists());
+
+    // A harness that ends by itself leaves its screen and a prompt; writing
+    // there resumes it.
+    t.type_line(&main_pane(&env), "exit").unwrap();
+    wait_for("the ended mark", || screen(&env, &ws.sidebar).lines().any(|l| l.contains("A message") && l.contains('◌')));
+    let s = screen(&env, &main_pane(&env));
+    assert!(s.contains("fake harness of nitty 3") && s.contains("the session ended"), "{s}");
+    t.type_line(&main_pane(&env), "back").unwrap();
+    wait_for("3 resumed", || args(store, 3).last().map(String::as_str) == Some("back"));
+    wait_for("3 running", || t.live().unwrap().contains_key(&3));
+
+    // x twice closes without a return, and no closing prompt is sent. The
+    // pane was in the main area: it shows the card.
+    t.keys(&ws.sidebar, &["x", "x"]).unwrap();
+    wait_for("3 closed again", || state(&env, 3) == State::Closed);
+    std::thread::sleep(nanonities::sidebar::DOUBLE_PRESS);
+    assert!(!store.get(3).unwrap().file(RETURN).exists());
+    wait_for("the closed card", || screen(&env, &main_pane(&env)).contains("Closed without a return"));
+    assert!(shown(&env, 3));
+
+    // `n8s open` from the command line shows the nitty in the same place.
+    run::show(ctx, 2, false).unwrap();
+    assert!(shown(&env, 2));
+    assert_eq!(t.live().unwrap().keys().copied().collect::<Vec<_>>(), [1, 2, 4]);
+
+    // A sidebar that died is started again by the next `n8s`.
+    t.kill(&ws.sidebar).unwrap();
+    let again = run::workspace(ctx).unwrap();
+    assert!(shown(&env, 2), "the main area is kept");
+    wait_for("the new sidebar", || screen(&env, &again.sidebar).contains("First topic"));
+
+    // Alt+Shift+h opens the new-message input on claude, then Enter starts it.
+    t.keys(&again.sidebar, &["M-H"]).unwrap();
+    wait_for("claude instead of pi", || screen(&env, &again.sidebar).contains("claude"));
+    t.type_line(&again.sidebar, "On claude").unwrap();
+    wait_for("nitty 5 on claude", || store.get(5).map(|n| n.meta.harness.as_deref() == Some("claude")).unwrap_or(false));
+    assert_eq!(store.get(5).unwrap().parent(), Some(2));
+}

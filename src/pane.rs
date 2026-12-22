@@ -1,0 +1,181 @@
+//! `n8s pane [<id>] [-- <harness command>]`: what every pane of the
+//! workspace runs, except the sidebar.
+//!
+//! With a command, it runs the harness as its child. When the harness ends,
+//! or from the start for a nitty without a running session, it shows a
+//! prompt: what the user writes there starts, resumes or reopens the
+//! session with that message. Without an id it is the blank main area.
+
+use crate::config::Layer;
+use crate::harness::Spec;
+use crate::nitty::{Nitty, State};
+use crate::run::{self, Ctx};
+use crate::tmux::STATE;
+use anyhow::Result;
+use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::{execute, terminal};
+use std::io::{Write, stdout};
+use std::process::Command;
+
+pub fn run(ctx: &Ctx, id: Option<u32>, argv: Vec<String>) -> Result<()> {
+    keep_on_signals();
+    let Some(id) = id else { return blank() };
+    let me = std::env::var("TMUX_PANE").ok();
+    let set_state = |s: &str| {
+        if let Some(p) = &me {
+            let _ = ctx.tmux.set(p, STATE, s);
+        }
+    };
+    let mut next = (!argv.is_empty()).then(|| Spec { argv, env: Vec::new() });
+    let mut first = true;
+    loop {
+        if let Some(spec) = next.take() {
+            set_state("running");
+            let status = Command::new(&spec.argv[0]).args(&spec.argv[1..]).envs(spec.env).status();
+            reset_terminal();
+            match status {
+                Ok(_) => println!("\r\n\x1b[2m── the session ended ──\x1b[0m"),
+                Err(e) => println!("\r\ncould not run {}: {e}", spec.argv[0]),
+            }
+        } else if first {
+            // A fresh pane: the card alone.
+            print!("\x1b[2J\x1b[H");
+            print!("{}", card(&ctx.store.get(id)?).replace('\n', "\r\n"));
+        }
+        first = false;
+        let n = ctx.store.get(id)?;
+        set_state(if n.meta.state == State::Open { "ended" } else { "card" });
+        println!("\r\n\x1b[2m{}\x1b[0m", hint(n.meta.state));
+        let line = prompt()?;
+        match run::prepare(ctx, id, Layer::default(), Some(&line)) {
+            Ok((_, spec)) => next = Some(spec),
+            Err(e) => println!("\r\n{e:#}"),
+        }
+    }
+}
+
+/// The card of a nitty without a running session.
+pub fn card(n: &Nitty) -> String {
+    let state = match n.meta.state {
+        State::Proposed => "proposed",
+        State::Open => "open, its session is not running",
+        State::Closed => "closed",
+    };
+    let mut out = format!("\x1b[1m{}\x1b[0m\nnitty {} · {state}", n.meta.title, n.id);
+    if let Some(h) = &n.meta.harness {
+        out.push_str(&format!(" · {h}"));
+    }
+    out.push_str("\n\n");
+    match (n.meta.state, n.read_return().ok().flatten()) {
+        (State::Proposed, _) => out.push_str(&format!("Seed:\n{}\n", n.seed)),
+        (State::Closed, Some(ret)) => out.push_str(&format!("Return:\n{ret}\n")),
+        (State::Closed, None) => out.push_str("Closed without a return.\n"),
+        (State::Open, Some(ret)) => out.push_str(&format!("Return written:\n{ret}\n")),
+        (State::Open, None) => {}
+    }
+    out
+}
+
+fn hint(state: State) -> &'static str {
+    match state {
+        State::Proposed => "Enter starts its session; what you write first is added after the seed.",
+        State::Open => "Write to resume the session with that message; Enter alone resumes it.",
+        State::Closed => "Write to reopen it with that message; Enter alone reopens it.",
+    }
+}
+
+/// One line, read in raw mode, so that ctrl+c cannot end the pane.
+fn prompt() -> Result<String> {
+    terminal::enable_raw_mode()?;
+    let _ = execute!(stdout(), EnableBracketedPaste);
+    let mut line = String::new();
+    let result = (|| -> Result<String> {
+        draw(&line);
+        loop {
+            match event::read()? {
+                Event::Key(k) if k.kind != KeyEventKind::Release => {
+                    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                    match k.code {
+                        KeyCode::Enter => return Ok(line.clone()),
+                        KeyCode::Backspace => drop(line.pop()),
+                        KeyCode::Esc => line.clear(),
+                        KeyCode::Char('u') if ctrl => line.clear(),
+                        KeyCode::Char(c) if !ctrl && !k.modifiers.contains(KeyModifiers::ALT) => line.push(c),
+                        _ => {}
+                    }
+                }
+                Event::Paste(s) => line.push_str(&s),
+                _ => {}
+            }
+            draw(&line);
+        }
+    })();
+    let _ = execute!(stdout(), DisableBracketedPaste);
+    terminal::disable_raw_mode()?;
+    println!();
+    result
+}
+
+/// The prompt and the end of the line that fits.
+fn draw(line: &str) {
+    let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80).saturating_sub(3).max(1);
+    let shown: String = line.replace('\n', "⏎");
+    let count = shown.chars().count();
+    let tail: String = shown.chars().skip(count.saturating_sub(width)).collect();
+    print!("\r\x1b[K\x1b[1m>\x1b[0m {tail}");
+    let _ = stdout().flush();
+}
+
+/// The main area when no nitty is shown.
+fn blank() -> Result<()> {
+    print!("\x1b[2J\x1b[H\x1b[2mNo nitty shown.\r\nIn the sidebar: N a new channel, Enter shows the selected nitty.\x1b[0m");
+    let _ = stdout().flush();
+    terminal::enable_raw_mode()?;
+    loop {
+        // Keys typed here go nowhere.
+        if event::read().is_err() {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
+}
+
+/// Undoes what a harness may have left on: raw mode, a hidden cursor, the
+/// alternate screen, bracketed paste, mouse reports, a keyboard protocol.
+fn reset_terminal() {
+    let _ = terminal::disable_raw_mode();
+    print!("\x1b[?25h\x1b[?2004l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[<u");
+    let _ = stdout().flush();
+}
+
+extern "C" fn ignore(_: libc::c_int) {}
+
+/// ctrl+c and ctrl+\ reach the pane's whole process group: the harness
+/// handles them, the pane must not end. A handler, unlike SIG_IGN, is reset
+/// for the child when it starts.
+fn keep_on_signals() {
+    let handler = ignore as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: installs a handler that does nothing.
+    unsafe {
+        libc::signal(libc::SIGINT, handler);
+        libc::signal(libc::SIGQUIT, handler);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nitty::Store;
+
+    #[test]
+    fn a_card_shows_the_seed_or_the_return() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let n = store.create(None, "Topic", "Do the thing.").unwrap();
+        let c = card(&n);
+        assert!(c.contains("nitty 1 · proposed") && c.ends_with("Seed:\nDo the thing.\n"), "{c}");
+        store.start(1, "S", "pi", None).unwrap();
+        std::fs::write(n.file(crate::nitty::RETURN), "- Decided: x").unwrap();
+        let c = card(&store.close(1).unwrap());
+        assert!(c.contains("nitty 1 · closed · pi") && c.ends_with("Return:\n- Decided: x\n"), "{c}");
+    }
+}

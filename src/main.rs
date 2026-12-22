@@ -1,0 +1,199 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use nanonities::classify::Verdict;
+use nanonities::config::Layer;
+use nanonities::nitty::{RETURN, State, Store};
+use nanonities::shift;
+use nanonities::run::{self, Closed, Ctx, Opened};
+use nanonities::{pane, sidebar};
+
+/// A tree of short LLM agent sessions: one topic per session. Alone, opens
+/// the project's workspace, and creates `.nanonities/` on first run.
+#[derive(Parser)]
+#[command(name = "n8s", version)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Cmd>,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Create `.nanonities/` in the current folder.
+    Init,
+    /// Propose a nitty: a channel, or with --under a child of another nitty.
+    New {
+        title: String,
+        /// The parent's id.
+        #[arg(long)]
+        under: Option<u32>,
+        /// The seed; the title when left out.
+        #[arg(long, default_value = "")]
+        seed: String,
+    },
+    /// Show the tree; `*` marks a live session.
+    List,
+    /// Start or resume a nitty's session, and show it in the workspace.
+    Open {
+        id: u32,
+        /// Do not show the workspace.
+        #[arg(long)]
+        detached: bool,
+        #[arg(long)]
+        harness: Option<String>,
+        #[arg(long)]
+        llm: Option<String>,
+    },
+    /// Close a nitty: ask its session for the return, or close at once if
+    /// the return is written.
+    Close {
+        id: u32,
+        /// Close without a return.
+        #[arg(long)]
+        now: bool,
+    },
+    /// Propose a new nitty seeded with a closed nitty's return.
+    Continue {
+        id: u32,
+        #[arg(long)]
+        title: Option<String>,
+    },
+    /// The conversations, read-only: one row per nitty; Enter opens its
+    /// thread from its transcript.
+    View,
+    /// The workspace's sidebar.
+    #[command(hide = true)]
+    Sidebar,
+    /// Whether the next line is still this nitty's subject. The pi hook
+    /// calls it; the message is JSON on stdin. Prints `same` or `shift`.
+    #[command(hide = true)]
+    Classify { id: u32 },
+    /// Claude's UserPromptSubmit hook: the hook's JSON on stdin; prints a
+    /// block on a new subject. The nitty is `N8S_NITTY`.
+    #[command(hide = true)]
+    ClaudeSubmit,
+    /// Holds a withheld line for a second, then a child opens unless stayed.
+    /// With --budget, the session is first asked for a handoff.
+    #[command(hide = true)]
+    Offer {
+        id: u32,
+        #[arg(long)]
+        budget: bool,
+    },
+    /// What a nitty's pane runs: the harness command after `--`, then a
+    /// prompt; without an id, the blank main area.
+    #[command(hide = true)]
+    Pane {
+        id: Option<u32>,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+}
+
+#[derive(serde::Deserialize)]
+struct ClassifyIn {
+    #[serde(default)]
+    lines: Vec<String>,
+    #[serde(default)]
+    message: String,
+}
+
+fn main() -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let Some(command) = Cli::parse().command else {
+        let store = Store::find(&cwd).or_else(|_| Store::init(&cwd))?;
+        let ctx = Ctx::new(store)?;
+        run::workspace(&ctx)?;
+        return ctx.tmux.attach();
+    };
+    match command {
+        Cmd::Init => {
+            let store = Store::init(&cwd)?;
+            println!("initialised {}", store.dir().display());
+        }
+        Cmd::New { title, under, seed } => {
+            let n = Store::find(&cwd)?.create(under, &title, &seed)?;
+            println!("{} {}", n.id, n.meta.title);
+        }
+        Cmd::List => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            let live = ctx.tmux.live()?;
+            let mut all = ctx.store.all()?;
+            // Tree order: each nitty under its parent.
+            all.sort_by_key(|n| [n.ancestors.as_slice(), &[n.id]].concat());
+            for n in all {
+                let indent = "  ".repeat(n.level() - 1);
+                let star = if live.contains_key(&n.id) { "*" } else { " " };
+                let ret = if n.meta.state == State::Open && n.file(RETURN).exists() { "  (return written)" } else { "" };
+                println!("{indent}{}{star}{:>3} {}{ret}", n.meta.state.mark(), n.id, n.meta.title);
+            }
+        }
+        Cmd::Open { id, detached, harness, llm } => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            let cli = Layer { harness, llm, ..Layer::default() };
+            let (opened, _) = run::open(&ctx, id, cli)?;
+            let what = match opened {
+                Opened::Started => "started",
+                Opened::Resumed => "resumed",
+                Opened::Live => "already running",
+            };
+            println!("nitty {id}: {what}, tmux session {}", ctx.tmux.session);
+            if !detached {
+                run::show(&ctx, id, true)?;
+                ctx.tmux.attach()?;
+            }
+        }
+        Cmd::Close { id, now } => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            match run::close(&ctx, id, now)? {
+                Closed::WithReturn => println!("nitty {id}: closed with its return"),
+                Closed::WithoutReturn => println!("nitty {id}: closed without a return"),
+                Closed::PromptSent => println!(
+                    "nitty {id}: closing prompt sent; once the return is written, `n8s close {id}` closes it"
+                ),
+            }
+        }
+        Cmd::Continue { id, title } => {
+            let n = Store::find(&cwd)?.continue_from(id, title.as_deref())?;
+            println!("{} {}", n.id, n.meta.title);
+        }
+        Cmd::Classify { id } => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            let raw = std::io::read_to_string(std::io::stdin())?;
+            let input: ClassifyIn = serde_json::from_str(&raw).unwrap_or(ClassifyIn { lines: Vec::new(), message: raw });
+            let v = shift::judge(&ctx, id, &input.lines, &input.message)?;
+            println!("{}", match v {
+                Verdict::Same => "same",
+                Verdict::Shift => "shift",
+                Verdict::Budget => "budget",
+            });
+        }
+        Cmd::ClaudeSubmit => {
+            // A hook never stops the prompt by failing: any error lets it through.
+            let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            let out = (|| -> Result<Option<String>> {
+                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else { return Ok(None) };
+                let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+                let ctx = Ctx::new(Store::find(&from)?)?;
+                shift::claude_submit(&ctx, id, &raw)
+            })();
+            match out {
+                Ok(Some(json)) => println!("{json}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("n8s: {e:#}"),
+            }
+        }
+        Cmd::Offer { id, budget } => {
+            let store = Store::find(&cwd)?;
+            let message = std::io::read_to_string(std::io::stdin())?;
+            if budget {
+                shift::offer_budget(&store, id, &message)?;
+            } else {
+                shift::offer(&store, id, &message)?;
+            }
+        }
+        Cmd::View => nanonities::view::run(&Store::find(&cwd)?)?,
+        Cmd::Sidebar => sidebar::run(&Ctx::new(Store::find(&cwd)?)?)?,
+        Cmd::Pane { id, argv } => pane::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,
+    }
+    Ok(())
+}

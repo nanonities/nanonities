@@ -1,0 +1,276 @@
+//! Configuration in layers: global, project, nitty, command line.
+//! A later layer overrides an earlier one, key by key.
+
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The harness used when no layer names one.
+pub const DEFAULT_HARNESS: &str = "pi";
+pub const DEFAULT_FOCUS_KEY: &str = "M-s";
+/// Names the global layer's file in place of the default path; n8s sets it
+/// in every pane, so the sidebar and the panes read the same file.
+pub const CONFIG_ENV: &str = "N8S_CONFIG";
+
+/// One layer of configuration. Every key is optional.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layer {
+    /// The agent CLI: `pi`, `claude`.
+    pub harness: Option<String>,
+    /// The model given to the harness; unset means the harness's own default.
+    pub llm: Option<String>,
+    /// The tmux key that moves between the sidebar and the main area,
+    /// as tmux names it; `M-s` (Alt+s) when unset.
+    pub focus_key: Option<String>,
+    /// The program to run per harness, when it is not the harness's default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub commands: BTreeMap<String, String>,
+    /// The subject cut. Unset keys keep the starting values, which are
+    /// not a measurement.
+    #[serde(default)]
+    pub shift: ShiftCfg,
+    /// The budget cut. Unset keys keep the starting values.
+    #[serde(default)]
+    pub budget: BudgetCfg,
+}
+
+/// The context fractions, in percent of the window, where a nitty's row
+/// warns and where the next line is cut with a handoff. Starting values,
+/// not a measurement (open point 13). A cut of 0 turns the cut off.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BudgetCfg {
+    pub warn: Option<u8>,
+    pub cut: Option<u8>,
+}
+
+impl BudgetCfg {
+    pub const WARN: u8 = 50;
+    pub const CUT: u8 = 70;
+}
+
+/// Starting values for the subject cut. Not measured; a count on real
+/// transcripts replaces them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ShiftCfg {
+    pub min_words: Option<usize>,
+    pub same_above: Option<f32>,
+    pub window: Option<usize>,
+    /// A new subject goes under a nitty of the current path only when it is
+    /// at least this similar; else it opens at the top.
+    pub place_above: Option<f32>,
+}
+
+impl Default for ShiftCfg {
+    fn default() -> Self {
+        Self { min_words: None, same_above: None, window: None, place_above: None }
+    }
+}
+
+impl ShiftCfg {
+    pub const MIN_WORDS: usize = 4;
+    pub const SAME_ABOVE: f32 = 0.55;
+    pub const WINDOW: usize = 8;
+    pub const PLACE_ABOVE: f32 = 0.40;
+
+    pub fn min_words(&self) -> usize {
+        self.min_words.unwrap_or(Self::MIN_WORDS)
+    }
+
+    pub fn same_above(&self) -> f32 {
+        self.same_above.unwrap_or(Self::SAME_ABOVE)
+    }
+
+    pub fn window(&self) -> usize {
+        self.window.unwrap_or(Self::WINDOW)
+    }
+
+    pub fn place_above(&self) -> f32 {
+        self.place_above.unwrap_or(Self::PLACE_ABOVE)
+    }
+}
+
+impl Layer {
+    /// Reads a layer from a TOML file; a missing file is an empty layer.
+    pub fn load(path: &Path) -> Result<Layer> {
+        if !path.exists() {
+            return Ok(Layer::default());
+        }
+        let text = std::fs::read_to_string(path)
+            .with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+    }
+
+    /// This layer with `top` laid over it.
+    pub fn over(mut self, top: Layer) -> Layer {
+        if top.harness.is_some() {
+            self.harness = top.harness;
+        }
+        if top.llm.is_some() {
+            self.llm = top.llm;
+        }
+        if top.focus_key.is_some() {
+            self.focus_key = top.focus_key;
+        }
+        self.commands.extend(top.commands);
+        self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
+        self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
+        self.shift.window = top.shift.window.or(self.shift.window);
+        self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
+        self.budget.warn = top.budget.warn.or(self.budget.warn);
+        self.budget.cut = top.budget.cut.or(self.budget.cut);
+        self
+    }
+}
+
+/// What a session is launched with, once every layer is applied.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub harness: String,
+    pub llm: Option<String>,
+    /// The program to run, if a layer names one for this harness.
+    pub command: Option<String>,
+    pub focus_key: String,
+    pub min_words: usize,
+    pub same_above: f32,
+    pub window: usize,
+    pub place_above: f32,
+    /// Percent of the window: the row's warning, and the budget cut.
+    pub budget_warn: u8,
+    pub budget_cut: u8,
+}
+
+/// Whether the claude CLI runs this model: `anthropic/...`, or a bare
+/// Claude id or alias. Another provider's copy of a Claude model is not.
+pub fn is_claude_model(llm: &str) -> bool {
+    match llm.split_once('/') {
+        Some((provider, _)) => provider == "anthropic",
+        None => ["claude", "opus", "sonnet", "haiku", "fable"].iter().any(|p| llm.starts_with(p)),
+    }
+}
+
+/// Settings for a session not started yet: a Claude model always runs on
+/// the claude CLI. `cli` is the last layer; when it asks for another
+/// harness without naming a model, the configured Claude model is left out
+/// and that harness uses its own default.
+pub fn resolve_new(layers: impl IntoIterator<Item = Layer>, cli: Layer) -> Settings {
+    let other_asked = cli.llm.is_none() && cli.harness.as_deref().is_some_and(|h| h != "claude");
+    let mut merged = layers.into_iter().fold(Layer::default(), Layer::over).over(cli);
+    if merged.llm.as_deref().is_some_and(is_claude_model) {
+        if other_asked {
+            merged.llm = None;
+        } else {
+            merged.harness = Some("claude".to_string());
+        }
+    }
+    resolve([merged])
+}
+
+/// Merges the layers, first to last, and applies the defaults.
+pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
+    let merged = layers.into_iter().fold(Layer::default(), Layer::over);
+    let harness = merged.harness.unwrap_or_else(|| DEFAULT_HARNESS.to_string());
+    let command = merged.commands.get(&harness).cloned();
+    let focus_key = merged.focus_key.unwrap_or_else(|| DEFAULT_FOCUS_KEY.to_string());
+    Settings {
+        harness,
+        llm: merged.llm,
+        command,
+        focus_key,
+        min_words: merged.shift.min_words(),
+        same_above: merged.shift.same_above(),
+        window: merged.shift.window(),
+        place_above: merged.shift.place_above(),
+        budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
+        budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
+    }
+}
+
+/// `$N8S_CONFIG`, else `$XDG_CONFIG_HOME/nanonities/config.toml`, else
+/// `~/.config/nanonities/config.toml`.
+pub fn global_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os(CONFIG_ENV).filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(p));
+    }
+    let base = match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
+        _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
+    };
+    Some(base.join("nanonities").join("config.toml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(text: &str) -> Layer {
+        toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn defaults_to_pi_and_the_harness_model() {
+        let s = resolve([]);
+        assert_eq!(s.harness, "pi");
+        assert_eq!(s.llm, None);
+        assert_eq!(s.command, None);
+    }
+
+    #[test]
+    fn a_later_layer_overrides_key_by_key() {
+        let global = layer("harness = \"claude\"\nllm = \"sonnet\"\n[commands]\nclaude = \"/opt/claude\"");
+        let project = layer("llm = \"opus\"");
+        let s = resolve([global, project]);
+        assert_eq!(s.harness, "claude");
+        assert_eq!(s.llm.as_deref(), Some("opus"));
+        assert_eq!(s.command.as_deref(), Some("/opt/claude"));
+    }
+
+    #[test]
+    fn a_command_applies_only_to_its_harness() {
+        let s = resolve([layer("[commands]\nclaude = \"/opt/claude\"")]);
+        assert_eq!(s.harness, "pi");
+        assert_eq!(s.command, None);
+    }
+
+    #[test]
+    fn a_claude_model_runs_on_the_claude_cli() {
+        for llm in ["anthropic/claude-opus-5-5", "claude-sonnet-5-6", "opus", "sonnet"] {
+            let config = layer(&format!("harness = \"pi\"\nllm = \"{llm}\"\n[commands]\nclaude = \"/opt/claude\""));
+            let s = resolve_new([config], Layer::default());
+            assert_eq!((s.harness.as_str(), s.llm.as_deref()), ("claude", Some(llm)));
+            assert_eq!(s.command.as_deref(), Some("/opt/claude"));
+        }
+        let s = resolve_new([], layer("harness = \"pi\"\nllm = \"opus\""));
+        assert_eq!(s.harness, "claude");
+        let s = resolve_new([layer("llm = \"xai/grok-4.7\"")], Layer::default());
+        assert_eq!((s.harness.as_str(), s.llm.as_deref()), ("pi", Some("xai/grok-4.7")));
+    }
+
+    #[test]
+    fn asking_for_pi_leaves_out_the_configured_claude_model() {
+        let s = resolve_new([layer("harness = \"claude\"\nllm = \"anthropic/claude-opus-5-5\"")], layer("harness = \"pi\""));
+        assert_eq!((s.harness.as_str(), s.llm), ("pi", None));
+    }
+
+    #[test]
+    fn the_budget_has_starting_values_and_layers() {
+        let s = resolve([]);
+        assert_eq!((s.budget_warn, s.budget_cut), (BudgetCfg::WARN, BudgetCfg::CUT));
+        let s = resolve([layer("[budget]\nwarn = 40\ncut = 60"), layer("[budget]\ncut = 0")]);
+        assert_eq!((s.budget_warn, s.budget_cut), (40, 0));
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused() {
+        assert!(toml::from_str::<Layer>("harnes = \"pi\"").is_err());
+    }
+
+    #[test]
+    fn a_missing_file_is_an_empty_layer() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(Layer::load(&dir.path().join("none.toml")).unwrap(), Layer::default());
+    }
+}

@@ -1,0 +1,76 @@
+//! M1 end to end: real tmux on a private socket, a fake harness in place of
+//! pi (see `common`).
+
+mod common;
+
+use common::{args, args_file, wait_for};
+use nanonities::config::Layer;
+use nanonities::nitty::{RETURN, State};
+use nanonities::run::{self, Closed, Opened};
+use std::fs;
+
+#[test]
+fn three_in_parallel_close_continue_reopen() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+
+    // Three nitties run in parallel.
+    for title in ["one", "two", "three"] {
+        store.create(None, title, &format!("Seed of {title}.")).unwrap();
+    }
+    let mut panes = Vec::new();
+    for id in 1..=3 {
+        let (opened, w) = run::open(&ctx, id, Layer::default()).unwrap();
+        assert_eq!(opened, Opened::Started);
+        panes.push(w);
+    }
+    assert_eq!(ctx.tmux.live().unwrap().len(), 3);
+    for id in 1..=3 {
+        wait_for("the fake to start", || !args(store, id).is_empty());
+    }
+    let a = args(store, 1);
+    assert_eq!(a[0], "--session-id");
+    assert!(a.last().unwrap().starts_with("[nanonities] nitty 1: one"));
+    assert!(a.last().unwrap().ends_with("Seed of one."));
+    assert_eq!(store.get(1).unwrap().meta.state, State::Open);
+
+    // A live session is never started twice.
+    let (opened, w) = run::open(&ctx, 1, Layer::default()).unwrap();
+    assert_eq!((opened, &w), (Opened::Live, &panes[0]));
+
+    // One closes with a return: the prompt first, then the close.
+    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::PromptSent);
+    wait_for("the return", || store.get(1).unwrap().file(RETURN).exists());
+    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::WithReturn);
+    assert_eq!(store.get(1).unwrap().meta.state, State::Closed);
+    assert!(!ctx.tmux.live().unwrap().contains_key(&1));
+
+    // A new one continues from it.
+    let next = store.continue_from(1, None).unwrap();
+    assert_eq!((next.id, next.parent()), (4, Some(1)));
+    run::open(&ctx, 4, Layer::default()).unwrap();
+    wait_for("the continuation", || !args(store, 4).is_empty());
+    assert!(args(store, 4).join("\n").contains("- Decided: fake 1"));
+
+    // Another closes without a return and reopens its own session.
+    let session = store.get(2).unwrap().meta.session.unwrap();
+    assert_eq!(run::close(&ctx, 2, true).unwrap(), Closed::WithoutReturn);
+    fs::remove_file(args_file(store, 2)).unwrap();
+    let (opened, _) = run::open(&ctx, 2, Layer::default()).unwrap();
+    assert_eq!(opened, Opened::Resumed);
+    wait_for("the resume", || !args(store, 2).is_empty());
+    let a = args(store, 2);
+    assert_eq!(a[..2], ["--session-id".to_string(), session]);
+    assert!(!a.contains(&"--".to_string()), "a resume sends no first message");
+    assert_eq!(store.get(2).unwrap().meta.state, State::Open);
+
+    // A session whose process ended resumes too.
+    ctx.tmux.kill(&panes[2]).unwrap();
+    assert_eq!(run::open(&ctx, 3, Layer::default()).unwrap().0, Opened::Resumed);
+
+    // A harness cannot change under a started session.
+    let claude = Layer { harness: Some("claude".into()), ..Layer::default() };
+    ctx.tmux.kill(&ctx.tmux.pane_of(3).unwrap().unwrap().id).unwrap();
+    assert!(run::open(&ctx, 3, claude).is_err());
+}

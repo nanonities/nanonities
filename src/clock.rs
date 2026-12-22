@@ -1,0 +1,92 @@
+//! Dates and times, UTC, without a date crate.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Now, as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn now() -> String {
+    stamp(seconds())
+}
+
+/// Today's UTC date, `YYYY-MM-DD`.
+pub fn today() -> String {
+    civil((seconds() / 86_400) as i64)
+}
+
+/// `YYYY-MM-DDTHH:MM:SS...` (UTC) as seconds since 1970-01-01. Fractions and
+/// the zone mark are ignored.
+pub fn parse(t: &str) -> Option<u64> {
+    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
+    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
+    let (h, mi, s) = (n(11..13)?, n(14..16)?, n(17..19)?);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + s).ok()
+}
+
+/// `45s`, `14m`, `3h`, `2d`.
+pub fn span(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m", secs / 60),
+        3600..86_400 => format!("{}h", secs / 3600),
+        _ => format!("{}d", secs / 86_400),
+    }
+}
+
+pub fn seconds() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+/// A count of seconds since 1970-01-01, as `YYYY-MM-DDTHH:MM:SSZ`.
+pub fn stamp(secs: u64) -> String {
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    let (h, m, s) = (rest / 3600, rest % 3600 / 60, rest % 60);
+    format!("{}T{h:02}:{m:02}:{s:02}Z", civil(days as i64))
+}
+
+/// The date of a day count since 1970-01-01 (Hinnant's algorithm).
+fn civil(days: i64) -> String {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_is_the_inverse_of_stamp() {
+        for t in [0, 951_782_400, 1_798_000_000, 1_798_000_123] {
+            assert_eq!(parse(&stamp(t)), Some(t));
+        }
+        assert_eq!(parse("2026-12-22T17:34:17.123Z"), parse("2026-12-22T17:34:17Z"));
+        assert_eq!(parse("nope"), None);
+        assert_eq!((span(59), span(61), span(7200), span(200_000)), ("59s".into(), "1m".into(), "2h".into(), "2d".into()));
+    }
+
+    #[test]
+    fn dates() {
+        assert_eq!(civil(0), "1970-01-01");
+        assert_eq!(civil(19_723), "2024-01-01");
+        assert_eq!(civil(19_782), "2024-02-29");
+    }
+
+    #[test]
+    fn stamps() {
+        assert_eq!(stamp(0), "1970-01-01T00:00:00Z");
+        assert_eq!(stamp(19_782 * 86_400 + 3661), "2024-02-29T01:01:01Z");
+    }
+}

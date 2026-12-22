@@ -1,0 +1,85 @@
+// Pi hook for a nitty. n8s writes this file and passes it with -e.
+// A new subject is withheld; n8s opens a child unless Alt+Shift+s stays.
+// A turn's context (tokens, window, percent, turns, model, curve) is written
+// for the sidebar and the status bar.
+
+export default function (pi) {
+  const exe = process.env.N8S_EXE;
+  const id = process.env.N8S_NITTY;
+  const ret = process.env.N8S_RETURN;
+  if (!exe || !id || !ret) return;
+  const dir = ret.replace(/[/\\][^/\\]*$/, "");
+
+  pi.on("input", async (event, ctx) => {
+    if (event.source !== "interactive") return;
+    const text = event.text ?? "";
+    if (!text.trim() || text.startsWith("/")) return;
+    try {
+      const fs = await import("node:fs");
+      const { spawnSync } = await import("node:child_process");
+      const pass = dir + "/shift-pass";
+      if (fs.existsSync(pass)) {
+        fs.unlinkSync(pass);
+        return { action: "continue" };
+      }
+      const lines = userLines(ctx);
+      const payload = JSON.stringify({ lines, message: text });
+      const ran = spawnSync(exe, ["classify", id], { input: payload, encoding: "utf8" });
+      const verdict = String(ran.stdout || "").trim();
+      if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget")) return;
+      const budget = verdict === "budget";
+      spawnSync(exe, budget ? ["offer", id, "--budget"] : ["offer", id], { input: text });
+      ctx.ui.notify(
+        budget
+          ? "over budget: this session writes a handoff, then a child opens unless you press alt+shift+s"
+          : "new subject: a child opens unless you press alt+shift+s",
+        "info",
+      );
+      return { action: "handled" };
+    } catch (e) {
+      ctx.ui.notify(String(e), "error");
+      return { action: "continue" };
+    }
+  });
+
+  const curve = [];
+  pi.on("turn_end", async (_event, ctx) => {
+    try {
+      const usage = ctx.getContextUsage?.();
+      if (usage && (usage.percent != null || usage.tokens != null)) {
+        const fs = await import("node:fs");
+        if (usage.tokens != null) curve.push(usage.tokens);
+        const out = {
+          percent: usage.percent != null ? Math.round(usage.percent) : null,
+          tokens: usage.tokens ?? null,
+          window: usage.contextWindow ?? usage.window ?? ctx.model?.contextWindow ?? null,
+          turns: userLines(ctx).length,
+          model: ctx.model?.id ?? null,
+          peak: curve.length ? Math.max(...curve) : null,
+          curve: curve.slice(-200),
+        };
+        fs.writeFileSync(dir + "/usage", JSON.stringify(out));
+      }
+    } catch {
+      // The meter is a hint. A failed write must not break the turn.
+    }
+  });
+}
+
+function userLines(ctx) {
+  const entries = ctx.sessionManager?.getBranch?.() ?? ctx.sessionManager?.getEntries?.() ?? [];
+  const lines = [];
+  for (const entry of entries) {
+    const message = entry?.message ?? entry;
+    if (message?.role !== "user") continue;
+    const text = textOf(message.content);
+    if (text) lines.push(text);
+  }
+  return lines;
+}
+
+function textOf(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((b) => (typeof b === "string" ? b : b?.text ?? "")).join("");
+}

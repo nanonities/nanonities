@@ -1,0 +1,280 @@
+//! Opening, showing and closing nitties: the store, the configuration, the
+//! harness adapter and tmux together.
+//!
+//! Every nitty's pane runs `n8s pane <id>`: it runs the harness as its
+//! child, and when the harness ends, or for a nitty without a running
+//! session, it shows a card with a prompt (see `pane.rs`).
+
+use crate::config::{self, CONFIG_ENV, Layer, Settings};
+use crate::harness::{self, Harness, Launch, Spec};
+use crate::shift;
+use crate::nitty::{Nitty, RETURN, State, Store};
+use crate::tmux::{self, ID, ROLE, STATE, Tmux, Workspace};
+use anyhow::{Result, bail};
+use std::path::PathBuf;
+
+pub struct Ctx {
+    pub store: Store,
+    pub tmux: Tmux,
+    /// The global layer's file, given to every pane as `N8S_CONFIG`.
+    pub global_path: Option<PathBuf>,
+    /// The global layer.
+    pub global: Layer,
+    /// The n8s binary, which every pane runs.
+    pub exe: PathBuf,
+}
+
+impl Ctx {
+    /// The context from the environment: n8s's own tmux server (or the
+    /// one `N8S_TMUX_SOCKET` names), the global configuration, this binary.
+    pub fn new(store: Store) -> Result<Ctx> {
+        let tmux = Tmux::for_project(&store.root);
+        Ctx::with(store, tmux, config::global_path(), std::env::current_exe()?)
+    }
+
+    pub fn with(store: Store, tmux: Tmux, global_path: Option<PathBuf>, exe: PathBuf) -> Result<Ctx> {
+        let global = match &global_path {
+            Some(p) => Layer::load(p)?,
+            None => Layer::default(),
+        };
+        Ok(Ctx { store, tmux, global_path, global, exe })
+    }
+
+    /// What every pane needs to find the same server and configuration.
+    pub fn pane_env(&self) -> Vec<(String, String)> {
+        let mut env = self.tmux.env();
+        if let Some(p) = &self.global_path {
+            env.push((CONFIG_ENV.to_string(), p.display().to_string()));
+        }
+        env
+    }
+
+    fn project(&self) -> Result<Layer> {
+        Layer::load(&self.store.config_path())
+    }
+
+    /// The harness a new nitty starts on, before a toggle.
+    pub fn default_harness(&self) -> Result<String> {
+        Ok(self.launch_settings()?.harness)
+    }
+
+    /// Global and project settings, before a nitty's own pin.
+    pub fn launch_settings(&self) -> Result<config::Settings> {
+        Ok(config::resolve_new([self.global.clone(), self.project()?], Layer::default()))
+    }
+
+    /// The settings for a nitty: global, project, what the nitty pinned,
+    /// the command line. A started nitty keeps its harness; a new one runs
+    /// a Claude model on the claude CLI only.
+    fn settings(&self, n: &Nitty, cli: Layer) -> Result<Settings> {
+        if let (Some(want), Some(have)) = (&cli.harness, &n.meta.harness)
+            && want != have
+        {
+            bail!("nitty {} runs on {have}: a session stays with its harness", n.id);
+        }
+        let pinned = Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..Layer::default() };
+        if n.meta.state == State::Proposed {
+            return Ok(config::resolve_new([self.global.clone(), self.project()?, pinned], cli));
+        }
+        if let (Some(have), Some(llm)) = (&n.meta.harness, &cli.llm)
+            && have != "claude"
+            && config::is_claude_model(llm)
+        {
+            bail!("nitty {} runs on {have}: `{llm}` needs the claude harness; continue in a new nitty", n.id);
+        }
+        Ok(config::resolve([self.global.clone(), self.project()?, pinned, cli]))
+    }
+
+    fn exe(&self) -> String {
+        self.exe.display().to_string()
+    }
+}
+
+/// Creates or repairs the project's workspace window.
+pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
+    let settings = config::resolve([ctx.global.clone(), ctx.project()?]);
+    let conf = tmux::CONF.replace("@FOCUS@", &settings.focus_key);
+    let path = ctx.store.dir().join("tmux.conf");
+    ctx.tmux.ensure_workspace(
+        &ctx.store.root,
+        &[ctx.exe(), "sidebar".into()],
+        &[ctx.exe(), "pane".into()],
+        &ctx.pane_env(),
+        (&path, &conf),
+    )
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Opened {
+    /// A proposal's session was started.
+    Started,
+    /// An ended or closed session was resumed.
+    Resumed,
+    /// It was already running.
+    Live,
+}
+
+/// The harness command for a nitty's next run, and its state moved on: a
+/// proposal starts, a closed nitty reopens. `message`, if any, is sent as
+/// the user's first message: after the header and the seed on start, alone
+/// on resume.
+pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Opened, Spec)> {
+    let n = ctx.store.get(id)?;
+    let settings = ctx.settings(&n, cli)?;
+    let h = Harness::parse(&settings.harness)?;
+    let program = settings.command.clone().unwrap_or_else(|| h.default_command().to_string());
+    let message = message.map(str::trim).filter(|m| !m.is_empty());
+    let (resume, session, first) = match n.meta.state {
+        State::Proposed => {
+            let mut first = ctx.store.first_message(&n);
+            if let Some(m) = message {
+                first = format!("{first}\n\n{m}");
+            }
+            (false, uuid::Uuid::new_v4().to_string(), Some(first))
+        }
+        State::Open | State::Closed => (true, n.meta.session.clone().unwrap_or_default(), message.map(String::from)),
+    };
+    let name = format!("n8s {}: {}", n.id, n.meta.title);
+    let return_path = n.file(RETURN);
+    let mut spec = harness::command(
+        h,
+        &Launch {
+            program: &program,
+            session: &session,
+            resume,
+            name: &name,
+            protocol: harness::PROTOCOL,
+            nitty: n.id,
+            return_path: &return_path,
+            llm: settings.llm.as_deref(),
+            first: first.as_deref(),
+        },
+    )?;
+    spec.env.push(("N8S_EXE".to_string(), ctx.exe()));
+    if h == Harness::Pi {
+        let ext = shift::install_extension(&ctx.store)?;
+        let at = spec.argv.iter().position(|a| a == "--").unwrap_or(spec.argv.len());
+        spec.argv.insert(at, ext.display().to_string());
+        spec.argv.insert(at, "-e".to_string());
+    }
+    if h == Harness::Claude {
+        let file = shift::install_claude_settings(&ctx.store, &ctx.exe)?;
+        let at = spec.argv.iter().position(|a| a == "--").unwrap_or(spec.argv.len());
+        spec.argv.insert(at, file.display().to_string());
+        spec.argv.insert(at, "--settings".to_string());
+    }
+    let opened = match n.meta.state {
+        State::Proposed => {
+            ctx.store.start(id, &session, &settings.harness, settings.llm.as_deref())?;
+            Opened::Started
+        }
+        State::Closed => {
+            ctx.store.reopen(id)?;
+            Opened::Resumed
+        }
+        State::Open => Opened::Resumed,
+    };
+    Ok((opened, spec))
+}
+
+/// Starts or resumes a nitty's session in its pane, or finds the running
+/// one. Returns the pane id. A session is never started twice.
+pub fn open(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
+    workspace(ctx)?;
+    let pane = ctx.tmux.pane_of(id)?;
+    if let Some(p) = &pane
+        && p.state == "running"
+        && !p.dead
+    {
+        return Ok((Opened::Live, p.id.clone()));
+    }
+    let (opened, spec) = prepare(ctx, id, cli, None)?;
+    let mut argv = vec![ctx.exe(), "pane".into(), id.to_string(), "--".into()];
+    argv.extend(spec.argv);
+    let mut env = ctx.pane_env();
+    env.extend(spec.env);
+    let id_text = id.to_string();
+    let tags = [(ID, id_text.as_str()), (ROLE, "nitty"), (STATE, "running")];
+    let pane = match pane {
+        Some(p) => {
+            ctx.tmux.respawn(&p.id, &ctx.store.root, &argv, &env, &tags)?;
+            p.id
+        }
+        None => ctx.tmux.launch(&window_name(&ctx.store.get(id)?), &ctx.store.root, &argv, &env, &tags)?,
+    };
+    Ok((opened, pane))
+}
+
+/// Shows a nitty in the main area, and gives it the keyboard if `focus`. A
+/// nitty without a pane gets one with its card. Returns the pane id.
+pub fn show(ctx: &Ctx, id: u32, focus: bool) -> Result<String> {
+    workspace(ctx)?;
+    let pane = match ctx.tmux.pane_of(id)? {
+        Some(p) => p.id,
+        None => card(ctx, &ctx.store.get(id)?)?,
+    };
+    ctx.tmux.show(&pane)?;
+    if focus {
+        ctx.tmux.select(&pane)?;
+    }
+    Ok(pane)
+}
+
+/// A new hidden pane with the nitty's card.
+fn card(ctx: &Ctx, n: &Nitty) -> Result<String> {
+    let argv = [ctx.exe(), "pane".into(), n.id.to_string()];
+    let id = n.id.to_string();
+    ctx.tmux.launch(&window_name(n), &ctx.store.root, &argv, &ctx.pane_env(), &[(ID, &id), (ROLE, "nitty"), (STATE, "card")])
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Closed {
+    /// Closed, with the return the session wrote.
+    WithReturn,
+    /// Closed without a return (`--now`).
+    WithoutReturn,
+    /// The closing prompt was typed into the session; close again once the
+    /// return is written.
+    PromptSent,
+}
+
+/// `n8s close`: closes at once if the session has written its return or
+/// `now` is set; otherwise types the closing prompt into the running
+/// session. Closing ends the harness: a pane in the main area then shows
+/// the card with the return; a hidden pane is ended.
+pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
+    let n = ctx.store.get(id)?;
+    if n.meta.state != State::Open {
+        bail!("nitty {id} is not open");
+    }
+    let pane = ctx.tmux.pane_of(id)?;
+    let has_return = n.read_return()?.is_some();
+    if now || has_return {
+        ctx.store.close(id)?;
+        if let Some(p) = pane {
+            let main = ctx.tmux.workspace()?.is_some_and(|ws| ws.main == p.id);
+            if main {
+                let argv = [ctx.exe(), "pane".into(), id.to_string()];
+                ctx.tmux.respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])?;
+            } else {
+                ctx.tmux.kill(&p.id)?;
+            }
+        }
+        return Ok(if has_return { Closed::WithReturn } else { Closed::WithoutReturn });
+    }
+    match pane {
+        Some(p) if p.state == "running" && !p.dead => {
+            ctx.tmux.type_line(&p.id, &harness::closing_prompt(&n.file(RETURN)))?;
+            Ok(Closed::PromptSent)
+        }
+        _ => bail!(
+            "nitty {id} has no running session: `n8s open {id}` resumes it, `n8s close --now {id}` closes it without a return"
+        ),
+    }
+}
+
+/// The hidden window's name: the id and the start of the title.
+fn window_name(n: &Nitty) -> String {
+    let title: String = n.meta.title.chars().take(20).collect();
+    format!("{} {title}", n.id)
+}

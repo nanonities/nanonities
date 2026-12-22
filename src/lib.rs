@@ -1,0 +1,16 @@
+//! nanonities: a tree of short LLM agent sessions, one topic each.
+
+pub mod classify;
+pub mod clock;
+pub mod config;
+pub mod shift;
+pub mod stats;
+pub mod thread;
+pub mod view;
+pub mod harness;
+pub mod nitty;
+pub mod pane;
+pub mod run;
+pub mod sidebar;
+pub mod tmux;
+pub mod usage;

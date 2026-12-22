@@ -1,0 +1,473 @@
+//! A subject cut: the line waits one second, then opens a child, unless
+//! Alt+Shift+s sends it back into the session that was withheld from.
+//!
+//! The files live in the nitty's folder. `shift` is the waiting line.
+//! `shift-pass` tells the hook (pi's or claude's) to let the next line
+//! through.
+//!
+//! The budget cut uses the same wait: a line on the same subject, sent
+//! while the context is over budget, waits one second too; then n8s types
+//! the handoff prompt, keeps the line in `handoff-wait`, and once the
+//! session has written `handoff.md` the line opens a child seeded with it.
+
+use crate::classify::{self, Verdict};
+use crate::config::ShiftCfg;
+use crate::nitty::{AGENTS, NITTY, Store};
+use crate::run::{self, Ctx};
+use anyhow::{Context, Result};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+pub const SHIFT: &str = "shift";
+pub const PASS: &str = "shift-pass";
+pub const USAGE: &str = "usage";
+/// The line waiting for its session's handoff.
+pub const HANDOFF_WAIT: &str = "handoff-wait";
+/// The handoff the session writes when its context is over budget.
+pub const HANDOFF: &str = "handoff.md";
+/// How long a withheld line waits for Alt+Shift+s.
+pub const WAIT: Duration = Duration::from_secs(1);
+pub const EXTENSION: &str = include_str!("pi-shift.ts");
+
+pub fn extension_path(store: &Store) -> PathBuf {
+    store.dir().join("pi-shift.ts")
+}
+
+/// Writes the pi hook next to the nitties. The same text every time.
+pub fn install_extension(store: &Store) -> Result<PathBuf> {
+    let path = extension_path(store);
+    fs::write(&path, EXTENSION).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+/// The claude hook's settings, given with `--settings`: `n8s
+/// claude-submit` on every prompt. Written at each launch, since the path
+/// of the binary may change.
+pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
+    let path = store.dir().join("claude-settings.json");
+    let command = format!("{} claude-submit", sh_quote(&exe.display().to_string()));
+    let json = serde_json::json!({
+        "hooks": { "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": command } ] } ] }
+    });
+    fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
+    Ok(path)
+}
+
+fn sh_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Whether `message` is still nitty `id`'s subject, given its recent user
+/// lines (oldest first). The model is loaded only when a score is needed.
+/// A session's first line is never cut: it is the seed, with its
+/// `[nanonities]` header, and always belongs to its own nitty. A closing
+/// request is never cut either: it has no subject of its own.
+pub fn judge(ctx: &Ctx, id: u32, lines: &[String], message: &str) -> Result<Verdict> {
+    if lines.iter().all(|l| l.trim().is_empty())
+        || message.trim_start().starts_with("[nanonities]")
+        || classify::is_closing(message)
+    {
+        return Ok(Verdict::Same);
+    }
+    let n = ctx.store.get(id)?;
+    let settings = ctx.launch_settings()?;
+    let context = classify::context(&n.meta.title, lines.iter().map(String::as_str), settings.window);
+    let cfg = ShiftCfg {
+        min_words: Some(settings.min_words),
+        same_above: Some(settings.same_above),
+        window: Some(settings.window),
+        place_above: Some(settings.place_above),
+    };
+    let score = if classify::words(message) < cfg.min_words() || context.trim().is_empty() {
+        None
+    } else {
+        classify::score(message, &context).ok()
+    };
+    let v = classify::verdict(message, &context, score, &cfg);
+    if v == Verdict::Same && over_budget(ctx, &n, settings.budget_cut) {
+        return Ok(Verdict::Budget);
+    }
+    Ok(v)
+}
+
+/// Whether the nitty's context, as its harness last reported it, has
+/// reached `cut` percent of its window. A cut of 0 is off.
+pub fn over_budget(ctx: &Ctx, n: &crate::nitty::Nitty, cut: u8) -> bool {
+    cut > 0
+        && crate::usage::of(&ctx.store.root, n).and_then(|u| u.percent()).is_some_and(|p| p >= cut)
+}
+
+/// Takes the `shift-pass` marker: true once after Alt+Shift+s.
+fn take_pass(store: &Store, id: u32) -> Result<bool> {
+    let pass = store.get(id)?.file(PASS);
+    if pass.exists() {
+        fs::remove_file(pass)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// What claude's `UserPromptSubmit` hook prints for one prompt: a block on a
+/// new subject, after the line is offered; nothing otherwise. `input` is
+/// the hook's JSON (`prompt`, `transcript_path`).
+pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> {
+    #[derive(serde::Deserialize)]
+    struct Submit {
+        #[serde(default)]
+        prompt: String,
+        #[serde(default)]
+        transcript_path: Option<PathBuf>,
+    }
+    let s: Submit = serde_json::from_str(input).context("reading the hook's JSON")?;
+    let text = s.prompt.trim();
+    if text.is_empty() || text.starts_with('/') {
+        return Ok(None);
+    }
+    if take_pass(&ctx.store, id)? {
+        return Ok(None);
+    }
+    let mut lines = match &s.transcript_path {
+        Some(p) => fs::read_to_string(p).map(|t| claude_user_lines(&t)).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    // The transcript may already hold this prompt.
+    if lines.last().is_some_and(|l| l.trim() == text) {
+        lines.pop();
+    }
+    let reason = match judge(ctx, id, &lines, &s.prompt)? {
+        Verdict::Same => return Ok(None),
+        Verdict::Shift => {
+            offer(&ctx.store, id, &s.prompt)?;
+            "n8s: new subject. A child opens unless you press alt+shift+s."
+        }
+        Verdict::Budget => {
+            offer_budget(&ctx.store, id, &s.prompt)?;
+            "n8s: over budget. This session writes a handoff, then your line opens a child, unless you press alt+shift+s."
+        }
+    };
+    let out = serde_json::json!({ "decision": "block", "reason": reason });
+    Ok(Some(out.to_string()))
+}
+
+/// The user's own lines in a claude transcript (JSONL), oldest first:
+/// not tool results, not meta entries, not slash commands, not subagents.
+pub fn claude_user_lines(transcript: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in transcript.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v["type"] != "user" || v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
+            continue;
+        }
+        let content = &v["message"]["content"];
+        let text = match content {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(blocks) => blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => continue,
+        };
+        let t = text.trim();
+        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") {
+            continue;
+        }
+        out.push(t.to_string());
+    }
+    out
+}
+
+fn now_ms() -> u128 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+}
+
+/// Holds `message` for [`WAIT`]. A second offer replaces the first.
+pub fn offer(store: &Store, id: u32, message: &str) -> Result<()> {
+    hold(store, id, message, false)
+}
+
+/// Holds `message` for [`WAIT`], then asks for a handoff.
+pub fn offer_budget(store: &Store, id: u32, message: &str) -> Result<()> {
+    hold(store, id, message, true)
+}
+
+fn hold(store: &Store, id: u32, message: &str, budget: bool) -> Result<()> {
+    let n = store.get(id)?;
+    let kind = if budget { " budget" } else { "" };
+    let text = format!("{}{kind}\n{}", now_ms(), message);
+    let path = n.file(SHIFT);
+    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
+    let pass = n.file(PASS);
+    if pass.exists() {
+        fs::remove_file(pass)?;
+    }
+    Ok(())
+}
+
+struct Pending {
+    id: u32,
+    at: u128,
+    message: String,
+    budget: bool,
+}
+
+fn pending(store: &Store) -> Result<Vec<Pending>> {
+    let mut out = Vec::new();
+    for n in store.all()? {
+        let path = n.file(SHIFT);
+        if !path.is_file() {
+            continue;
+        }
+        let text = fs::read_to_string(&path)?;
+        let Some((head, message)) = text.split_once('\n') else { continue };
+        let mut head = head.split_whitespace();
+        let Some(Ok(at)) = head.next().map(str::parse::<u128>) else { continue };
+        let budget = head.next() == Some("budget");
+        out.push(Pending { id: n.id, at, message: message.to_string(), budget });
+    }
+    Ok(out)
+}
+
+/// Nitties with a line still waiting: true for a budget cut.
+pub fn waiting_ids(store: &Store) -> Result<Vec<(u32, bool)>> {
+    let mut out: Vec<(u32, bool)> = pending(store)?.into_iter().map(|p| (p.id, p.budget)).collect();
+    out.extend(store.all()?.into_iter().filter(|n| n.file(HANDOFF_WAIT).is_file()).map(|n| (n.id, true)));
+    Ok(out)
+}
+
+/// Lines that have waited long enough, and were not refused: the id, the
+/// line, and whether it is a budget cut.
+pub fn due(store: &Store) -> Result<Vec<(u32, String, bool)>> {
+    let now = now_ms();
+    Ok(pending(store)?
+        .into_iter()
+        .filter(|p| now.saturating_sub(p.at) >= WAIT.as_millis())
+        .map(|p| (p.id, p.message, p.budget))
+        .collect())
+}
+
+/// A budget cut's line has waited: the session is asked for its handoff,
+/// while its context is still cached, and the line waits for it.
+pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
+    let n = ctx.store.get(id)?;
+    let path = n.file(SHIFT);
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let Some((_, message)) = text.split_once('\n') else {
+        anyhow::bail!("nitty {id}: shift file has no message");
+    };
+    let Some(p) = ctx.tmux.pane_of(id)?.filter(|p| p.state == "running" && !p.dead) else {
+        // Nothing to hand off from: the line opens a child as a plain cut.
+        fs::write(&path, format!("0\n{message}"))?;
+        commit(ctx, id)?;
+        return Ok(());
+    };
+    let handoff = n.file(HANDOFF);
+    if handoff.exists() {
+        fs::remove_file(&handoff)?;
+    }
+    fs::write(n.file(HANDOFF_WAIT), message)?;
+    fs::remove_file(&path)?;
+    if is_claude(&n) {
+        // The blocked line is still in claude's input; ctrl+c empties it.
+        ctx.tmux.keys(&p.id, &["C-c"])?;
+    }
+    ctx.tmux.type_line(&p.id, &crate::harness::handoff_prompt(&handoff))
+}
+
+/// Nitties whose handoff is written while their line waits for it.
+pub fn handoffs_ready(store: &Store) -> Result<Vec<u32>> {
+    Ok(store
+        .all()?
+        .into_iter()
+        .filter(|n| n.file(HANDOFF_WAIT).is_file() && fs::metadata(n.file(HANDOFF)).is_ok_and(|m| m.len() > 0))
+        .map(|n| n.id)
+        .collect())
+}
+
+/// The budget cut's child: under the same nitty, on the same harness,
+/// seeded with the handoff and then the user's line. The parent stays open.
+pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
+    let n = ctx.store.get(id)?;
+    let message = fs::read_to_string(n.file(HANDOFF_WAIT))?;
+    let handoff = fs::read_to_string(n.file(HANDOFF))?;
+    let seed = format!(
+        "Continues nitty {} \"{}\", whose context went over budget. Its handoff:\n\n{}\n\n{}",
+        n.id,
+        n.meta.title,
+        handoff.trim(),
+        message.trim()
+    );
+    let child = ctx.store.create(Some(n.id), &n.meta.title, &seed)?;
+    fs::remove_file(n.file(HANDOFF_WAIT))?;
+    let layer = crate::config::Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..crate::config::Layer::default() };
+    run::open(ctx, child.id, layer)?;
+    run::show(ctx, child.id, true)?;
+    Ok(child.id)
+}
+
+/// Sends the waiting line back into its session, typed into its pane. The
+/// hook (pi's or claude's) lets it through once.
+pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
+    let n = ctx.store.get(id)?;
+    let wait = n.file(HANDOFF_WAIT);
+    if wait.is_file() {
+        // The handoff was already asked for, and claude's input emptied:
+        // the line is typed again, after the handoff turn.
+        let message = fs::read_to_string(&wait)?;
+        let Some(p) = ctx.tmux.pane_of(id)? else {
+            anyhow::bail!("nitty {id} has no pane to stay in");
+        };
+        fs::write(n.file(PASS), "")?;
+        fs::remove_file(&wait)?;
+        ctx.tmux.type_line(&p.id, &message)?;
+        return Ok(true);
+    }
+    let path = n.file(SHIFT);
+    if !path.is_file() {
+        return Ok(false);
+    }
+    let text = fs::read_to_string(&path)?;
+    let Some((_, message)) = text.split_once('\n') else { return Ok(false) };
+    let Some(p) = ctx.tmux.pane_of(id)? else {
+        anyhow::bail!("nitty {id} has no pane to stay in");
+    };
+    fs::write(n.file(PASS), "")?;
+    fs::remove_file(&path)?;
+    if is_claude(&n) {
+        // A blocked prompt stays in claude's input: Enter sends it again.
+        ctx.tmux.keys(&p.id, &["Enter"])?;
+    } else {
+        ctx.tmux.type_line(&p.id, message)?;
+    }
+    Ok(true)
+}
+
+fn is_claude(n: &crate::nitty::Nitty) -> bool {
+    n.meta.harness.as_deref() == Some("claude")
+}
+
+/// The waiting line of the shown nitty, if it is still waiting.
+pub fn waiting(store: &Store, id: u32) -> bool {
+    store.get(id).is_ok_and(|n| n.file(SHIFT).is_file() || n.file(HANDOFF_WAIT).is_file())
+}
+
+/// Opens the child and drops the waiting line.
+pub fn commit(ctx: &Ctx, id: u32) -> Result<u32> {
+    let n = ctx.store.get(id)?;
+    let path = n.file(SHIFT);
+    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let Some((_, message)) = text.split_once('\n') else {
+        anyhow::bail!("nitty {id}: shift file has no message");
+    };
+    let pointer = n.file(AGENTS);
+    let pointer = if pointer.exists() { pointer } else { n.file(NITTY) };
+    let seed = format!(
+        "New subject, from nitty {} \"{}\".\nParent: {}\n\n{}",
+        n.id,
+        n.meta.title,
+        pointer.display(),
+        message.trim()
+    );
+    let parent = placement(ctx, &n, message);
+    let child = ctx.store.create(parent, &title_of(message), &seed)?;
+    fs::remove_file(path)?;
+    if is_claude(&n)
+        && let Some(p) = ctx.tmux.pane_of(id)?
+        && p.state == "running"
+    {
+        // The blocked line is still in claude's input; ctrl+c empties it.
+        ctx.tmux.keys(&p.id, &["C-c"])?;
+    }
+    let harness = n.meta.harness.clone();
+    let llm = n.meta.llm.clone();
+    run::open(ctx, child.id, crate::config::Layer { harness, llm, ..crate::config::Layer::default() })?;
+    run::show(ctx, child.id, true)?;
+    Ok(child.id)
+}
+
+/// The parent of a new subject: the most similar nitty on the current path,
+/// from the channel down to `n`, or none (the top). Placement follows
+/// meaning, not where the line was typed. Without the model it stays under
+/// `n`, as before.
+pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u32> {
+    let mut path = Vec::new();
+    for id in n.ancestors.iter().copied().chain([n.id]) {
+        let Ok(a) = ctx.store.get(id) else { continue };
+        path.push((id, classify::about(&a.meta.title, &a.seed)));
+    }
+    let texts: Vec<String> = path.iter().map(|(_, t)| t.clone()).collect();
+    let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
+    match classify::scores(message, &texts) {
+        Ok(scores) => {
+            let scored: Vec<(u32, f32)> = path.iter().map(|(id, _)| *id).zip(scores).collect();
+            classify::place(&scored, above)
+        }
+        Err(_) => Some(n.id),
+    }
+}
+
+fn title_of(text: &str) -> String {
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("untitled");
+    if line.chars().count() <= 60 {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(59).collect();
+    format!("{}…", cut.trim_end())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration as StdDuration;
+
+    #[test]
+    fn claude_user_lines_are_the_users_own() {
+        let t = [
+            r#"{"type":"user","message":{"role":"user","content":"first question here"}}"#,
+            r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"an answer"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"ls output"}]}}"#,
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>x"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
+            r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"a subagent's task"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"second"},{"type":"image"}]}}"#,
+            "not json",
+        ]
+        .join("\n");
+        assert_eq!(claude_user_lines(&t), ["first question here", "second"]);
+    }
+
+    #[test]
+    fn the_claude_settings_run_this_binary_on_every_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let path = install_claude_settings(&store, Path::new("/opt/it's/n8s")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
+        assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
+    }
+
+    #[test]
+    fn an_offer_waits_then_is_due_and_a_stay_clears_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let n = store.create(None, "topic", "seed").unwrap();
+        offer(&store, n.id, "a different subject entirely").unwrap();
+        assert!(waiting(&store, n.id));
+        assert!(due(&store).unwrap().is_empty());
+        thread::sleep(StdDuration::from_millis(1100));
+        let due = due(&store).unwrap();
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].1, "a different subject entirely");
+        assert!(!due[0].2);
+        offer_budget(&store, n.id, "go on with it").unwrap();
+        assert_eq!(waiting_ids(&store).unwrap(), [(n.id, true)]);
+        // stay needs a pane; the file half is what the hook reads.
+        fs::write(n.file(PASS), "").unwrap();
+        fs::remove_file(n.file(SHIFT)).unwrap();
+        assert!(!waiting(&store, n.id));
+        assert!(n.file(PASS).is_file());
+    }
+}

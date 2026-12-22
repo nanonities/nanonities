@@ -1,0 +1,186 @@
+//! The subject cut on claude, end to end: the UserPromptSubmit hook given
+//! with `--settings`, Alt+Shift+s, and the child a due line opens. The fake
+//! harness stands in for claude (see `common`); a real claude keeps a
+//! blocked prompt in its input, so stay presses Enter and a cut sends ctrl+c.
+
+mod common;
+
+use common::{Env, args, lines, wait_for};
+use nanonities::config::Layer;
+use nanonities::nitty::RETURN;
+use nanonities::{run, shift};
+use std::fs;
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+/// Runs `n8s claude-submit` as claude would, for nitty `id`; its stdout.
+fn hook(env: &Env, id: u32, prompt: &str, transcript: &str) -> String {
+    let path = env.dir.path().join("transcript.jsonl");
+    fs::write(&path, transcript).unwrap();
+    hook_at(env, id, prompt, &path)
+}
+
+fn hook_at(env: &Env, id: u32, prompt: &str, path: &std::path::Path) -> String {
+    let store = &env.ctx.store;
+    let input = serde_json::json!({ "prompt": prompt, "transcript_path": path, "hook_event_name": "UserPromptSubmit" });
+    let mut child = Command::new(env!("CARGO_BIN_EXE_n8s"))
+        .arg("claude-submit")
+        .current_dir(env.dir.path())
+        .envs(env.ctx.pane_env())
+        .env("N8S_NITTY", id.to_string())
+        .env("N8S_RETURN", store.get(id).unwrap().file(RETURN))
+        .env("CLAUDE_CONFIG_DIR", env.dir.path().join("claude"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "the hook never fails the prompt");
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn a_claude_nitty_cuts_a_new_subject() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let t = &ctx.tmux;
+    let ws = run::workspace(ctx).unwrap();
+
+    // A claude nitty starts with the hook's settings.
+    let n = store.create(None, "Claude topic", "about parsers").unwrap();
+    run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
+    run::show(ctx, n.id, false).unwrap();
+    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    let a = args(store, 1);
+    let at = a.iter().position(|x| x == "--settings").expect("--settings");
+    let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(&a[at + 1]).unwrap()).unwrap();
+    let command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(command.ends_with(" claude-submit") && command.contains(env!("CARGO_BIN_EXE_n8s")), "{command}");
+    assert!(at < a.iter().position(|x| x == "--").unwrap(), "flags before the first message");
+
+    // The hook: a short line and a slash command pass; after Alt+Shift+s,
+    // one line passes and the marker is taken.
+    // A session's first line is its seed: never cut, even off-topic.
+    let first = "[nanonities] nitty 1: Claude topic\n\nnow plan the holiday trip to the mountains";
+    assert_eq!(hook(&env, 1, first, ""), "");
+    let only = serde_json::json!({"type":"user","message":{"role":"user","content":first}}).to_string();
+    assert_eq!(hook(&env, 1, first, &only), "");
+    assert!(!shift::waiting(store, 1));
+    let transcript = r#"{"type":"user","message":{"role":"user","content":"how does the parser handle errors"}}"#;
+    assert_eq!(hook(&env, 1, "ok go on", transcript), "");
+    assert_eq!(hook(&env, 1, "/compact keep the parser notes please", transcript), "");
+    let pass = store.get(1).unwrap().file(shift::PASS);
+    fs::write(&pass, "").unwrap();
+    assert_eq!(hook(&env, 1, "now plan the holiday trip to the mountains", transcript), "");
+    assert!(!pass.exists());
+    assert!(!shift::waiting(store, 1));
+
+    // Alt+Shift+s, as tmux forwards it to the sidebar: claude still holds
+    // the blocked line, so only Enter is pressed, and the hook lets it pass.
+    wait_for("the sidebar's row", || t.capture(&ws.sidebar).unwrap().contains("Claude topic"));
+    shift::offer(store, 1, "plan the holiday trip").unwrap();
+    t.keys(&ws.sidebar, &["M-S"]).unwrap();
+    wait_for("the pass marker", || pass.exists());
+    wait_for("an Enter in the pane", || lines(store, 1) == [""]);
+    assert!(!shift::waiting(store, 1));
+    fs::remove_file(&pass).unwrap();
+
+    // A line left waiting opens a child on claude, and ctrl+c empties the
+    // old session's input.
+    shift::offer(store, 1, "plan the holiday trip").unwrap();
+    wait_for("the child started", || store.get(2).is_ok_and(|c| c.meta.harness.is_some()));
+    let child = store.get(2).unwrap();
+    // Placement follows meaning: a trip is nothing like parsers, so it
+    // opens at the top; without the model it stays under the old nitty.
+    assert!(matches!(child.parent(), None | Some(1)), "{:?}", child.parent());
+    assert_eq!(child.meta.harness.as_deref(), Some("claude"));
+    assert!(child.seed.ends_with("plan the holiday trip"), "{}", child.seed);
+    wait_for("ctrl+c in the old pane", || lines(store, 1).last().map(String::as_str) == Some("INT"));
+    assert!(t.live().unwrap().contains_key(&1), "the old session keeps running");
+}
+
+/// Needs `minishlab/blink-8M`, downloaded on first use:
+/// `cargo test -- --ignored`.
+#[test]
+#[ignore]
+fn the_claude_hook_blocks_a_new_subject() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let n = store.create(None, "Rust parser error recovery", "about parsers").unwrap();
+    let transcript = [
+        r#"{"type":"user","message":{"role":"user","content":"how does the parser recover from a missing semicolon"}}"#,
+        r#"{"type":"user","message":{"role":"user","content":"add a test for unbalanced braces in the lexer"}}"#,
+    ]
+    .join("\n");
+    let out = hook(&env, n.id, "what should I cook for dinner tonight with pasta and tomatoes", &transcript);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).expect(&out);
+    assert_eq!(v["decision"], "block");
+    assert!(shift::waiting(store, n.id));
+    assert_eq!(hook(&env, n.id, "and recover from a missing semicolon in the parser too", &transcript), "");
+}
+
+/// Needs `minishlab/blink-8M`. A new subject goes under the most similar
+/// nitty on the current path, or at the top.
+#[test]
+#[ignore]
+fn a_new_subject_is_placed_by_meaning() {
+    let Some(env) = common::setup() else { return };
+    let (ctx, store) = (&env.ctx, &env.ctx.store);
+    store.create(None, "Rust parser error recovery", "how the parser recovers from syntax errors").unwrap();
+    store.create(Some(1), "Lexer tests for unbalanced braces", "add lexer tests").unwrap();
+    let here = store.create(Some(2), "Benchmark the lexer on large files", "time the lexer").unwrap();
+    assert_eq!(shift::placement(ctx, &here, "what should I cook for dinner tonight with pasta"), None);
+    let p = shift::placement(ctx, &here, "make the parser recover from a missing semicolon in match arms");
+    assert_eq!(p, Some(1), "the parser channel, not the lexer benchmark");
+}
+
+/// Over budget, a line on the same subject waits, the session is asked for
+/// a handoff, and once it is written the line opens a child seeded with it.
+#[test]
+fn a_claude_nitty_over_budget_hands_off() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    run::workspace(ctx).unwrap();
+    let n = store.create(None, "Claude topic", "about parsers").unwrap();
+    run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
+    wait_for("the fake of 1", || !args(store, 1).is_empty());
+
+    // The transcript claude would write: 150k of a 200k window, 75%.
+    let session = store.get(1).unwrap().meta.session.unwrap();
+    let path = nanonities::usage::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
+    let path = env.dir.path().join("claude").join(path.strip_prefix(path.ancestors().nth(3).unwrap()).unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let t = [
+        serde_json::json!({"type":"user","message":{"role":"user","content":"how does the parser handle errors"}}),
+        serde_json::json!({"type":"assistant","message":{"id":"m","model":"claude-opus-5-5","usage":{
+            "input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 150_000}}}),
+    ]
+    .map(|v| v.to_string())
+    .join("\n");
+    fs::write(&path, t).unwrap();
+
+    // A short line on the same subject: blocked for the budget.
+    let out = hook_at(&env, 1, "ok go on", &path);
+    assert!(out.contains("over budget"), "{out}");
+    assert!(shift::waiting(store, 1));
+    // The closing prompt is never cut, even over budget.
+    let closing = nanonities::harness::closing_prompt(&store.get(1).unwrap().file(RETURN));
+    assert_eq!(hook_at(&env, 1, &closing, &path), "");
+
+    // The sidebar asks for the handoff: ctrl+c, then the prompt.
+    wait_for("the handoff prompt", || lines(store, 1).iter().any(|l| l.starts_with(nanonities::harness::HANDOFF_PREFIX)));
+    assert!(lines(store, 1).contains(&"INT".to_string()));
+    assert!(store.get(1).unwrap().file(shift::HANDOFF_WAIT).is_file());
+
+    // The session writes it; the child opens, seeded with it and the line.
+    fs::write(store.get(1).unwrap().file(shift::HANDOFF), "- Next: finish the parser").unwrap();
+    wait_for("the child started", || store.get(2).is_ok_and(|c| c.meta.harness.is_some()));
+    let child = store.get(2).unwrap();
+    assert_eq!(child.parent(), Some(1));
+    assert!(child.seed.contains("- Next: finish the parser") && child.seed.ends_with("ok go on"), "{}", child.seed);
+    assert!(!shift::waiting(store, 1));
+    assert!(ctx.tmux.live().unwrap().contains_key(&1), "the parent stays open");
+}
