@@ -113,6 +113,9 @@ enum ChannelCmd {
 struct ClassifyIn {
     #[serde(default)]
     lines: Vec<String>,
+    /// The session's last reply, for the answer check.
+    #[serde(default)]
+    reply: String,
     #[serde(default)]
     message: String,
 }
@@ -179,8 +182,8 @@ fn main() -> Result<()> {
         Cmd::Classify { id } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
             let raw = std::io::read_to_string(std::io::stdin())?;
-            let input: ClassifyIn = serde_json::from_str(&raw).unwrap_or(ClassifyIn { lines: Vec::new(), message: raw });
-            let v = shift::judge(&ctx, id, &input.lines, &input.message)?;
+            let input: ClassifyIn = serde_json::from_str(&raw).unwrap_or(ClassifyIn { lines: Vec::new(), reply: String::new(), message: raw });
+            let v = shift::judge(&ctx, id, &input.lines, &input.reply, &input.message)?;
             println!("{}", match v {
                 Verdict::Same => "same",
                 Verdict::Shift => "shift",
