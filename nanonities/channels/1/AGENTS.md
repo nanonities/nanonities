@@ -196,7 +196,16 @@ Decided:
    excludes the rest of the transcript and tool output). A line whose
    numbers match the numbered points of the last reply is an answer and
    is never cut. Evidence: nitties 29 and 30 were both cut from lines
-   that answered the previous reply's questions. Not built.
+   that answered the previous reply's questions. Built (nitty 36,
+   `classify::is_answer`; merged into main in nitty 37): the reply's points are the
+   lines that start an ordered item (`4.`, `4)`, also bold, heading or
+   bullet); the line answers when one of its standalone whole numbers
+   (not `0.55`, `1.2.3`, `v2`) is one of them. An answer skips the
+   score; the budget cut still applies. claude reads the reply from the
+   transcript, pi's hook sends it as `reply`. Replayed: the line of
+   nitty 29 ("4. … 8. your thoughts?") now stays; nitty 30's ("yes to
+   automatic split, …") is still cut, since it answered by words, with
+   no number.
 14. Decided (2026-12-22, nitties 29 and 30): placement has no toggles.
    With whole-tree placement (point 8), child and sibling are only two
    possible parents; the one key means stay or not, never where. A
@@ -520,8 +529,10 @@ notice (`src/notice.rs`) and the channels (`src/channels.rs`, `n8s
 channel`); merged into main in nitty 25. Nitty 34 built the channel's
 file (`channels::agents_of`, Shared knowledge point 7 of the root):
 `channels.toml` in `nanonities/channels/`, the first message and the
-notice include `nanonities/channels/<id>/AGENTS.md`; merged into main. `cargo test` passes (65
-unit tests, `tests/m1.rs`, `tests/m2.rs`, `tests/shift.rs`; two tests
+notice include `nanonities/channels/<id>/AGENTS.md`; merged into main.
+Nitty 36 built the answer rule of topic shift (point 13,
+`classify::is_answer`); merged into main in nitty 37. `cargo test`
+passes (67 unit tests, `tests/m1.rs`, `tests/m2.rs`, `tests/shift.rs`; two tests
 that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
 
 - `src/lib.rs` holds the modules; `src/main.rs` is the `n8s` binary:
