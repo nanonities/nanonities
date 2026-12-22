@@ -126,6 +126,11 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
     let message = message.map(str::trim).filter(|m| !m.is_empty());
     let (resume, session, first) = match n.meta.state {
         State::Proposed => {
+            // A new top-level nitty joins its channel now, so the first
+            // message can point to the channel's file.
+            if n.ancestors.is_empty() {
+                crate::channels::sync(&ctx.store, &ctx.store.all()?, settings.join_above).ok();
+            }
             let mut first = ctx.store.first_message(&n);
             if let Some(m) = message {
                 first = format!("{first}\n\n{m}");
