@@ -184,3 +184,25 @@ fn a_claude_nitty_over_budget_hands_off() {
     assert!(!shift::waiting(store, 1));
     assert!(ctx.tmux.live().unwrap().contains_key(&1), "the parent stays open");
 }
+
+/// A shared file changed since the session's last line: claude's hook adds
+/// the diff after the next line that goes through, once.
+#[test]
+fn the_claude_hook_adds_the_notice_once() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let agents = store.root.join("AGENTS.md");
+    fs::write(&agents, "## Decided\n1. tabs\n").unwrap();
+    let n = store.create(None, "style", "about style").unwrap();
+    nanonities::notice::snapshot(store, &n).unwrap();
+    let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
+    assert_eq!(hook(&env, n.id, "ok, go", transcript), "");
+    fs::write(&agents, "## Decided\n1. tabs\n2. no trailing commas\n").unwrap();
+    let out = hook(&env, n.id, "ok, go", transcript);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).expect(&out);
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit");
+    let note = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(note.starts_with("[n8s notice] `AGENTS.md` changed"), "{note}");
+    assert!(note.contains("+2. no trailing commas"), "{note}");
+    assert_eq!(hook(&env, n.id, "ok, go", transcript), "", "given once");
+}

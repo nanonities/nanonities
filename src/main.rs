@@ -71,6 +71,11 @@ enum Cmd {
     /// block on a new subject. The nitty is `N8S_NITTY`.
     #[command(hide = true)]
     ClaudeSubmit,
+    /// The notice for the line about to be sent: what changed in the shared
+    /// files since nitty `id` last saw them. The pi hook calls it; prints
+    /// nothing when nothing changed.
+    #[command(hide = true)]
+    Notice { id: u32 },
     /// Holds a withheld line for a second, then a child opens unless stayed.
     /// With --budget, the session is first asked for a handoff.
     #[command(hide = true)]
@@ -180,6 +185,13 @@ fn main() -> Result<()> {
                 Ok(Some(json)) => println!("{json}"),
                 Ok(None) => {}
                 Err(e) => eprintln!("n8s: {e:#}"),
+            }
+        }
+        Cmd::Notice { id } => {
+            let store = Store::find(&cwd)?;
+            let n = store.get(id)?;
+            if let Some(note) = nanonities::notice::take(&store, &n)? {
+                print!("{note}");
             }
         }
         Cmd::Offer { id, budget } => {

@@ -132,7 +132,15 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
             }
             (false, uuid::Uuid::new_v4().to_string(), Some(first))
         }
-        State::Open | State::Closed => (true, n.meta.session.clone().unwrap_or_default(), message.map(String::from)),
+        // A resume message carries the notice: what changed in the shared
+        // files since the session last saw them, closed time included.
+        State::Open | State::Closed => {
+            let first = match (message, crate::notice::take(&ctx.store, &n)?) {
+                (Some(m), Some(note)) => Some(format!("{m}\n\n{note}")),
+                (m, _) => m.map(String::from),
+            };
+            (true, n.meta.session.clone().unwrap_or_default(), first)
+        }
     };
     let name = format!("n8s {}: {}", n.id, n.meta.title);
     let return_path = n.file(RETURN);
@@ -165,7 +173,8 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
     }
     let opened = match n.meta.state {
         State::Proposed => {
-            ctx.store.start(id, &session, &settings.harness, settings.llm.as_deref())?;
+            let n = ctx.store.start(id, &session, &settings.harness, settings.llm.as_deref())?;
+            crate::notice::snapshot(&ctx.store, &n)?;
             Opened::Started
         }
         State::Closed => {

@@ -18,15 +18,22 @@ export default function (pi) {
       const fs = await import("node:fs");
       const { spawnSync } = await import("node:child_process");
       const pass = dir + "/shift-pass";
+      // The line goes through: the notice, if a shared file changed, is
+      // added after it.
+      const through = () => {
+        const ran = spawnSync(exe, ["notice", id], { encoding: "utf8" });
+        const note = ran.status === 0 ? String(ran.stdout || "").trim() : "";
+        return note ? { action: "transform", text: text + "\n\n" + note } : { action: "continue" };
+      };
       if (fs.existsSync(pass)) {
         fs.unlinkSync(pass);
-        return { action: "continue" };
+        return through();
       }
       const lines = userLines(ctx);
       const payload = JSON.stringify({ lines, message: text });
       const ran = spawnSync(exe, ["classify", id], { input: payload, encoding: "utf8" });
       const verdict = String(ran.stdout || "").trim();
-      if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget")) return;
+      if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget")) return through();
       const budget = verdict === "budget";
       spawnSync(exe, budget ? ["offer", id, "--budget"] : ["offer", id], { input: text });
       ctx.ui.notify(

@@ -13,6 +13,7 @@
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
 use crate::nitty::{AGENTS, NITTY, Store};
+use crate::notice;
 use crate::run::{self, Ctx};
 use anyhow::{Context, Result};
 use std::fs;
@@ -64,6 +65,8 @@ fn sh_quote(s: &str) -> String {
 /// `[nanonities]` header, and always belongs to its own nitty. A closing
 /// request is never cut either: it has no subject of its own.
 pub fn judge(ctx: &Ctx, id: u32, lines: &[String], message: &str) -> Result<Verdict> {
+    let lines: Vec<String> = lines.iter().map(|l| notice::strip(l).to_string()).collect();
+    let message = notice::strip(message);
     if lines.iter().all(|l| l.trim().is_empty())
         || message.trim_start().starts_with("[nanonities]")
         || classify::is_closing(message)
@@ -109,8 +112,9 @@ fn take_pass(store: &Store, id: u32) -> Result<bool> {
 }
 
 /// What claude's `UserPromptSubmit` hook prints for one prompt: a block on a
-/// new subject, after the line is offered; nothing otherwise. `input` is
-/// the hook's JSON (`prompt`, `transcript_path`).
+/// new subject, after the line is offered; the notice, if a shared file
+/// changed, when the line goes through; nothing otherwise. `input` is the
+/// hook's JSON (`prompt`, `transcript_path`).
 pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> {
     #[derive(serde::Deserialize)]
     struct Submit {
@@ -125,7 +129,7 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
         return Ok(None);
     }
     if take_pass(&ctx.store, id)? {
-        return Ok(None);
+        return notice_context(ctx, id);
     }
     let mut lines = match &s.transcript_path {
         Some(p) => fs::read_to_string(p).map(|t| claude_user_lines(&t)).unwrap_or_default(),
@@ -136,7 +140,7 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
         lines.pop();
     }
     let reason = match judge(ctx, id, &lines, &s.prompt)? {
-        Verdict::Same => return Ok(None),
+        Verdict::Same => return notice_context(ctx, id),
         Verdict::Shift => {
             offer(&ctx.store, id, &s.prompt)?;
             "n8s: new subject. A child opens unless you press alt+shift+s."
@@ -147,6 +151,16 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
         }
     };
     let out = serde_json::json!({ "decision": "block", "reason": reason });
+    Ok(Some(out.to_string()))
+}
+
+/// The notice as claude's hook gives it: context added after the prompt.
+fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
+    let n = ctx.store.get(id)?;
+    let Some(note) = notice::take(&ctx.store, &n)? else { return Ok(None) };
+    let out = serde_json::json!({
+        "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": note }
+    });
     Ok(Some(out.to_string()))
 }
 

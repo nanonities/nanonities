@@ -9,6 +9,7 @@ pub mod thread;
 pub mod view;
 pub mod harness;
 pub mod nitty;
+pub mod notice;
 pub mod pane;
 pub mod run;
 pub mod sidebar;
