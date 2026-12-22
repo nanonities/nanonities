@@ -60,11 +60,13 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// Whether `message` is still nitty `id`'s subject, given its recent user
-/// lines (oldest first). The model is loaded only when a score is needed.
-/// A session's first line is never cut: it is the seed, with its
-/// `[nanonities]` header, and always belongs to its own nitty. A closing
-/// request is never cut either: it has no subject of its own.
-pub fn judge(ctx: &Ctx, id: u32, lines: &[String], message: &str) -> Result<Verdict> {
+/// lines (oldest first) and the session's last reply. The model is loaded
+/// only when a score is needed. A session's first line is never cut: it is
+/// the seed, with its `[nanonities]` header, and always belongs to its own
+/// nitty. A closing request is never cut either: it has no subject of its
+/// own. A line that names the last reply's numbered points answers it and
+/// is not cut; only the budget can still move it.
+pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
     let lines: Vec<String> = lines.iter().map(|l| notice::strip(l).to_string()).collect();
     let message = notice::strip(message);
     if lines.iter().all(|l| l.trim().is_empty())
@@ -83,12 +85,13 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], message: &str) -> Result<Verd
         place_above: Some(settings.place_above),
         join_above: Some(settings.join_above),
     };
-    let score = if classify::words(message) < cfg.min_words() || context.trim().is_empty() {
+    let answer = classify::is_answer(message, reply);
+    let score = if answer || classify::words(message) < cfg.min_words() || context.trim().is_empty() {
         None
     } else {
         classify::score(message, &context).ok()
     };
-    let v = classify::verdict(message, &context, score, &cfg);
+    let v = if answer { Verdict::Same } else { classify::verdict(message, &context, score, &cfg) };
     if v == Verdict::Same && over_budget(ctx, &n, settings.budget_cut) {
         return Ok(Verdict::Budget);
     }
@@ -132,15 +135,14 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     if take_pass(&ctx.store, id)? {
         return notice_context(ctx, id);
     }
-    let mut lines = match &s.transcript_path {
-        Some(p) => fs::read_to_string(p).map(|t| claude_user_lines(&t)).unwrap_or_default(),
-        None => Vec::new(),
-    };
+    let transcript = s.transcript_path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let mut lines = claude_user_lines(&transcript);
     // The transcript may already hold this prompt.
     if lines.last().is_some_and(|l| l.trim() == text) {
         lines.pop();
     }
-    let reason = match judge(ctx, id, &lines, &s.prompt)? {
+    let reply = last_reply(&crate::thread::claude(&transcript), text);
+    let reason = match judge(ctx, id, &lines, &reply, &s.prompt)? {
         Verdict::Same => return notice_context(ctx, id),
         Verdict::Shift => {
             offer(&ctx.store, id, &s.prompt)?;
@@ -163,6 +165,27 @@ fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
         "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": note }
     });
     Ok(Some(out.to_string()))
+}
+
+/// The text of the last reply before `prompt`: the assistant's text after
+/// the last user line, or after the one before it when the transcript
+/// already holds `prompt`. Tool calls are not part of it.
+pub fn last_reply(entries: &[crate::thread::Entry], prompt: &str) -> String {
+    use crate::thread::Entry;
+    let user = |e: &Entry| matches!(e, Entry::User(_));
+    let mut end = entries.len();
+    if let Some(i) = entries.iter().rposition(user)
+        && let Entry::User(t) = &entries[i]
+        && t.trim() == prompt.trim()
+    {
+        end = i;
+    }
+    let start = entries[..end].iter().rposition(user).map_or(0, |i| i + 1);
+    entries[start..end]
+        .iter()
+        .filter_map(|e| if let Entry::Assistant(t) = e { Some(t.as_str()) } else { None })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// The user's own lines in a claude transcript (JSONL), oldest first:
@@ -452,6 +475,24 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(claude_user_lines(&t), ["first question here", "second"]);
+    }
+
+    #[test]
+    fn the_last_reply_is_the_text_after_the_last_user_line() {
+        use crate::thread::Entry::*;
+        let e = [
+            User("first".into()),
+            Assistant("old 1. a".into()),
+            User("second".into()),
+            Assistant("let me look".into()),
+            Tool("Read: x".into()),
+            Assistant("1. yes\n2. no".into()),
+        ];
+        assert_eq!(last_reply(&e, "third"), "let me look\n1. yes\n2. no");
+        let mut held = e.to_vec();
+        held.push(User("third".into()));
+        assert_eq!(last_reply(&held, " third "), "let me look\n1. yes\n2. no");
+        assert_eq!(last_reply(&[], "x"), "");
     }
 
     #[test]

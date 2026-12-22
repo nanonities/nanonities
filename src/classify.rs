@@ -58,6 +58,67 @@ pub fn is_closing(message: &str) -> bool {
     words(text) <= CLOSING_MAX_WORDS && CLOSING_WORDS.iter().any(|k| has(k))
 }
 
+/// The numbers of `reply`'s numbered points: the lines that start a
+/// Markdown ordered item (`1.`, `2)`), also inside bold or a heading.
+pub fn points(reply: &str) -> Vec<u32> {
+    let mut out = Vec::new();
+    for line in reply.lines() {
+        let t = line.trim_start().trim_start_matches(['#', '>', '*', '_', '-', ' ']);
+        let digits: String = t.chars().take_while(char::is_ascii_digit).collect();
+        if digits.is_empty() || digits.len() > 3 {
+            continue;
+        }
+        if !matches!(t[digits.len()..].chars().next(), Some('.' | ')')) {
+            continue;
+        }
+        if let Ok(n) = digits.parse()
+            && !out.contains(&n)
+        {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// The standalone whole numbers of a line: "4.", "(8)", "10," count; a
+/// decimal ("0.55"), a version ("1.2.3") or a number inside a word
+/// ("v2", "8080ms") does not.
+pub fn numbers(text: &str) -> Vec<u32> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && chars[i].is_ascii_digit() {
+            i += 1;
+        }
+        let before = start.checked_sub(1).map(|j| chars[j]);
+        let after = chars.get(i).copied();
+        let joined = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        let decimal_before = matches!(before, Some('.' | ',')) && start >= 2 && chars[start - 2].is_ascii_digit();
+        let decimal_after = matches!(after, Some('.' | ',')) && chars.get(i + 1).is_some_and(char::is_ascii_digit);
+        if joined(before) || joined(after) || decimal_before || decimal_after {
+            continue;
+        }
+        let n: String = chars[start..i].iter().collect();
+        if let Ok(n) = n.parse() {
+            out.push(n);
+        }
+    }
+    out
+}
+
+/// Whether `message` answers `reply`: one of its numbers names one of the
+/// reply's numbered points. Such a line is never cut.
+pub fn is_answer(message: &str, reply: &str) -> bool {
+    let points = points(reply);
+    !points.is_empty() && numbers(message).iter().any(|n| points.contains(n))
+}
+
 pub fn words(text: &str) -> usize {
     text.split_whitespace().filter(|w| !w.is_empty()).count()
 }
@@ -175,6 +236,20 @@ mod tests {
         assert!(!is_closing(
             "explain how the parser should return its errors to the caller and why"
         ));
+    }
+
+    #[test]
+    fn a_line_naming_the_last_replys_points_is_an_answer() {
+        let reply = "Two ways.\n\n1. Keep it.\n2) Drop it.\n**3. Bold** point\n### 4. A heading\n- 5. in a bullet\nText with 6. inside.\n  10. indented";
+        assert_eq!(points(reply), [1, 2, 3, 4, 5, 10]);
+        assert!(is_answer("4. without a proposal there are two. 8. your thoughts?", "x\n4. a\n8. b"));
+        assert!(is_answer("commit the split, then start building 10", reply));
+        assert!(is_answer("(2) yes, and drop the rest", reply));
+        assert!(!is_answer("set the cosine to 0.55 and bump to 1.2.3", reply));
+        assert!(!is_answer("move the server to port 8080 and use v2", reply));
+        assert!(!is_answer("start building 10", "no numbered points, only 10 words"));
+        assert!(!is_answer("let us talk about 7 things", reply));
+        assert_eq!(numbers("4. a, (8), 10, 0.55 1,000 v2 x_3 12ms 7"), [4, 8, 10, 7]);
     }
 
     #[test]

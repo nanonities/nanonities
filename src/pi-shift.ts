@@ -30,7 +30,7 @@ export default function (pi) {
         return through();
       }
       const lines = userLines(ctx);
-      const payload = JSON.stringify({ lines, message: text });
+      const payload = JSON.stringify({ lines, reply: lastReply(ctx), message: text });
       const ran = spawnSync(exe, ["classify", id], { input: payload, encoding: "utf8" });
       const verdict = String(ran.stdout || "").trim();
       if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget")) return through();
@@ -83,6 +83,24 @@ function userLines(ctx) {
     if (text) lines.push(text);
   }
   return lines;
+}
+
+// The assistant's text since the last user message: the reply the new line
+// may be answering. Thinking and tool calls are left out.
+function lastReply(ctx) {
+  const entries = ctx.sessionManager?.getBranch?.() ?? ctx.sessionManager?.getEntries?.() ?? [];
+  const parts = [];
+  for (const entry of entries) {
+    const message = entry?.message ?? entry;
+    if (message?.role === "user") parts.length = 0;
+    else if (message?.role === "assistant") {
+      const text = Array.isArray(message.content)
+        ? message.content.filter((b) => b?.type === "text").map((b) => b.text ?? "").join("\n")
+        : textOf(message.content);
+      if (text.trim()) parts.push(text);
+    }
+  }
+  return parts.join("\n");
 }
 
 function textOf(content) {
