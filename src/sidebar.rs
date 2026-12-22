@@ -57,6 +57,8 @@ pub struct Item {
     pub usage: Option<u8>,
     /// The numbers for the status bar and the sidebar's foot.
     pub stats: crate::stats::Row,
+    /// The channel its top-level nitty is in: its id and title.
+    pub channel: Option<(u32, String)>,
 }
 
 impl Item {
@@ -72,7 +74,8 @@ impl Item {
 }
 
 /// Tree order: each nitty under its parent; among siblings, open before
-/// closed, then the latest activity first.
+/// closed, then the latest activity first. Top-level nitties are grouped
+/// by channel; a channel comes where its first nitty would.
 pub fn order(mut items: Vec<Item>) -> Vec<Item> {
     items.sort_by_key(|i| (i.state == State::Closed, Reverse(i.activity), Reverse(i.id)));
     let mut out = Vec::with_capacity(items.len());
@@ -82,7 +85,19 @@ pub fn order(mut items: Vec<Item>) -> Vec<Item> {
             place(Some(i.id), items, out);
         }
     }
-    place(None, &items, &mut out);
+    let group = |i: &Item| i.channel.as_ref().map_or((1, i.id), |(c, _)| (0, *c));
+    let mut groups: Vec<(u32, u32)> = Vec::new();
+    for i in items.iter().filter(|i| i.parent.is_none()) {
+        if !groups.contains(&group(i)) {
+            groups.push(group(i));
+        }
+    }
+    for g in groups {
+        for top in items.iter().filter(|i| i.parent.is_none() && group(i) == g) {
+            out.push(top.clone());
+            place(Some(top.id), &items, &mut out);
+        }
+    }
     out
 }
 
@@ -103,10 +118,14 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let panes = ctx.tmux.panes()?;
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     let by_id: BTreeMap<u32, _> = panes.iter().filter(|p| p.role == "nitty").filter_map(|p| Some((p.nitty?, p))).collect();
-    let items = ctx
-        .store
-        .all()?
-        .into_iter()
+    let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
+    let (all, channels) = crate::channels::load_synced(&ctx.store, above)?;
+    let channel_of = |n: &crate::nitty::Nitty| {
+        let top = n.ancestors.first().copied().unwrap_or(n.id);
+        channels.of(top).map(|c| (c.id, crate::channels::Channels::title(c, &all)))
+    };
+    let items = all
+        .iter()
         .map(|n| {
             let pane = by_id.get(&n.id);
             let running = pane.is_some_and(|p| p.state == "running" && !p.dead);
@@ -139,6 +158,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                     llm: n.meta.llm.clone(),
                     usage,
                 },
+                channel: channel_of(n),
             }
         })
         .collect();
@@ -227,6 +247,9 @@ pub struct App {
     /// The first row shown, and where the rows start on screen.
     offset: usize,
     list_top: u16,
+    /// The nitty on each line of the list as last drawn; none on a
+    /// channel's heading.
+    lines: Vec<Option<u32>>,
     /// The harness a new nitty starts on, until Alt+Shift+h toggles it.
     pub default_harness: String,
     /// Averages and cache reads per day, when any nitty has numbers.
@@ -247,6 +270,7 @@ impl Default for App {
             focused: false,
             offset: 0,
             list_top: 0,
+            lines: Vec::new(),
             default_harness: "pi".into(),
             foot: None,
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
@@ -428,8 +452,9 @@ impl App {
 
     /// A click on a row: select it and show it.
     pub fn click(&mut self, row: u16, rows: &[Item]) -> Action {
-        let Some(i) = row.checked_sub(self.list_top).map(|r| r as usize + self.offset) else { return Action::None };
-        match rows.get(i) {
+        let Some(i) = row.checked_sub(self.list_top).map(|r| r as usize) else { return Action::None };
+        let id = self.lines.get(i).copied().flatten();
+        match id.and_then(|id| rows.iter().find(|r| r.id == id)) {
             Some(r) if self.input.is_none() => {
                 self.cursor = Some(r.id);
                 Action::Show(r.id)
@@ -508,7 +533,17 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
 }
 
 /// A row's indent: at most `INDENT_STEPS` steps under a channel's `#`;
-/// deeper rows also carry `↳N`, N the depth.
+/// deeper rows also carry `↳N`, N the depth. A nitty in a channel sits
+/// one step under the channel's heading.
+pub fn row_indent(r: &Item) -> String {
+    if r.channel.is_some() {
+        let l = r.level + 1;
+        if l <= INDENT_STEPS + 1 { "  ".repeat(l - 1) } else { format!("{}↳{} ", "  ".repeat(INDENT_STEPS), r.level) }
+    } else {
+        indent(r.level)
+    }
+}
+
 pub fn indent(level: usize) -> String {
     match level {
         1 => "# ".to_string(),
@@ -518,23 +553,43 @@ pub fn indent(level: usize) -> String {
 }
 
 fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
+    // Each row, with its channel's heading before the first row of a channel.
+    let mut all: Vec<(Option<usize>, Option<&str>)> = Vec::new();
+    let mut last: Option<u32> = None;
+    for (k, r) in rows.iter().enumerate() {
+        if r.parent.is_none()
+            && let Some((c, title)) = &r.channel
+            && last != Some(*c)
+        {
+            all.push((None, Some(title)));
+            last = Some(*c);
+        }
+        all.push((Some(k), None));
+    }
     let height = area.height as usize;
-    let at = app.index(rows).unwrap_or(0);
-    if at < app.offset {
-        app.offset = at;
+    let at = app.index(rows).and_then(|i| all.iter().position(|(k, _)| *k == Some(i))).unwrap_or(0);
+    // Keep the heading above the cursor's first row in view.
+    let at_top = if at > 0 && all[at - 1].0.is_none() { at - 1 } else { at };
+    if at_top < app.offset {
+        app.offset = at_top;
     } else if height > 0 && at >= app.offset + height {
         app.offset = at + 1 - height;
     }
     app.list_top = area.y;
     let width = area.width as usize;
-    let lines: Vec<Line> = rows
-        .iter()
-        .skip(app.offset)
-        .take(height)
-        .map(|r| {
+    let shown: Vec<_> = all.iter().skip(app.offset).take(height).collect();
+    app.lines = shown.iter().map(|(k, _)| k.map(|k| rows[k].id)).collect();
+    let lines: Vec<Line> = shown
+        .into_iter()
+        .map(|(k, heading)| {
+            let Some(k) = k else {
+                let title: String = format!(" # {}", heading.unwrap_or("")).chars().take(width).collect();
+                return Line::from(Span::styled(title, Style::default().bold()));
+            };
+            let r = &rows[*k];
             let selected = Some(r.id) == app.cursor;
             let lead = if selected { "›" } else { " " };
-            let indent = indent(r.level);
+            let indent = row_indent(r);
             let usage = r.usage.map(|p| format!(" {p}%")).unwrap_or_default();
             let room = width.saturating_sub(lead.chars().count() + indent.chars().count() + usage.chars().count() + 2);
             let mut title: String = r.title.chars().take(room).collect();
@@ -717,6 +772,7 @@ mod tests {
             shown: false,
             usage: None,
             stats: crate::stats::Row::default(),
+            channel: None,
         }
     }
 
@@ -959,5 +1015,36 @@ mod tests {
         assert!(!line(0).contains('\u{258c}'), "no bar without the keyboard: {:?}", line(0));
         assert!(!term.backend().buffer()[(0, 2)].style().add_modifier.contains(Modifier::REVERSED));
         assert!(line(2).starts_with('\u{203a}'), "the cursor stays, only the highlight goes");
+    }
+
+    #[test]
+    fn channels_group_their_nitties_under_one_heading() {
+        let mut items = vec![
+            item(1, None, 1, State::Open, 30),
+            item(2, None, 1, State::Open, 20),
+            item(3, None, 1, State::Open, 10),
+            item(4, Some(1), 2, State::Open, 0),
+        ];
+        items[0].channel = Some((1, "rust".into()));
+        items[1].channel = Some((2, "cooking".into()));
+        items[2].channel = Some((1, "rust".into()));
+        items[3].channel = Some((1, "rust".into()));
+        let rows = order(items);
+        assert_eq!(ids(&rows), [1, 4, 3, 2], "a channel's nitties stay together");
+
+        let mut app = App { cursor: Some(3), ..App::default() };
+        let mut term = Terminal::new(TestBackend::new(30, 12)).unwrap();
+        term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
+        let line = |y: u16| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
+        assert_eq!(line(1).trim_end(), " # rust");
+        assert!(line(2).starts_with("   t1"), "{:?}", line(2));
+        assert!(line(3).starts_with("     t4"), "{:?}", line(3));
+        assert!(line(4).starts_with("›  t3"), "{:?}", line(4));
+        assert_eq!(line(5).trim_end(), " # cooking");
+        assert!(line(6).starts_with("   t2"), "{:?}", line(6));
+
+        // A click on a heading does nothing; on a row it shows that nitty.
+        assert_eq!(app.click(1, &rows), Action::None);
+        assert_eq!(app.click(6, &rows), Action::Show(2));
     }
 }

@@ -1,5 +1,6 @@
 //! nanonities: a tree of short LLM agent sessions, one topic each.
 
+pub mod channels;
 pub mod classify;
 pub mod clock;
 pub mod config;

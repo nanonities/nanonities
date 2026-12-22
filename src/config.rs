@@ -62,11 +62,15 @@ pub struct ShiftCfg {
     /// A new subject goes under a nitty of the current path only when it is
     /// at least this similar; else it opens at the top.
     pub place_above: Option<f32>,
+    /// A new channel's nitty joins the nearest group of channels only when
+    /// it is at least this similar to one of its nitties; else it opens a
+    /// new group.
+    pub join_above: Option<f32>,
 }
 
 impl Default for ShiftCfg {
     fn default() -> Self {
-        Self { min_words: None, same_above: None, window: None, place_above: None }
+        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None }
     }
 }
 
@@ -75,6 +79,7 @@ impl ShiftCfg {
     pub const SAME_ABOVE: f32 = 0.55;
     pub const WINDOW: usize = 8;
     pub const PLACE_ABOVE: f32 = 0.40;
+    pub const JOIN_ABOVE: f32 = 0.40;
 
     pub fn min_words(&self) -> usize {
         self.min_words.unwrap_or(Self::MIN_WORDS)
@@ -90,6 +95,10 @@ impl ShiftCfg {
 
     pub fn place_above(&self) -> f32 {
         self.place_above.unwrap_or(Self::PLACE_ABOVE)
+    }
+
+    pub fn join_above(&self) -> f32 {
+        self.join_above.unwrap_or(Self::JOIN_ABOVE)
     }
 }
 
@@ -120,6 +129,7 @@ impl Layer {
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
         self.shift.window = top.shift.window.or(self.shift.window);
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
+        self.shift.join_above = top.shift.join_above.or(self.shift.join_above);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
         self
@@ -138,6 +148,7 @@ pub struct Settings {
     pub same_above: f32,
     pub window: usize,
     pub place_above: f32,
+    pub join_above: f32,
     /// Percent of the window: the row's warning, and the budget cut.
     pub budget_warn: u8,
     pub budget_cut: u8,
@@ -184,6 +195,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         same_above: merged.shift.same_above(),
         window: merged.shift.window(),
         place_above: merged.shift.place_above(),
+        join_above: merged.shift.join_above(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
     }

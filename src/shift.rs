@@ -81,6 +81,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], message: &str) -> Result<Verd
         same_above: Some(settings.same_above),
         window: Some(settings.window),
         place_above: Some(settings.place_above),
+        join_above: Some(settings.join_above),
     };
     let score = if classify::words(message) < cfg.min_words() || context.trim().is_empty() {
         None

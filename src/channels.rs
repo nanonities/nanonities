@@ -1,0 +1,267 @@
+//! Channels: groups of top-level nitties that the embedding makes by
+//! similarity (composer point 4). A channel is not a nitty: no session,
+//! no seed. It lives only in `.nanonities/channels.toml`.
+//!
+//! The groups stay still (composer proposed point 6): a new top-level
+//! nitty joins the nearest channel when it is close enough, or opens a new
+//! one; nothing regroups by itself; a nitty moves by hand (`n8s channel
+//! move`). A channel takes the title of its first nitty until renamed.
+
+use crate::classify;
+use crate::nitty::{Nitty, Store};
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use std::fs;
+
+pub const FILE: &str = "channels.toml";
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Channels {
+    #[serde(default, rename = "channel")]
+    pub list: Vec<Channel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: u32,
+    /// Set by a rename; else the first nitty's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Top-level nitty ids, in the order they joined.
+    pub nitties: Vec<u32>,
+}
+
+/// A scorer: the cosine of a text against each of some texts, or none
+/// when there is no model.
+pub type Score<'a> = &'a dyn Fn(&str, &[String]) -> Option<Vec<f32>>;
+
+impl Channels {
+    pub fn load(store: &Store) -> Result<Channels> {
+        let path = store.dir().join(FILE);
+        if !path.exists() {
+            return Ok(Channels::default());
+        }
+        let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        toml::from_str(&text).with_context(|| format!("reading {}", path.display()))
+    }
+
+    pub fn save(&self, store: &Store) -> Result<()> {
+        let path = store.dir().join(FILE);
+        fs::write(&path, toml::to_string(self)?).with_context(|| format!("writing {}", path.display()))
+    }
+
+    /// The channel a top-level nitty belongs to.
+    pub fn of(&self, nitty: u32) -> Option<&Channel> {
+        self.list.iter().find(|c| c.nitties.contains(&nitty))
+    }
+
+    pub fn get(&self, id: u32) -> Option<&Channel> {
+        self.list.iter().find(|c| c.id == id)
+    }
+
+    /// A channel's title: its rename, else its first nitty's title.
+    pub fn title(c: &Channel, all: &[Nitty]) -> String {
+        c.title.clone().unwrap_or_else(|| {
+            c.nitties
+                .first()
+                .and_then(|id| all.iter().find(|n| n.id == *id))
+                .map_or_else(|| format!("channel {}", c.id), |n| n.meta.title.clone())
+        })
+    }
+
+    fn next_id(&self) -> u32 {
+        self.list.iter().map(|c| c.id).max().unwrap_or(0) + 1
+    }
+
+    /// Puts every top-level nitty in a channel. `tops` are their ids and
+    /// what each is about (`classify::about`). A nitty already in a channel
+    /// stays there; a new one joins the channel holding its most similar
+    /// nitty when that reaches `above`, else opens a channel. Gone nitties
+    /// leave; an empty channel goes. Whether anything changed.
+    pub fn assign(&mut self, tops: &[(u32, String)], above: f32, score: Score) -> bool {
+        let before = self.clone();
+        for c in &mut self.list {
+            c.nitties.retain(|id| tops.iter().any(|(t, _)| t == id));
+        }
+        self.list.retain(|c| !c.nitties.is_empty());
+        for (id, about) in tops {
+            if self.of(*id).is_some() {
+                continue;
+            }
+            let members: Vec<(usize, String)> = self
+                .list
+                .iter()
+                .enumerate()
+                .flat_map(|(k, c)| {
+                    c.nitties.iter().filter_map(move |m| tops.iter().find(|(t, _)| t == m).map(|(_, a)| (k, a.clone())))
+                })
+                .collect();
+            let texts: Vec<String> = members.iter().map(|(_, a)| a.clone()).collect();
+            let best = if texts.is_empty() { None } else { score(about, &texts) }.and_then(|scores| {
+                let mut best: Option<(usize, f32)> = None;
+                for ((k, _), s) in members.iter().zip(scores) {
+                    if s >= above && best.is_none_or(|(_, b)| s > b) {
+                        best = Some((*k, s));
+                    }
+                }
+                best.map(|(k, _)| k)
+            });
+            match best {
+                Some(k) => self.list[k].nitties.push(*id),
+                None => {
+                    let c = Channel { id: self.next_id(), title: None, nitties: vec![*id] };
+                    self.list.push(c);
+                }
+            }
+        }
+        *self != before
+    }
+
+    /// Moves a top-level nitty into channel `to`, or into a new channel.
+    /// Returns the channel it is in now.
+    pub fn move_to(&mut self, nitty: u32, to: Option<u32>) -> Result<u32> {
+        if let Some(to) = to
+            && self.get(to).is_none()
+        {
+            bail!("no channel {to}");
+        }
+        if self.of(nitty).is_none() {
+            bail!("nitty {nitty} is not in a channel: only a top-level nitty is");
+        }
+        for c in &mut self.list {
+            c.nitties.retain(|id| *id != nitty);
+        }
+        let to = match to {
+            Some(to) => to,
+            None => {
+                let id = self.next_id();
+                self.list.push(Channel { id, title: None, nitties: Vec::new() });
+                id
+            }
+        };
+        self.list.iter_mut().find(|c| c.id == to).expect("checked").nitties.push(nitty);
+        self.list.retain(|c| !c.nitties.is_empty());
+        Ok(to)
+    }
+
+    pub fn rename(&mut self, channel: u32, title: &str) -> Result<()> {
+        let c = self.list.iter_mut().find(|c| c.id == channel).with_context(|| format!("no channel {channel}"))?;
+        let title = title.trim();
+        c.title = (!title.is_empty()).then(|| title.to_string());
+        Ok(())
+    }
+}
+
+/// The channels with every top-level nitty in one, saved when that
+/// changed. The model is loaded only when a new nitty has to be placed.
+pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Channels> {
+    let tops: Vec<(u32, String)> = all
+        .iter()
+        .filter(|n| n.ancestors.is_empty())
+        .map(|n| (n.id, classify::about(&n.meta.title, &n.seed)))
+        .collect();
+    let mut ch = Channels::load(store)?;
+    let settled = tops.iter().all(|(id, _)| ch.of(*id).is_some())
+        && ch.list.iter().all(|c| c.nitties.iter().all(|m| tops.iter().any(|(t, _)| t == m)));
+    if settled {
+        return Ok(ch);
+    }
+    // Two sidebars may sync at once: the second sees the first's groups.
+    let lock = fs::File::create(store.dir().join("lock"))?;
+    lock.lock()?;
+    ch = Channels::load(store)?;
+    let score = |text: &str, texts: &[String]| classify::scores(text, texts).ok();
+    if ch.assign(&tops, above, &score) {
+        ch.save(store)?;
+    }
+    Ok(ch)
+}
+
+/// Every nitty, and the channels synced with them.
+pub fn load_synced(store: &Store, above: f32) -> Result<(Vec<Nitty>, Channels)> {
+    let all = store.all()?;
+    let ch = sync(store, &all, above)?;
+    Ok((all, ch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Texts score 1 against texts sharing their first word, 0 otherwise.
+    fn first_word(text: &str, texts: &[String]) -> Option<Vec<f32>> {
+        let w = |t: &str| t.split_whitespace().next().unwrap_or("").to_string();
+        Some(texts.iter().map(|t| if w(t) == w(text) { 1.0 } else { 0.0 }).collect())
+    }
+
+    fn tops(list: &[(u32, &str)]) -> Vec<(u32, String)> {
+        list.iter().map(|(id, t)| (*id, t.to_string())).collect()
+    }
+
+    #[test]
+    fn a_new_nitty_joins_the_nearest_channel_or_opens_one() {
+        let mut ch = Channels::default();
+        let t = tops(&[(1, "rust parser"), (2, "cooking pasta"), (3, "rust lexer"), (4, "garden roses")]);
+        assert!(ch.assign(&t, 0.5, &first_word));
+        let groups: Vec<Vec<u32>> = ch.list.iter().map(|c| c.nitties.clone()).collect();
+        assert_eq!(groups, [vec![1, 3], vec![2], vec![4]]);
+        assert_eq!(ch.list.iter().map(|c| c.id).collect::<Vec<_>>(), [1, 2, 3]);
+        assert!(!ch.assign(&t, 0.5, &first_word), "nothing new, nothing changes");
+    }
+
+    #[test]
+    fn groups_stay_still() {
+        let mut ch = Channels::default();
+        ch.assign(&tops(&[(1, "rust parser"), (2, "cooking pasta")]), 0.5, &first_word);
+        ch.move_to(2, Some(1)).unwrap();
+        assert_eq!(ch.list.len(), 1, "the emptied channel goes");
+        // A scorer that would now split them changes nothing already placed.
+        let never = |_: &str, texts: &[String]| Some(vec![0.0; texts.len()]);
+        assert!(!ch.assign(&tops(&[(1, "rust parser"), (2, "cooking pasta")]), 0.5, &never));
+        assert_eq!(ch.of(2).unwrap().id, 1);
+    }
+
+    #[test]
+    fn without_a_model_each_nitty_is_its_own_channel() {
+        let mut ch = Channels::default();
+        let none = |_: &str, _: &[String]| None;
+        ch.assign(&tops(&[(1, "rust parser"), (2, "rust lexer")]), 0.5, &none);
+        assert_eq!(ch.list.len(), 2);
+    }
+
+    #[test]
+    fn a_gone_nitty_leaves_and_moves_and_renames_are_checked() {
+        let mut ch = Channels::default();
+        ch.assign(&tops(&[(1, "rust a"), (2, "rust b"), (3, "pasta")]), 0.5, &first_word);
+        assert!(ch.assign(&tops(&[(1, "rust a"), (3, "pasta")]), 0.5, &first_word));
+        assert_eq!(ch.list[0].nitties, [1]);
+        assert!(ch.move_to(9, None).is_err());
+        assert!(ch.move_to(1, Some(9)).is_err());
+        let new = ch.move_to(1, None).unwrap();
+        assert_eq!(ch.of(1).unwrap().id, new);
+        ch.rename(new, "Parsers").unwrap();
+        assert_eq!(ch.get(new).unwrap().title.as_deref(), Some("Parsers"));
+        ch.rename(new, " ").unwrap();
+        assert_eq!(ch.get(new).unwrap().title, None, "an empty rename goes back to the first title");
+    }
+
+    #[test]
+    fn sync_saves_and_the_title_is_the_first_nittys() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let a = store.create(None, "first", "").unwrap();
+        store.create(Some(a.id), "child", "").unwrap();
+        let all = store.all().unwrap();
+        let mut ch = Channels::default();
+        let none = |_: &str, _: &[String]| None;
+        let t: Vec<(u32, String)> = all.iter().filter(|n| n.ancestors.is_empty()).map(|n| (n.id, n.meta.title.clone())).collect();
+        ch.assign(&t, 0.5, &none);
+        ch.save(&store).unwrap();
+        let back = Channels::load(&store).unwrap();
+        assert_eq!(back, ch);
+        assert_eq!(back.list.len(), 1, "a child is never a channel's member");
+        assert_eq!(Channels::title(&back.list[0], &all), "first");
+        // Already settled: sync needs no model.
+        assert_eq!(sync(&store, &all, 0.5).unwrap(), ch);
+    }
+}

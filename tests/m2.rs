@@ -29,10 +29,13 @@ fn shown(env: &Env, id: u32) -> bool {
     env.ctx.tmux.pane_of(id).unwrap().is_some_and(|p| p.id == main_pane(env))
 }
 
-/// Moves the sidebar's cursor (`›`) to the row with `title`.
+/// Moves the sidebar's cursor (`›`) to the row with `title`. A channel's
+/// heading (` # `) is a line, not a row: the cursor skips it.
 fn select(env: &Env, title: &str) {
     let side = sidebar(env);
-    let row = |what: &dyn Fn(&str) -> bool| screen(env, &side).lines().position(|l| what(l));
+    let row = |what: &dyn Fn(&str) -> bool| {
+        screen(env, &side).lines().filter(|l| !l.starts_with(" # ")).position(|l| what(l))
+    };
     wait_for(&format!("row {title}"), || row(&|l| l.contains(title)).is_some());
     let at = row(&|l| l.starts_with('›')).expect("a cursor");
     let to = row(&|l| l.contains(title)).unwrap();
@@ -113,7 +116,8 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("the sidebar shows the keyboard left", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| !l.contains('\u{258c}')));
     // Alt+Shift+↑/↓ from the main area, as tmux forwards it: the next nitty is
     // shown and keeps the keyboard.
-    let last = screen(&env, &ws.sidebar).lines().filter(|l| l.contains('#') || l.starts_with("   ")).last().unwrap().contains("First topic");
+    let rows = screen(&env, &ws.sidebar);
+    let last = rows.lines().filter(|l| l.starts_with('›') || l.starts_with("   ")).last().unwrap().contains("First topic");
     let (go, back) = if last { ("Up", "Down") } else { ("Down", "Up") };
     t.keys(&ws.sidebar, &[go]).unwrap();
     wait_for("another nitty shown", || !shown(&env, 1));

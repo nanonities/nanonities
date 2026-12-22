@@ -60,6 +60,11 @@ enum Cmd {
     /// The conversations, read-only: one row per nitty; Enter opens its
     /// thread from its transcript.
     View,
+    /// The channels: groups of top-level nitties made by similarity.
+    Channel {
+        #[command(subcommand)]
+        cmd: ChannelCmd,
+    },
     /// The workspace's sidebar.
     #[command(hide = true)]
     Sidebar,
@@ -92,6 +97,16 @@ enum Cmd {
         #[arg(last = true)]
         argv: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum ChannelCmd {
+    /// Each channel: its id, its title, its top-level nitties.
+    List,
+    /// Moves a top-level nitty into another channel, or into a new one.
+    Move { nitty: u32, to: Option<u32> },
+    /// Renames a channel; an empty title goes back to its first nitty's.
+    Rename { channel: u32, title: Vec<String> },
 }
 
 #[derive(serde::Deserialize)]
@@ -203,7 +218,31 @@ fn main() -> Result<()> {
                 shift::offer(&store, id, &message)?;
             }
         }
-        Cmd::View => nanonities::view::run(&Store::find(&cwd)?)?,
+        Cmd::View => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            nanonities::view::run(&ctx.store, ctx.launch_settings()?.join_above)?
+        }
+        Cmd::Channel { cmd } => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            let (all, mut ch) = nanonities::channels::load_synced(&ctx.store, ctx.launch_settings()?.join_above)?;
+            match cmd {
+                ChannelCmd::List => {
+                    for c in &ch.list {
+                        let ids = c.nitties.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+                        println!("{}  # {}  [{ids}]", c.id, nanonities::channels::Channels::title(c, &all));
+                    }
+                }
+                ChannelCmd::Move { nitty, to } => {
+                    let to = ch.move_to(nitty, to)?;
+                    ch.save(&ctx.store)?;
+                    println!("{nitty} is in channel {to}");
+                }
+                ChannelCmd::Rename { channel, title } => {
+                    ch.rename(channel, &title.join(" "))?;
+                    ch.save(&ctx.store)?;
+                }
+            }
+        }
         Cmd::Sidebar => sidebar::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Pane { id, argv } => pane::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,
     }

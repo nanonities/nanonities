@@ -7,6 +7,7 @@
 //! session, tool calls folded to one line. Esc or `←` folds it back. One
 //! thread is open at a time. Nothing is sent to any session yet.
 
+use crate::channels::Channels;
 use crate::nitty::{Nitty, State, Store};
 use crate::sidebar::indent;
 use crate::thread::{self, Entry};
@@ -27,22 +28,60 @@ pub struct Row {
     pub closed: bool,
     /// The channel's title, then the ids below it down to this nitty.
     pub crumb: String,
+    /// The title of the channel it is in, on the channel's first row only:
+    /// a heading is drawn above it.
+    pub heading: Option<String>,
 }
 
-/// Tree order, oldest first, as a conversation reads.
-pub fn rows(all: &[Nitty]) -> Vec<Row> {
+/// Tree order, oldest first, as a conversation reads. With `channels`,
+/// top-level nitties are grouped by channel, oldest channel first, and the
+/// breadcrumb starts at the channel.
+pub fn rows(all: &[Nitty], channels: Option<&Channels>) -> Vec<Row> {
+    let top_of = |n: &Nitty| n.ancestors.first().copied().unwrap_or(n.id);
+    let channel_of = |n: &Nitty| {
+        channels.and_then(|ch| {
+            let top = top_of(n);
+            ch.list.iter().position(|c| c.nitties.contains(&top)).map(|k| (k, &ch.list[k]))
+        })
+    };
     let mut sorted: Vec<&Nitty> = all.iter().collect();
-    sorted.sort_by_key(|n| [n.ancestors.as_slice(), &[n.id]].concat());
+    sorted.sort_by_key(|n| {
+        // A channel's nitties together, in the order they joined it.
+        let group = channel_of(n).map_or((1, 0, top_of(n)), |(k, c)| {
+            (0, k, c.nitties.iter().position(|t| *t == top_of(n)).unwrap_or(0) as u32)
+        });
+        (group, [n.ancestors.as_slice(), &[n.id]].concat())
+    });
+    let mut last: Option<u32> = None;
     sorted
         .iter()
         .map(|n| {
-            let channel = n.ancestors.first().copied().unwrap_or(n.id);
-            let title = all.iter().find(|c| c.id == channel).map_or(String::new(), |c| c.meta.title.clone());
-            let mut crumb = format!("# {title}");
-            for id in n.ancestors.iter().skip(1).copied().chain((n.ancestors.first().is_some()).then_some(n.id)) {
-                crumb.push_str(&format!(" › {id}"));
+            let in_channel = channel_of(n);
+            let (mut crumb, heading) = match in_channel {
+                Some((_, c)) => {
+                    let title = Channels::title(c, all);
+                    let first = last != Some(c.id);
+                    last = Some(c.id);
+                    let mut crumb = format!("# {title}");
+                    for id in n.ancestors.iter().copied().chain([n.id]) {
+                        crumb.push_str(&format!(" › {id}"));
+                    }
+                    (crumb, first.then_some(title))
+                }
+                None => {
+                    last = None;
+                    let channel = top_of(n);
+                    let title = all.iter().find(|c| c.id == channel).map_or(String::new(), |c| c.meta.title.clone());
+                    (format!("# {title}"), None)
+                }
+            };
+            if in_channel.is_none() {
+                for id in n.ancestors.iter().skip(1).copied().chain((n.ancestors.first().is_some()).then_some(n.id)) {
+                    crumb.push_str(&format!(" › {id}"));
+                }
             }
-            Row { id: n.id, level: n.level(), title: n.meta.title.clone(), closed: n.meta.state == State::Closed, crumb }
+            let level = n.level() + usize::from(in_channel.is_some());
+            Row { id: n.id, level, title: n.meta.title.clone(), closed: n.meta.state == State::Closed, crumb, heading }
         })
         .collect()
 }
@@ -138,20 +177,21 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Row], thread: &[Entry]) {
     let hint = Style::default().dark_gray();
     let Some(open) = app.open.and_then(|id| rows.iter().find(|r| r.id == id)) else {
         let height = body.height as usize;
-        let top = app.cursor.saturating_sub(height.saturating_sub(1));
-        let lines: Vec<Line> = rows
-            .iter()
-            .enumerate()
-            .skip(top)
-            .take(height)
-            .map(|(i, r)| {
-                let mut style = if r.closed { Style::default().dark_gray() } else { Style::default() };
-                if i == app.cursor {
-                    style = style.reversed();
-                }
-                Line::from(Span::styled(format!("{}{}", indent(r.level), r.title), style))
-            })
-            .collect();
+        let mut all: Vec<Line> = Vec::new();
+        let mut at = 0;
+        for (i, r) in rows.iter().enumerate() {
+            if let Some(h) = &r.heading {
+                all.push(Line::from(format!("# {h}")).bold());
+            }
+            let mut style = if r.closed { Style::default().dark_gray() } else { Style::default() };
+            if i == app.cursor {
+                style = style.reversed();
+                at = all.len();
+            }
+            all.push(Line::from(Span::styled(format!("{}{}", indent(r.level), r.title), style)));
+        }
+        let top = at.saturating_sub(height.saturating_sub(1));
+        let lines: Vec<Line> = all.into_iter().skip(top).take(height).collect();
         f.render_widget(Paragraph::new(lines), body);
         f.render_widget(Paragraph::new("↑↓ move   ↵/→ open the thread   q quit").style(hint), keys);
         return;
@@ -170,7 +210,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Row], thread: &[Entry]) {
     f.render_widget(Paragraph::new("↑↓ scroll   esc/← fold back   g/G top/end   q quit").style(hint), keys);
 }
 
-pub fn run(store: &Store) -> Result<()> {
+pub fn run(store: &Store, join_above: f32) -> Result<()> {
     let mut terminal = ratatui::init();
     let result = (|| -> Result<()> {
         let mut app = App::default();
@@ -179,7 +219,8 @@ pub fn run(store: &Store) -> Result<()> {
         while !app.quit {
             if loaded.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let all = store.all()?;
-                rows = self::rows(&all);
+                let channels = crate::channels::sync(store, &all, join_above).ok();
+                rows = self::rows(&all, channels.as_ref());
                 thread = app.open.and_then(|id| all.iter().find(|n| n.id == id)).map(|n| thread::of(&store.root, n)).unwrap_or_default();
                 loaded = Some(Instant::now());
             }
@@ -220,7 +261,7 @@ mod tests {
         for p in 2..=5 {
             store.create(Some(p), &format!("reply {}", p + 1), "the seed").unwrap();
         }
-        let rows = rows(&store.all().unwrap());
+        let rows = rows(&store.all().unwrap(), None);
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
         assert_eq!(rows[0].crumb, "# channel");
         assert_eq!(rows[5].crumb, "# channel › 2 › 3 › 4 › 5 › 6");
@@ -245,5 +286,35 @@ mod tests {
     #[test]
     fn long_lines_wrap() {
         assert_eq!(wrap("abcdef\n\nxy", 4), ["abcd", "ef", "", "xy"]);
+    }
+
+    #[test]
+    fn channels_head_their_nitties_and_start_the_breadcrumb() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        store.create(None, "rust parser", "").unwrap();
+        store.create(None, "pasta", "").unwrap();
+        store.create(None, "rust lexer", "").unwrap();
+        store.create(Some(1), "errors", "").unwrap();
+        let mut ch = Channels::default();
+        ch.list = vec![
+            crate::channels::Channel { id: 1, title: None, nitties: vec![1, 3] },
+            crate::channels::Channel { id: 2, title: Some("Food".into()), nitties: vec![2] },
+        ];
+        let rows = rows(&store.all().unwrap(), Some(&ch));
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 4, 3, 2]);
+        assert_eq!(rows.iter().map(|r| r.heading.as_deref()).collect::<Vec<_>>(), [Some("rust parser"), None, None, Some("Food")]);
+        assert_eq!(rows[1].crumb, "# rust parser › 1 › 4");
+        assert_eq!(rows[3].crumb, "# Food › 2");
+
+        let mut app = App { cursor: 3, ..App::default() };
+        let mut term = Terminal::new(TestBackend::new(30, 8)).unwrap();
+        term.draw(|f| draw(f, &mut app, &rows, &[])).unwrap();
+        let line = |y: u16| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
+        assert_eq!(line(0).trim_end(), "# rust parser");
+        assert_eq!(line(1).trim_end(), "  rust parser");
+        assert_eq!(line(2).trim_end(), "    errors");
+        assert_eq!(line(4).trim_end(), "# Food");
+        assert_eq!(line(5).trim_end(), "  pasta");
     }
 }
