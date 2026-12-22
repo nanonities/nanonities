@@ -164,7 +164,11 @@ Decided:
    whole tree, not only the current path: the new nitty goes under the
    most similar nitty anywhere. It is always a new child with its own
    session, seeded with the line and a pointer to its parent; the match
-   changes where it sits, never what any session holds. Not built.
+   changes where it sits, never what any session holds. Built (nitty
+   38, `shift::placement`; merged into main in nitty 39): it scores every
+   nitty of the tree (closed and proposed ones too) by title and seed; a
+   tie goes to the deeper, then the newer one; below `place_above` for
+   all, the new nitty is a channel.
 9. Decided (2026-12-22): the confirm is an Alt+Shift key, not a dialog
    inside the harness. The withheld line waits one second. Doing
    nothing opens the child. `Alt+Shift+s` sends the line back into the
@@ -531,7 +535,9 @@ file (`channels::agents_of`, Shared knowledge point 7 of the root):
 `channels.toml` in `nanonities/channels/`, the first message and the
 notice include `nanonities/channels/<id>/AGENTS.md`; merged into main.
 Nitty 36 built the answer rule of topic shift (point 13,
-`classify::is_answer`); merged into main in nitty 37. `cargo test`
+`classify::is_answer`); merged into main in nitty 37. Nitty 38 built
+whole-tree placement (point 8, `shift::placement`); merged into main in
+nitty 39. `cargo test`
 passes (67 unit tests, `tests/m1.rs`, `tests/m2.rs`, `tests/shift.rs`; two tests
 that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
 
