@@ -276,6 +276,13 @@ impl Store {
         );
         let mut dir = self.nitties_dir();
         let mut summaries = Vec::new();
+        // The channel's file, then the ancestors' (Shared knowledge point 8).
+        if let Some(rel) = crate::channels::agents_of(self, n) {
+            let path = self.root.join(rel);
+            if path.exists() {
+                summaries.push(path);
+            }
+        }
         for a in &n.ancestors {
             dir = dir.join(a.to_string());
             let path = dir.join(AGENTS);
@@ -440,6 +447,17 @@ mod tests {
         assert!(m.contains("nitties/1/AGENTS.md\n"));
         assert!(!m.contains("nitties/1/2/AGENTS.md"));
         assert!(m.ends_with("\n\nDo the thing."));
+        assert!(!m.contains("nanonities/channels/"), "no channel file yet");
+
+        let mut ch = crate::channels::Channels::default();
+        ch.list.push(crate::channels::Channel { id: 7, title: None, nitties: vec![1] });
+        ch.save(&store).unwrap();
+        let file = store.root.join("nanonities/channels/7/AGENTS.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "channel decisions").unwrap();
+        let m = store.first_message(&reply);
+        let (at_channel, at_parent) = (m.find("channels/7/AGENTS.md\n").unwrap(), m.find("nitties/1/AGENTS.md\n").unwrap());
+        assert!(at_channel < at_parent, "the channel's file comes first: {m}");
     }
 
     #[test]

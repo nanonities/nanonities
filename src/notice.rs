@@ -1,7 +1,8 @@
 //! The notice: a running session learns that a shared file changed.
 //!
-//! A nitty watches the project's `AGENTS.md` and the `AGENTS.md` of each
-//! of its ancestors (Shared knowledge point 5): never a sibling's, never
+//! A nitty watches the project's `AGENTS.md`, its channel's
+//! `nanonities/channels/<id>/AGENTS.md` and the `AGENTS.md` of each of its
+//! ancestors (Shared knowledge points 5 and 7): never a sibling's, never
 //! its own. `seen.json`, in the nitty's folder, holds the text of each
 //! watched file as the session last saw it. When the user sends the next
 //! line, the hook adds a note after it with the diff since then, and the
@@ -29,6 +30,7 @@ pub const MAX_LINES: usize = 40;
 /// the root first.
 pub fn watched(store: &Store, n: &Nitty) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from(AGENTS)];
+    out.extend(crate::channels::agents_of(store, n));
     let mut dir = store.nitties_dir().strip_prefix(&store.root).map(PathBuf::from).unwrap_or_default();
     for a in &n.ancestors {
         dir = dir.join(a.to_string());
@@ -259,6 +261,17 @@ mod tests {
         fs::write(&root, "## A\none\ntwo\n").unwrap();
         assert!(take(&store, &a2).unwrap().unwrap().contains("+two"));
         assert!(take(&store, &b).unwrap().unwrap().contains("+two"));
+
+        // The channel's file: watched by everyone in the channel.
+        let mut ch = crate::channels::Channels::default();
+        ch.list.push(crate::channels::Channel { id: 2, title: None, nitties: vec![1] });
+        ch.save(&store).unwrap();
+        assert_eq!(watched(&store, &b)[1], PathBuf::from("nanonities/channels/2/AGENTS.md"));
+        let file = store.root.join("nanonities/channels/2/AGENTS.md");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "## n8s\nbuild in worktrees\n").unwrap();
+        assert!(take(&store, &a2).unwrap().unwrap().contains("+build in worktrees"));
+        assert!(take(&store, &b).unwrap().unwrap().contains("+build in worktrees"));
     }
 
     #[test]

@@ -1,6 +1,9 @@
 //! Channels: groups of top-level nitties that the embedding makes by
 //! similarity (composer point 4). A channel is not a nitty: no session,
-//! no seed. It lives only in `.nanonities/channels.toml`.
+//! no seed. The grouping is a shared decision, tracked by git (Shared
+//! knowledge point 7): `nanonities/channels/channels.toml` from the
+//! project's root, and each channel's decisions in
+//! `nanonities/channels/<id>/AGENTS.md`.
 //!
 //! The groups stay still (composer proposed point 6): a new top-level
 //! nitty joins the nearest channel when it is close enough, or opens a new
@@ -8,12 +11,34 @@
 //! move`). A channel takes the title of its first nitty until renamed.
 
 use crate::classify;
-use crate::nitty::{Nitty, Store};
+use crate::nitty::{AGENTS, Nitty, Store};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::{Path, PathBuf};
 
 pub const FILE: &str = "channels.toml";
+/// The channels' folder, from the project's root: outside `.nanonities/`,
+/// which git ignores.
+pub const DIR: &str = "nanonities/channels";
+
+/// Where the channels are kept.
+pub fn path(store: &Store) -> PathBuf {
+    store.root.join(DIR).join(FILE)
+}
+
+/// Channel `id`'s shared file, relative to the project's root.
+pub fn agents_rel(id: u32) -> PathBuf {
+    Path::new(DIR).join(id.to_string()).join(AGENTS)
+}
+
+/// The shared file of the channel nitty `n` is in (through its top-level
+/// ancestor), relative to the project's root, whether or not it exists.
+pub fn agents_of(store: &Store, n: &Nitty) -> Option<PathBuf> {
+    let top = n.ancestors.first().copied().unwrap_or(n.id);
+    let ch = Channels::load(store).ok()?;
+    ch.of(top).map(|c| agents_rel(c.id))
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Channels {
@@ -37,7 +62,13 @@ pub type Score<'a> = &'a dyn Fn(&str, &[String]) -> Option<Vec<f32>>;
 
 impl Channels {
     pub fn load(store: &Store) -> Result<Channels> {
-        let path = store.dir().join(FILE);
+        let path = path(store);
+        let old = store.dir().join(FILE);
+        if !path.exists() && old.exists() {
+            // Kept under `.nanonities/` before; moved once.
+            fs::create_dir_all(path.parent().expect("has a parent"))?;
+            fs::rename(&old, &path).with_context(|| format!("moving {} to {}", old.display(), path.display()))?;
+        }
         if !path.exists() {
             return Ok(Channels::default());
         }
@@ -46,7 +77,8 @@ impl Channels {
     }
 
     pub fn save(&self, store: &Store) -> Result<()> {
-        let path = store.dir().join(FILE);
+        let path = path(store);
+        fs::create_dir_all(path.parent().expect("has a parent"))?;
         fs::write(&path, toml::to_string(self)?).with_context(|| format!("writing {}", path.display()))
     }
 
@@ -263,5 +295,19 @@ mod tests {
         assert_eq!(Channels::title(&back.list[0], &all), "first");
         // Already settled: sync needs no model.
         assert_eq!(sync(&store, &all, 0.5).unwrap(), ch);
+        assert!(dir.path().join("nanonities/channels/channels.toml").is_file(), "tracked, outside .nanonities/");
+        let child = all.iter().find(|n| n.meta.title == "child").unwrap();
+        assert_eq!(agents_of(&store, child), Some(PathBuf::from("nanonities/channels/1/AGENTS.md")));
+    }
+
+    #[test]
+    fn the_old_file_under_dot_nanonities_moves_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        fs::write(store.dir().join(FILE), "[[channel]]\nid = 3\nnitties = [1]\n").unwrap();
+        let ch = Channels::load(&store).unwrap();
+        assert_eq!(ch.of(1).map(|c| c.id), Some(3));
+        assert!(!store.dir().join(FILE).exists());
+        assert_eq!(Channels::load(&store).unwrap(), ch);
     }
 }
