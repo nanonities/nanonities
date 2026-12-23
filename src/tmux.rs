@@ -399,6 +399,11 @@ impl Tmux {
         self.run(&["capture-pane", "-p", "-t", pane])
     }
 
+    /// The same, with its colors and styles as escape sequences.
+    pub fn capture_styled(&self, pane: &str) -> Result<String> {
+        self.run(&["capture-pane", "-p", "-e", "-t", pane])
+    }
+
     /// Whether the pane this process runs in has the keyboard. Outside
     /// tmux there is no other pane, so it does.
     pub fn this_pane_active(&self) -> Result<bool> {

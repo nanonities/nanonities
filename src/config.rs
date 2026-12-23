@@ -34,6 +34,9 @@ pub struct Layer {
     /// The budget cut. Unset keys keep the starting values.
     #[serde(default)]
     pub budget: BudgetCfg,
+    /// Ending idle harness processes. Unset keys keep the starting values.
+    #[serde(default)]
+    pub idle: IdleCfg,
 }
 
 /// The context fractions, in percent of the window, where a nitty's row
@@ -49,6 +52,27 @@ pub struct BudgetCfg {
 impl BudgetCfg {
     pub const WARN: u8 = 50;
     pub const CUT: u8 = 70;
+}
+
+/// When the harness process of an idle chat ends (`idle.rs`). An idle claude
+/// holds about 75 MB (9 measured on 2026-12-23: 61 to 105 MB of PSS, up to
+/// 9 MB more in swap). The rest are starting values: after an hour the
+/// provider's cache has expired, and 12 idle claudes stay under 1 GB.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdleCfg {
+    /// Minutes idle, fractions allowed; 0 turns this off.
+    pub after: Option<f64>,
+    /// How many processes may live before the longest idle ends; 0: any.
+    pub cap: Option<usize>,
+    /// Over the cap, a chat used in the last `quiet` minutes still stays.
+    pub quiet: Option<f64>,
+}
+
+impl IdleCfg {
+    pub const AFTER: f64 = 60.0;
+    pub const CAP: usize = 12;
+    pub const QUIET: f64 = 5.0;
 }
 
 /// Starting values for the subject cut. Not measured; a count on real
@@ -143,6 +167,9 @@ impl Layer {
         self.shift.answer_above = top.shift.answer_above.or(self.shift.answer_above);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
+        self.idle.after = top.idle.after.or(self.idle.after);
+        self.idle.cap = top.idle.cap.or(self.idle.cap);
+        self.idle.quiet = top.idle.quiet.or(self.idle.quiet);
         self
     }
 }
@@ -164,6 +191,7 @@ pub struct Settings {
     /// Percent of the window: the row's warning, and the budget cut.
     pub budget_warn: u8,
     pub budget_cut: u8,
+    pub idle: crate::idle::Limits,
 }
 
 /// Whether the claude CLI runs this model: `anthropic/...`, or a bare
@@ -211,6 +239,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         answer_above: merged.shift.answer_above(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
+        idle: (&merged.idle).into(),
     }
 }
 
