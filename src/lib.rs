@@ -7,6 +7,7 @@ pub mod closing;
 pub mod compose;
 pub mod config;
 pub mod shift;
+pub mod split;
 pub mod stats;
 pub mod thread;
 pub mod view;

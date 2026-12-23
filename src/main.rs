@@ -91,7 +91,8 @@ enum Cmd {
     #[command(hide = true)]
     Sidebar,
     /// Whether the next line is still this nitty's subject. The pi hook
-    /// calls it; the message is JSON on stdin. Prints `same` or `shift`.
+    /// calls it; the message is JSON on stdin. Prints `same`, `shift`,
+    /// `budget`, or `split` and where the parts go.
     #[command(hide = true)]
     Classify { id: u32 },
     /// Claude's UserPromptSubmit hook: the hook's JSON on stdin; prints a
@@ -124,6 +125,9 @@ enum Cmd {
         id: u32,
         #[arg(long)]
         budget: bool,
+        /// Where the line's parts go, as `classify` printed it.
+        #[arg(long, conflicts_with = "budget")]
+        split: Option<nanonities::split::Plan>,
     },
     /// What a nitty's pane runs: the harness command after `--`, then a
     /// prompt; without an id, the new prompt, on the other harness with
@@ -247,9 +251,10 @@ fn main() -> Result<()> {
             let input: ClassifyIn = serde_json::from_str(&raw).unwrap_or(ClassifyIn { lines: Vec::new(), reply: String::new(), message: raw });
             let v = shift::judge(&ctx, id, &input.lines, &input.reply, &input.message)?;
             println!("{}", match v {
-                Verdict::Same => "same",
-                Verdict::Shift => "shift",
-                Verdict::Budget => "budget",
+                Verdict::Same => "same".to_string(),
+                Verdict::Shift => "shift".to_string(),
+                Verdict::Budget => "budget".to_string(),
+                Verdict::Split(plan) => format!("split {plan}"),
             });
         }
         Cmd::ClaudeSubmit => {
@@ -298,10 +303,12 @@ fn main() -> Result<()> {
                 print!("{note}");
             }
         }
-        Cmd::Offer { id, budget } => {
+        Cmd::Offer { id, budget, split } => {
             let store = Store::find(&cwd)?;
             let message = std::io::read_to_string(std::io::stdin())?;
-            if budget {
+            if let Some(plan) = split {
+                shift::offer_split(&store, id, &message, &plan)?;
+            } else if budget {
                 shift::offer_budget(&store, id, &message)?;
             } else {
                 shift::offer(&store, id, &message)?;

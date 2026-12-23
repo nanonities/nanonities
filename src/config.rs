@@ -69,11 +69,14 @@ pub struct ShiftCfg {
     /// A line at least this similar to one line of the session's last reply
     /// answers it, and is not cut.
     pub answer_above: Option<f32>,
+    /// A line is split only between parts less similar than this, to each
+    /// other and to what the session is about; 0 turns the split off.
+    pub split_below: Option<f32>,
 }
 
 impl Default for ShiftCfg {
     fn default() -> Self {
-        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None, answer_above: None }
+        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None, answer_above: None, split_below: None }
     }
 }
 
@@ -86,6 +89,12 @@ impl ShiftCfg {
     /// Measured on this project's own chats (nitty 54): 2% of the lines
     /// paired with an unrelated reply reach it.
     pub const ANSWER_ABOVE: f32 = 0.45;
+    pub const SPLIT_BELOW: f32 = 0.30;
+    /// Starting values: a longer line is taken as a paste, and so is a
+    /// line break after this many characters; more parts are one list.
+    pub const SPLIT_MAX_WORDS: usize = 300;
+    pub const SPLIT_WRAP: usize = 60;
+    pub const SPLIT_MAX_PARTS: usize = 6;
 
     pub fn min_words(&self) -> usize {
         self.min_words.unwrap_or(Self::MIN_WORDS)
@@ -109,6 +118,10 @@ impl ShiftCfg {
 
     pub fn answer_above(&self) -> f32 {
         self.answer_above.unwrap_or(Self::ANSWER_ABOVE)
+    }
+
+    pub fn split_below(&self) -> f32 {
+        self.split_below.unwrap_or(Self::SPLIT_BELOW)
     }
 }
 
@@ -141,6 +154,7 @@ impl Layer {
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
         self.shift.join_above = top.shift.join_above.or(self.shift.join_above);
         self.shift.answer_above = top.shift.answer_above.or(self.shift.answer_above);
+        self.shift.split_below = top.shift.split_below.or(self.shift.split_below);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
         self
@@ -161,6 +175,7 @@ pub struct Settings {
     pub place_above: f32,
     pub join_above: f32,
     pub answer_above: f32,
+    pub split_below: f32,
     /// Percent of the window: the row's warning, and the budget cut.
     pub budget_warn: u8,
     pub budget_cut: u8,
@@ -209,6 +224,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         place_above: merged.shift.place_above(),
         join_above: merged.shift.join_above(),
         answer_above: merged.shift.answer_above(),
+        split_below: merged.shift.split_below(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
     }
