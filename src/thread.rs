@@ -24,6 +24,14 @@ pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
     claude_entries(transcript, false)
 }
 
+/// Whether a prompt in claude's session came from an agent or a background
+/// task, not from the user: a subagent's report, or the notice that a task
+/// ended. Claude submits both as prompts.
+pub fn from_agent(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("<agent-message") || t.starts_with("<task-notification")
+}
+
 /// The text between `<name>` and `</name>`.
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let (_, rest) = text.split_once(&format!("<{name}>"))?;
@@ -55,7 +63,7 @@ pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> 
                     out.push((at.to_string(), Entry::User(line.trim().to_string())));
                 } else if commands && let Some(printed) = tag(t, "local-command-stdout").filter(|p| !p.is_empty()) {
                     out.push((at.to_string(), Entry::Assistant(printed.to_string())));
-                } else if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !t.starts_with("<task-notification") {
+                } else if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !from_agent(t) {
                     out.push((at.to_string(), Entry::User(t.to_string())));
                 }
             }

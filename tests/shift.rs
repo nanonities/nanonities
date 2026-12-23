@@ -7,7 +7,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::config::Layer;
-use nanonities::nitty::RETURN;
+use nanonities::nitty::{RETURN, WAITING, WROTE};
 use nanonities::{run, shift};
 use std::fs;
 use std::io::Write;
@@ -188,6 +188,11 @@ fn a_claude_nitty_over_budget_hands_off() {
     .join("\n");
     fs::write(&path, t).unwrap();
 
+    // A subagent's report is not the user's line: never cut.
+    for prompt in AGENT_PROMPTS {
+        assert_eq!(hook_at(&env, 1, prompt, &path), "");
+        assert!(!shift::waiting(store, 1));
+    }
     // A short line on the same subject: blocked for the budget.
     let out = hook_at(&env, 1, "ok go on", &path);
     assert!(out.contains("over budget"), "{out}");
@@ -230,6 +235,39 @@ fn the_claude_hook_adds_the_notice_once() {
     assert!(note.starts_with("[n8s notice] `AGENTS.md` changed"), "{note}");
     assert!(note.contains("+2. no trailing commas"), "{note}");
     assert_eq!(hook(&env, n.id, "ok, go", transcript), "", "given once");
+}
+
+/// What claude submits as a prompt when a subagent reports or a background
+/// task ends.
+const AGENT_PROMPTS: [&str; 2] = [
+    "<agent-message from=\"a1\">\n[Subagent hand-back] The bread recipe is done: flour, water, salt and yeast.\n</agent-message>",
+    "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>",
+];
+
+/// An agent's prompt goes through without being the user's line: the
+/// session is no longer waiting, but the chat does not move up, and the
+/// pass and the notice are kept for the user's next line.
+#[test]
+fn an_agents_prompt_is_not_the_users_line() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let agents = store.root.join("AGENTS.md");
+    fs::write(&agents, "1. tabs\n").unwrap();
+    let n = store.create(None, "style", "about style").unwrap();
+    nanonities::notice::snapshot(store, &n).unwrap();
+    fs::write(&agents, "1. tabs\n2. no trailing commas\n").unwrap();
+    let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
+    let (waiting, wrote, pass) = (n.file(WAITING), n.file(WROTE), n.file(shift::PASS));
+    fs::write(&pass, "").unwrap();
+    for prompt in AGENT_PROMPTS {
+        fs::write(&waiting, "").unwrap();
+        assert_eq!(hook(&env, n.id, prompt, transcript), "");
+        assert!(!waiting.exists(), "the session works again");
+        assert!(!wrote.exists() && pass.exists());
+    }
+    let out = hook(&env, n.id, "ok, go", transcript);
+    assert!(out.contains("no trailing commas"), "{out}");
+    assert!(wrote.exists() && !pass.exists());
 }
 
 /// The chat's own edit is not noted back to it, another's between two of

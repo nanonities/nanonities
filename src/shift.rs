@@ -168,7 +168,7 @@ fn take_pass(store: &Store, id: u32) -> Result<bool> {
 
 /// A line went through to nitty `id`'s session: the session is no longer
 /// waiting, and a line the user wrote moves the chat up in "Recent chats".
-/// The prompts n8s types itself do not.
+/// The prompts n8s types itself and agents' messages do not.
 pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
     let n = store.get(id)?;
     let waiting = n.file(WAITING);
@@ -177,7 +177,7 @@ pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
     }
     let line = line.trim_start();
     let typed = ["[nanonities]", crate::harness::HANDOFF_PREFIX];
-    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) {
+    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) && !crate::thread::from_agent(line) {
         store.wrote(&n)?;
     }
     Ok(())
@@ -198,6 +198,13 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     let s: Submit = serde_json::from_str(input).context("reading the hook's JSON")?;
     let text = s.prompt.trim();
     if text.is_empty() || text.starts_with('/') {
+        return Ok(None);
+    }
+    // A subagent's report or a background task's end: claude submits it as a
+    // prompt, but the user did not write it. It is not judged and does not use
+    // up the pass; the notice and the notes wait for the user's next line.
+    if crate::thread::from_agent(text) {
+        through(&ctx.store, id, text)?;
         return Ok(None);
     }
     // n8s judged the line before it sent it.
@@ -286,7 +293,7 @@ pub fn claude_user_lines(transcript: &str) -> Vec<String> {
             _ => continue,
         };
         let t = text.trim();
-        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") {
+        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::thread::from_agent(t) {
             continue;
         }
         out.push(t.to_string());
@@ -641,6 +648,8 @@ mod tests {
             r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
             r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"a subagent's task"}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"second"},{"type":"image"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>a1</task-id>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<agent-message from=\"a1\">\nreport"}}"#,
             "not json",
         ]
         .join("\n");
