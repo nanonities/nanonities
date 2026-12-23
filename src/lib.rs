@@ -14,6 +14,7 @@ pub mod view;
 pub mod harness;
 pub mod moves;
 pub mod lock;
+pub mod idle;
 pub mod net;
 pub mod nitty;
 pub mod note;

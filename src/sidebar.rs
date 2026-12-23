@@ -168,6 +168,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                     harness: n.meta.harness.clone(),
                     llm: n.meta.llm.clone(),
                     usage,
+                    memory: 0,
                 },
                 topic: topic_of(n),
             }
@@ -964,9 +965,12 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let project = ctx.store.root.file_name().map_or("nanonities".into(), |n| n.to_string_lossy().into_owned());
     let mut app = App::default();
-    if let Ok(s) = ctx.launch_settings() {
+    let settings = ctx.launch_settings();
+    if let Ok(s) = &settings {
         app.budget = (s.budget_warn, s.budget_cut);
     }
+    let mut idle = crate::idle::Idle::default();
+    let mut memory = crate::idle::Memory::default();
     let mut rows = Vec::new();
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
@@ -982,6 +986,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             app.foot = foot(&rows, 30);
             app.locks = crate::lock::waiting(&ctx.store);
             app.moving = net.moving(&rows.iter().filter_map(|r| Some((r.pid?, r.id))).collect());
+            memory.fill(&mut rows);
             if let Err(e) = publish(ctx, &rows, &mut sent) {
                 app.status = format!("{e:#}");
             }
@@ -1056,6 +1061,13 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     };
                     loaded = None;
                 }
+            }
+            // Last, so that nothing above is still pending. The row's mark
+            // tells which ended.
+            if let Ok(s) = &settings
+                && idle.tick(ctx, &rows, &app.moving, s.idle, crate::clock::seconds()).is_ok_and(|ended| !ended.is_empty())
+            {
+                loaded = None;
             }
         }
         if action != Action::None {
