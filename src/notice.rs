@@ -11,12 +11,20 @@
 //!
 //! On reopen the same note travels with the resume message: the seen text
 //! is kept while the nitty is closed.
+//!
+//! The session's own edits are not reported back: after each Edit or Write
+//! its harness's hook calls `n8s edited`, which makes the same edit in the
+//! seen text (`own_edit`). Only that edit moves, so what others changed in
+//! the file, before or after it, still differs and is noted. An edit that
+//! cannot be placed in the seen text is noted too, as is one made through
+//! a shell command, which no hook describes, or by a subagent, which the
+//! session itself has not seen.
 
 use crate::nitty::{AGENTS, Nitty, Store};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// The watched files' text as the session last saw it.
 pub const SEEN: &str = "seen.json";
@@ -67,9 +75,19 @@ fn store_seen(n: &Nitty, seen: &Seen) -> Result<()> {
     fs::write(&path, serde_json::to_string(seen)?).with_context(|| format!("writing {}", path.display()))
 }
 
+/// Held while the seen text or the queued notes are read and changed: hooks
+/// of the same session may run at the same time.
+pub(crate) fn lock(n: &Nitty) -> Result<fs::File> {
+    let path = n.file("seen.lock");
+    let f = fs::File::create(&path).with_context(|| format!("writing {}", path.display()))?;
+    f.lock()?;
+    Ok(f)
+}
+
 /// Records what the session sees now: at its start, when the files are
 /// read for the first time.
 pub fn snapshot(store: &Store, n: &Nitty) -> Result<()> {
+    let _lock = lock(n)?;
     store_seen(n, &current(store, n))
 }
 
@@ -78,6 +96,7 @@ pub fn snapshot(store: &Store, n: &Nitty) -> Result<()> {
 /// recorded what it saw (started before the notice existed) records it
 /// now and gets no note.
 pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
+    let _lock = lock(n)?;
     let now = current(store, n);
     let Some(seen) = load(n) else {
         store_seen(n, &now)?;
@@ -97,9 +116,92 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
     Ok(Some(format!("{MARK} {}", parts.join("\n\n"))))
 }
 
-/// The user's own line, without a note the hook appended to it.
+/// All the hook adds after a line that goes through: the notice, then the
+/// notes queued for the nitty.
+pub fn added(store: &Store, n: &Nitty) -> Result<Option<String>> {
+    let parts: Vec<String> = [take(store, n)?, crate::note::take(n)?].into_iter().flatten().collect();
+    Ok((!parts.is_empty()).then(|| parts.join("\n\n")))
+}
+
+/// A file edit the session made with its harness's tools.
+#[derive(Debug, PartialEq)]
+pub enum Edit {
+    /// The whole file was written.
+    Write(String),
+    /// Old text, new text, and whether every occurrence was replaced.
+    Replace(Vec<(String, String, bool)>),
+}
+
+/// Reads a hook's JSON after a tool ran: claude's PostToolUse, and the same
+/// shape from the pi hook, with pi's `edits`. None for a subagent's edit
+/// and for a call that is not an edit.
+pub fn parse_edit(input: &str) -> Result<Option<(PathBuf, Edit)>> {
+    let v: serde_json::Value = serde_json::from_str(input).context("reading the hook's JSON")?;
+    let i = &v["tool_input"];
+    let text = |v: &serde_json::Value| v.as_str().map(String::from);
+    let Some(path) = i["file_path"].as_str().filter(|_| !v["agent_id"].is_string()) else { return Ok(None) };
+    let edit = if let Some(content) = text(&i["content"]) {
+        Edit::Write(content)
+    } else if let Some(edits) = i["edits"].as_array() {
+        Edit::Replace(edits.iter().filter_map(|e| Some((text(&e["oldText"])?, text(&e["newText"])?, false))).collect())
+    } else {
+        // The response has the text as it was in the file, the input as the
+        // model wrote it (quotes may differ).
+        let old = text(&v["tool_response"]["oldString"]).or_else(|| text(&i["old_string"]));
+        let (Some(old), Some(new)) = (old, text(&i["new_string"])) else { return Ok(None) };
+        Edit::Replace(vec![(old, new, i["replace_all"] == true)])
+    };
+    Ok(Some((PathBuf::from(path), edit)))
+}
+
+/// Makes the session's own edit in its seen text, if the file is watched.
+/// `path` may be a link to it, as `CLAUDE.md` is.
+pub fn own_edit(store: &Store, n: &Nitty, path: &Path, edit: &Edit) -> Result<()> {
+    let Ok(path) = path.canonicalize() else { return Ok(()) };
+    let same = |p: &PathBuf| store.root.join(p).canonicalize().is_ok_and(|p| p == path);
+    let Some(key) = watched(store, n).into_iter().find(same) else { return Ok(()) };
+    let _lock = lock(n)?;
+    let Some(mut seen) = load(n) else { return Ok(()) };
+    let now = fs::read_to_string(&path)?;
+    let text = seen.entry(key.display().to_string()).or_default();
+    // A line sent in the middle of the turn may have noted the edit already.
+    if *text == now {
+        return Ok(());
+    }
+    match edit {
+        Edit::Write(content) => *text = content.clone(),
+        Edit::Replace(list) => {
+            for (old, new, all) in list {
+                if let Some(t) = replay(text, &now, old, new, *all) {
+                    *text = t;
+                }
+            }
+        }
+    }
+    store_seen(n, &seen)
+}
+
+/// `seen` with `old` replaced by `new`; None when the place is not certain.
+fn replay(seen: &str, now: &str, old: &str, new: &str, all: bool) -> Option<String> {
+    if old.is_empty() {
+        return seen.is_empty().then(|| new.to_string());
+    }
+    let replace = |old: &str| match seen.matches(old).count() {
+        0 => None,
+        1 => Some(seen.replacen(old, new, 1)),
+        _ => all.then(|| seen.replace(old, new)),
+    };
+    let out = replace(old)?;
+    // Claude deletes the line's end along with the line.
+    if new.is_empty() && out != now && !old.ends_with('\n') {
+        return replace(&format!("{old}\n")).or(Some(out));
+    }
+    Some(out)
+}
+
+/// The user's own line, without what the hook appended to it.
 pub fn strip(line: &str) -> &str {
-    match line.find(MARK) {
+    match [MARK, crate::note::MARK].iter().filter_map(|m| line.find(m)).min() {
         Some(i) => line[..i].trim_end(),
         None => line,
     }
@@ -288,6 +390,91 @@ mod tests {
         assert_eq!(take(&store, &n).unwrap(), None);
         fs::write(store.root.join(AGENTS), "y\n").unwrap();
         assert!(take(&store, &n).unwrap().is_some());
+    }
+
+    /// A chat, the root file it watches, and its first text seen.
+    fn seen_root(text: &str) -> (tempfile::TempDir, Store, Nitty, PathBuf) {
+        let (d, store) = store();
+        let root = store.root.join(AGENTS);
+        fs::write(&root, text).unwrap();
+        let n = store.create(None, "c", "").unwrap();
+        snapshot(&store, &n).unwrap();
+        (d, store, n, root)
+    }
+
+    fn replace(old: &str, new: &str) -> Edit {
+        Edit::Replace(vec![(old.into(), new.into(), false)])
+    }
+
+    #[test]
+    fn own_edits_are_not_noted_and_others_between_them_are() {
+        let (_d, store, n, root) = seen_root("## A\none\n## B\ntwo\n## C\nthree\n");
+        fs::write(&root, "## A\n1\n## B\ntwo\n## C\nthree\n").unwrap();
+        own_edit(&store, &n, &root, &replace("one", "1")).unwrap();
+        assert_eq!(take(&store, &n).unwrap(), None);
+
+        // Own, another's, own again; the last through a link.
+        fs::write(&root, "## A\n1a\n## B\ntwo\n## C\nthree\n").unwrap();
+        own_edit(&store, &n, &root, &replace("1", "1a")).unwrap();
+        fs::write(&root, "## A\n1a\n## B\n2 other\n## C\nthree\n").unwrap();
+        fs::write(&root, "## A\n1a\n## B\n2 other\n## C\n3\n").unwrap();
+        let link = store.root.join("CLAUDE.md");
+        std::os::unix::fs::symlink(AGENTS, &link).unwrap();
+        own_edit(&store, &n, &link, &replace("three", "3")).unwrap();
+        let note = take(&store, &n).unwrap().unwrap();
+        assert!(note.contains("-two\n+2 other\n"), "{note}");
+        assert!(!note.contains("+1a") && !note.contains("+3"), "{note}");
+        assert_eq!(take(&store, &n).unwrap(), None);
+    }
+
+    #[test]
+    fn an_edit_that_cannot_be_placed_is_noted() {
+        let (_d, store, n, root) = seen_root("a\nx\n");
+        // Another chat added a line, and this one changed that line.
+        fs::write(&root, "a\nx\nmine now\n").unwrap();
+        own_edit(&store, &n, &root, &replace("theirs", "mine now")).unwrap();
+        assert!(take(&store, &n).unwrap().unwrap().contains("+mine now"));
+        // Twice in the seen text, so which one is not certain.
+        assert_eq!(replay("x\nx\n", "", "x", "y", false), None);
+        assert_eq!(replay("x\nx\n", "", "x", "y", true).unwrap(), "y\ny\n");
+        // A file that is not watched changes nothing.
+        let other = store.root.join("other.md");
+        fs::write(&other, "z").unwrap();
+        own_edit(&store, &n, &other, &Edit::Write("z".into())).unwrap();
+        assert_eq!(take(&store, &n).unwrap(), None);
+    }
+
+    #[test]
+    fn a_written_file_and_a_deleted_line_are_own_edits_too() {
+        let (_d, store, n, root) = seen_root("a\nb\nc\n");
+        fs::write(&root, "a\nc\n").unwrap();
+        own_edit(&store, &n, &root, &replace("b", "")).unwrap();
+        assert_eq!(take(&store, &n).unwrap(), None);
+        fs::write(&root, "new\n").unwrap();
+        own_edit(&store, &n, &root, &Edit::Write("new\n".into())).unwrap();
+        assert_eq!(take(&store, &n).unwrap(), None);
+    }
+
+    #[test]
+    fn an_edit_noted_in_the_middle_of_the_turn_is_not_made_twice() {
+        let (_d, store, n, root) = seen_root("a\n");
+        fs::write(&root, "a\nb\n").unwrap();
+        assert!(take(&store, &n).unwrap().is_some());
+        own_edit(&store, &n, &root, &replace("a", "a\nb")).unwrap();
+        assert_eq!(take(&store, &n).unwrap(), None);
+    }
+
+    #[test]
+    fn the_hooks_json_gives_the_edit() {
+        let edit = |s: &str| parse_edit(s).unwrap().map(|(_, e)| e);
+        assert_eq!(
+            edit(r#"{"tool_input":{"file_path":"/f","old_string":"\"a\"","new_string":"b"},"tool_response":{"oldString":"“a”"}}"#),
+            Some(replace("“a”", "b"))
+        );
+        assert_eq!(edit(r#"{"tool_input":{"file_path":"/f","content":"x"}}"#), Some(Edit::Write("x".into())));
+        assert_eq!(edit(r#"{"tool_input":{"file_path":"/f","edits":[{"oldText":"a","newText":"b"}]}}"#), Some(replace("a", "b")));
+        assert_eq!(edit(r#"{"agent_id":"s1","tool_input":{"file_path":"/f","content":"x"}}"#), None, "a subagent's");
+        assert_eq!(edit(r#"{"tool_input":{"command":"ls"}}"#), None);
     }
 
     #[test]

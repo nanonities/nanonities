@@ -44,14 +44,16 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 
 /// The claude hook's settings, given with `--settings`: `n8s
 /// claude-submit` on every prompt, `n8s claude-stop` at the end of every
-/// turn. Written at each launch, since the path
+/// turn, `n8s edited` after every file edit. Written at each launch, since the path
 /// of the binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
     let exe = sh_quote(&exe.display().to_string());
     let hook = |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
+    let mut edited = hook("edited");
+    edited[0]["matcher"] = "Edit|Write".into();
     let json = serde_json::json!({
-        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop") }
+        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PostToolUse": edited }
     });
     fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
@@ -187,10 +189,10 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     Ok(Some(out.to_string()))
 }
 
-/// The notice as claude's hook gives it: context added after the prompt.
+/// The notice and the queued notes as claude's hook gives them: context added after the prompt.
 fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
     let n = ctx.store.get(id)?;
-    let Some(note) = notice::take(&ctx.store, &n)? else { return Ok(None) };
+    let Some(note) = notice::added(&ctx.store, &n)? else { return Ok(None) };
     let out = serde_json::json!({
         "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": note }
     });
@@ -531,6 +533,8 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
         assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
+        assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' edited"#);
     }
 
     #[test]

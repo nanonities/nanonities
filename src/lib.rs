@@ -13,6 +13,7 @@ pub mod view;
 pub mod harness;
 pub mod net;
 pub mod nitty;
+pub mod note;
 pub mod notice;
 pub mod pane;
 pub mod promptbox;
