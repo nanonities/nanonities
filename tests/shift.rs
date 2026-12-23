@@ -121,6 +121,27 @@ fn the_claude_hook_blocks_a_new_subject() {
     assert_eq!(hook(&env, n.id, "and recover from a missing semicolon in the parser too", &transcript), "");
 }
 
+/// Needs `minishlab/blink-8M`. A line that answers the last reply in words
+/// stays, though it is far from the title and the user's own lines.
+#[test]
+#[ignore]
+fn a_line_answering_the_last_reply_in_words_stays() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let n = store.create(None, "Rust parser error recovery", "about parsers").unwrap();
+    let user = r#"{"type":"user","message":{"role":"user","content":"how does the parser recover from a missing semicolon"}}"#;
+    let reply = |text: &str| {
+        let a = serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}});
+        format!("{user}\n{a}")
+    };
+    let asked = reply("It skips to the next statement.\n\nShould I remove the old worktrees and commit the channel file?");
+    let line = "remove the old worktrees and commit the channel file";
+    assert!(hook(&env, n.id, line, &reply("It skips to the next statement.")).contains("block"), "cut without the reply");
+    assert_eq!(hook(&env, n.id, line, &asked), "");
+    assert_eq!(hook(&env, n.id, "y. also look for a pasta recipe tonight", &asked), "");
+    assert!(hook(&env, n.id, "what should I cook for dinner tonight with pasta and tomatoes", &asked).contains("block"));
+}
+
 /// Needs `minishlab/blink-8M`. A new subject goes under the most similar
 /// nitty anywhere in the tree, or at the top.
 #[test]

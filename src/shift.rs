@@ -66,8 +66,9 @@ fn sh_quote(s: &str) -> String {
 /// only when a score is needed. A session's first line is never cut: it is
 /// the seed, with its `[nanonities]` header, and always belongs to its own
 /// nitty. A closing request is never cut either: it has no subject of its
-/// own. A line that names the last reply's numbered points answers it and
-/// is not cut; only the budget can still move it.
+/// own. A line that answers the last reply is not cut either, only the
+/// budget can still move it: it names one of the numbered points, says yes
+/// or no to a question, or is similar to one of the reply's lines.
 pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
     let lines: Vec<String> = lines.iter().map(|l| notice::strip(l).to_string()).collect();
     let message = notice::strip(message);
@@ -86,14 +87,20 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         window: Some(settings.window),
         place_above: Some(settings.place_above),
         join_above: Some(settings.join_above),
+        answer_above: Some(settings.answer_above),
     };
-    let answer = classify::is_answer(message, reply);
+    let answer = classify::is_answer(message, reply) || classify::is_yes_no(message, reply);
     let score = if answer || classify::words(message) < cfg.min_words() || context.trim().is_empty() {
         None
     } else {
         classify::score(message, &context).ok()
     };
-    let v = if answer { Verdict::Same } else { classify::verdict(message, &context, score, &cfg) };
+    let mut v = if answer { Verdict::Same } else { classify::verdict(message, &context, score, &cfg) };
+    if v == Verdict::Shift
+        && classify::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
+    {
+        v = Verdict::Same;
+    }
     if v == Verdict::Same && over_budget(ctx, &n, settings.budget_cut) {
         return Ok(Verdict::Budget);
     }

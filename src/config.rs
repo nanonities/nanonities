@@ -66,11 +66,14 @@ pub struct ShiftCfg {
     /// it is at least this similar to one of its nitties; else it opens a
     /// new group.
     pub join_above: Option<f32>,
+    /// A line at least this similar to one line of the session's last reply
+    /// answers it, and is not cut.
+    pub answer_above: Option<f32>,
 }
 
 impl Default for ShiftCfg {
     fn default() -> Self {
-        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None }
+        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None, answer_above: None }
     }
 }
 
@@ -80,6 +83,9 @@ impl ShiftCfg {
     pub const WINDOW: usize = 8;
     pub const PLACE_ABOVE: f32 = 0.40;
     pub const JOIN_ABOVE: f32 = 0.40;
+    /// Measured on this project's own chats (nitty 54): 2% of the lines
+    /// paired with an unrelated reply reach it.
+    pub const ANSWER_ABOVE: f32 = 0.45;
 
     pub fn min_words(&self) -> usize {
         self.min_words.unwrap_or(Self::MIN_WORDS)
@@ -99,6 +105,10 @@ impl ShiftCfg {
 
     pub fn join_above(&self) -> f32 {
         self.join_above.unwrap_or(Self::JOIN_ABOVE)
+    }
+
+    pub fn answer_above(&self) -> f32 {
+        self.answer_above.unwrap_or(Self::ANSWER_ABOVE)
     }
 }
 
@@ -130,6 +140,7 @@ impl Layer {
         self.shift.window = top.shift.window.or(self.shift.window);
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
         self.shift.join_above = top.shift.join_above.or(self.shift.join_above);
+        self.shift.answer_above = top.shift.answer_above.or(self.shift.answer_above);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
         self
@@ -149,6 +160,7 @@ pub struct Settings {
     pub window: usize,
     pub place_above: f32,
     pub join_above: f32,
+    pub answer_above: f32,
     /// Percent of the window: the row's warning, and the budget cut.
     pub budget_warn: u8,
     pub budget_cut: u8,
@@ -196,6 +208,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         window: merged.shift.window(),
         place_above: merged.shift.place_above(),
         join_above: merged.shift.join_above(),
+        answer_above: merged.shift.answer_above(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
     }
@@ -273,6 +286,13 @@ mod tests {
         assert_eq!((s.budget_warn, s.budget_cut), (BudgetCfg::WARN, BudgetCfg::CUT));
         let s = resolve([layer("[budget]\nwarn = 40\ncut = 60"), layer("[budget]\ncut = 0")]);
         assert_eq!((s.budget_warn, s.budget_cut), (40, 0));
+    }
+
+    #[test]
+    fn the_answer_score_has_a_starting_value_and_layers() {
+        assert_eq!(resolve([]).answer_above, ShiftCfg::ANSWER_ABOVE);
+        let s = resolve([layer("[shift]\nanswer_above = 0.3"), layer("[shift]\nwindow = 4")]);
+        assert_eq!((s.answer_above, s.window), (0.3, 4));
     }
 
     #[test]
