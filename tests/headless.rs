@@ -6,7 +6,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::nitty::{State, WAITING};
-use nanonities::{drive, headless, run, shift, thread};
+use nanonities::{approve, drive, headless, run, shift, thread};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -170,12 +170,13 @@ fn chats_run_headless_under_one_input() {
 
     // A permission: shown whole, marked as waiting, and a typed y is text.
     t.type_line(&home, "make a file").unwrap();
-    sees(&env, "◆ 1 asks: Bash: touch a.txt");
-    wait_for("the ◆ mark", || t.capture(&ws.sidebar).unwrap().lines().any(|l| l.contains("First subject") && l.contains('◆')));
+    sees(&env, "! 1 wants to run a command. Allow it?");
+    sees(&env, "  $ touch a.txt");
+    wait_for("the ! mark", || t.capture(&ws.sidebar).unwrap().lines().any(|l| l.contains("First subject") && l.contains('!')));
     t.keys(&home, &["y"]).unwrap();
     sees(&env, "> y▏");
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(screen(&env).contains("◆ 1 asks"), "not answered by typing");
+    assert!(screen(&env).contains("! 1 wants to run a command. Allow it?"), "not answered by typing");
     t.keys(&home, &["C-u", "M-y"]).unwrap();
     sees(&env, "made it");
 
@@ -274,13 +275,44 @@ fn chats_run_headless_under_one_input() {
     assert_eq!((closed.meta.state, headless::driven(&closed)), (State::Closed, false));
     sees(&env, "→ 4 · Build the thing");
 
-    // x closes; writing in the closed chat reopens its session.
+    // x closes, from either side: the chat folds, the input is a new prompt,
+    // and the line under it says so. Writing in the closed chat reopens its
+    // session.
     run::show(ctx, 2, true).unwrap();
     wait_for("the target", || headless::shown(ctx).unwrap() == Some(2));
     wait_for("the turn's end", || waiting(2));
-    run::close(ctx, 2, false).unwrap();
-    sees(&env, "closed, writing reopens it");
+    sees(&env, "→ 2 · plan the trip");
+    t.type_line(&home, "count slowly").unwrap();
+    sees(&env, "one two");
+    wait_for("the left pane on 2", || selected() == "2");
+    let click = |on: &str| {
+        let s = screen(&env);
+        let (y, l) = s.lines().enumerate().find(|(_, l)| l.contains(on) && l.contains('✕')).unwrap_or_else(|| panic!("no ✕ on {on:?} in\n{s}"));
+        let x = l.chars().position(|c| c == '✕').unwrap();
+        t.keys(&home, &["-l", &format!("\x1b[<0;{};{}M", x + 1, y + 1)]).unwrap();
+    };
+    // While a turn runs, a second time, even on the other side.
+    t.keys(&ws.sidebar, &["M-X"]).unwrap();
+    sees(&env, "2: a turn is running: again to cut it and close");
+    assert_eq!(store.get(2).unwrap().meta.state, State::Open);
+    click("→ 2 ·");
+    sees(&env, "2 closed");
+    sees(&env, "→ new chat · claude");
+    assert!(line("one two").is_none(), "folded: {}", screen(&env));
     assert!(t.pane_of(2).unwrap().is_none());
+    // On a closed chat, the ✕ of its heading folds it again.
+    run::show(ctx, 2, true).unwrap();
+    sees(&env, "closed, writing reopens it");
+    sees(&env, "2 · new chat");
+    click("2 · new chat");
+    sees(&env, "→ new chat · claude");
+    // What another Alt+Shift key came to is told here too.
+    run::show(ctx, 1, true).unwrap();
+    wait_for("the left pane on 1", || selected() == "1");
+    t.keys(&ws.sidebar, &["M-C"]).unwrap();
+    sees(&env, "1 is not closed");
+    run::show(ctx, 2, true).unwrap();
+    sees(&env, "closed, writing reopens it");
     t.type_line(&home, "open again").unwrap();
     sees(&env, "you said open again");
     assert_eq!(store.get(2).unwrap().meta.state, State::Open);
@@ -325,6 +357,42 @@ fn chats_run_headless_under_one_input() {
     headless::send(ctx, split.id, "still here").unwrap();
     wait_for("the resume", || lines(store, split.id).iter().any(|l| l.contains("still here")));
     one_at_a_time(&env, split.id);
+
+    // A kind approved for good, in chat 4: the drivers answer the next ones
+    // themselves, and the one another chat was waiting with.
+    run::show(ctx, 4, true).unwrap();
+    sees(&env, "→ 4 · Build the thing");
+    let allowed = |id: u32| lines(store, id).iter().filter(|l| l.contains(r#""behavior":"allow""#)).count();
+    let make = || {
+        wait_for("the turn's end", || waiting(4));
+        t.type_line(&home, "make a file").unwrap();
+    };
+    let press = |key: &str| {
+        sees(&env, "! 4 wants to run a command. Allow it?");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        t.keys(&home, &[key]).unwrap();
+    };
+    run::show(ctx, 4, true).unwrap();
+    make();
+    sees(&env, "2 wait for an answer");
+    // Its own is not the oldest: picked from the list by going there.
+    run::show(ctx, 1, true).unwrap();
+    sees(&env, "→ 1 ·");
+    run::show(ctx, 4, true).unwrap();
+    sees(&env, "alt+g  yes to `touch …` in every chat, from now on");
+    press("M-g");
+    wait_for("both answers", || allowed(4) == 1 && allowed(asking) == 1);
+    assert_eq!(approve::list(store).unwrap().into_iter().collect::<Vec<_>>(), ["touch"]);
+    make();
+    wait_for("an answer without asking", || allowed(4) == 2);
+    // Taken out of the list, it is asked again; auto-yes ends with the turn.
+    approve::remove(store, "touch …").unwrap();
+    for n in [3, 4] {
+        make();
+        press("M-a");
+        wait_for("the answer", || allowed(4) == n);
+    }
+    assert!(!lines(store, 4).iter().any(|l| l.contains("updatedPermissions")), "no rule in claude's settings");
 
     // Everything the user wrote is in the transcripts once.
     let all: Vec<String> = [1, 2]

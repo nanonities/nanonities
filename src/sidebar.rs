@@ -4,14 +4,15 @@
 //! its topic. In the second one nothing moves: topics and chats are in
 //! creation order, replies under their chat; activity is only a mark. It
 //! rereads the store and tmux every second and holds no state of its own
-//! beyond the cursor, whether it has the keyboard, an input being typed and
-//! a pending x. It also writes which chat is selected, for the other
+//! beyond the cursor, whether it has the keyboard and an input being typed.
+//! It also writes which chat is selected, for the other
 //! panes. The title bar and the selected row light up only while this pane
 //! has the keyboard: otherwise moving here changes nothing visible.
 
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::prompt;
-use crate::run::{self, Closed, Ctx};
+use crate::headless::{self, CONFIRM, Told};
+use crate::run::{self, Ctx};
 use crate::search::{self, Doc, Field, Hit};
 use crate::topics::Topics;
 use anyhow::Result;
@@ -25,8 +26,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// While a turn runs, x pressed again within this cuts it and closes.
-pub const CONFIRM: Duration = Duration::from_secs(3);
+/// The keys that work from both sides, as both tell them.
+pub const HINT: [&str; 7] = ["alt+shift: n new", "x close", "c continue", "h harness", "s stay", "r own screen", "←→↑↓"];
 const REFRESH: Duration = Duration::from_secs(1);
 /// How many chats "Recent chats" holds. A starting value.
 pub const RECENT: usize = 7;
@@ -65,6 +66,8 @@ pub struct Item {
     pub wrote: u64,
     /// It waits for the user: its turn ended, or it asks something.
     pub waiting: bool,
+    /// It stopped in the middle of a turn: it cannot go on without an answer.
+    pub asks: bool,
     /// In the main area.
     pub shown: bool,
     /// Context fraction, 0–100: a claude transcript's, or a pi turn's.
@@ -81,6 +84,7 @@ impl Item {
     pub fn mark(&self) -> &'static str {
         match (self.state, self.run) {
             (State::Proposed, _) => "○",
+            (State::Open, Run::Running) if self.asks => "!",
             _ if self.has_return => "↩",
             (State::Open, Run::Running) if self.waiting => "◆",
             (State::Open, Run::Running) => "●",
@@ -170,6 +174,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 _ => Run::None,
             };
             let usage = crate::usage::of(&ctx.store.root, &n);
+            let asks = crate::headless::asks(n) || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id));
             let mut item = Item {
                 id: n.id,
                 parent: n.parent(),
@@ -180,9 +185,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
                 wrote: n.last_write(),
-                waiting: n.file(WAITING).exists()
-                    || crate::headless::asks(n)
-                    || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id)),
+                waiting: asks || n.file(WAITING).exists(),
+                asks,
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
                 usage: usage.as_ref().and_then(|u| u.percent()),
                 held: usage.as_ref().map_or(0, |u| u.held()),
@@ -257,10 +261,8 @@ pub enum Action {
     Rename { topic: u32, title: String },
     /// Reads the texts and opens the search input.
     Search,
-    /// Closes, unless a turn is running.
+    /// Closes; in the middle of a turn, only when asked twice.
     Close(u32),
-    /// Closes even in the middle of a turn.
-    CloseNow(u32),
     Continue(u32),
     Detach,
     /// The waiting subject cut stays in this session; a new prompt about to
@@ -314,7 +316,6 @@ pub struct App {
     pub input: Option<Input>,
     /// What the input finds, while it is a search.
     search: Search,
-    pending_x: Option<(u32, Instant)>,
     pending_r: Option<Instant>,
     pub status: String,
     /// This pane has the keyboard. The title bar and the selected row
@@ -348,7 +349,6 @@ impl Default for App {
             told: None,
             input: None,
             search: Search::default(),
-            pending_x: None,
             pending_r: None,
             status: String::new(),
             focused: false,
@@ -484,14 +484,14 @@ impl App {
                 }
                 None => {}
             },
-            KeyCode::Char('r') => {
+            KeyCode::Char('t') => {
                 if let Some((topic, title)) = sel.and_then(|s| s.topic) {
                     let mut input = self.fresh(Kind::Rename(topic), "Rename topic");
                     input.text = title;
                     self.input = Some(input);
                 }
             }
-            KeyCode::Char('x') => return self.press_x(sel.as_ref(), now),
+            KeyCode::Char('x') => return sel.map_or(Action::None, |s| Action::Close(s.id)),
             KeyCode::Char('c') => match sel {
                 Some(s) if s.state == State::Closed && s.has_return => return Action::Continue(s.id),
                 Some(s) if s.state == State::Closed => self.status = format!("{} closed without a return", s.id),
@@ -567,33 +567,6 @@ impl App {
         self.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), rows, now)
     }
 
-    fn press_x(&mut self, sel: Option<&Item>, now: Instant) -> Action {
-        let Some(s) = sel else { return Action::None };
-        if s.state != State::Open {
-            self.status = format!("{} is not open.", s.id);
-            return Action::None;
-        }
-        if s.run != Run::Running || s.waiting || s.has_return {
-            self.pending_x = None;
-            return Action::Close(s.id);
-        }
-        if let Some((id, at)) = self.pending_x.take()
-            && id == s.id
-            && now.duration_since(at) < CONFIRM
-        {
-            return Action::CloseNow(s.id);
-        }
-        self.status = self.confirm_x(s.id, now);
-        Action::None
-    }
-
-    /// A first x while a turn runs: the next one, soon enough, closes.
-    /// Returns what to tell the user.
-    fn confirm_x(&mut self, id: u32, now: Instant) -> String {
-        self.pending_x = Some((id, now));
-        format!("{id}: a turn is running; x again cuts it and closes.")
-    }
-
     /// Moves the cursor and shows the nitty it lands on.
     pub fn step(&mut self, rows: &[Item], by: isize) -> Action {
         let all = positions(rows);
@@ -665,7 +638,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         Constraint::Length(app.locks.len().min(LOCK_LINES) as u16),
         Constraint::Length(if app.status.is_empty() { 0 } else { 2 }),
         Constraint::Length(foot_height),
-        Constraint::Length(4),
+        Constraint::Length(6),
     ])
     .areas(area);
     if let Some(ft) = app.foot.as_ref().filter(|_| foot_height > 0) {
@@ -678,7 +651,14 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     }
     let bar = if app.focused { Style::default().bold().reversed() } else { Style::default().dim() };
     let mark = if app.focused { "\u{258c} " } else { "  " };
-    f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), head);
+    // How many chats cannot go on: first of all, whatever is scrolled.
+    let blocked = match rows.iter().filter(|r| r.mark() == "!").count() {
+        0 => String::new(),
+        n => format!(" ! {n} "),
+    };
+    let [name, count] = Layout::horizontal([Constraint::Min(0), Constraint::Length(blocked.len() as u16)]).areas(head);
+    f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), name);
+    f.render_widget(Paragraph::new(blocked).style(Style::default().red().bold().reversed()), count);
     if app.searching() && app.input.as_ref().is_some_and(|i| !i.text.trim().is_empty()) {
         draw_hits(f, app, rows, list);
     } else {
@@ -705,15 +685,23 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         }
         help
     } else {
-        vec![
-            Line::from("↵/→ show  n new prompt"),
-            Line::from("x close  c continue  q quit"),
-            Line::from("m move  r rename  / search"),
-            Line::from("alt+shift: ←→↑↓ n x c h s r"),
-        ]
+        let own = ["↵/→ show  n new prompt", "x close  c continue  q quit", "m move  t topic  / search"];
+        own.into_iter().map(Line::from).chain(hint_lines(30).into_iter().map(Line::from)).collect()
     };
     let hint = if app.focused { Style::default().dim() } else { Style::default().dark_gray() };
     f.render_widget(Paragraph::new(help).style(hint), keys);
+}
+
+/// [`HINT`] in lines of at most `width` columns, no key apart from its word.
+fn hint_lines(width: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for part in HINT {
+        match out.last_mut().filter(|l| l.chars().count() + 2 + part.chars().count() <= width) {
+            Some(l) => *l = format!("{l}  {part}"),
+            None => out.push(part.to_string()),
+        }
+    }
+    out
 }
 
 /// One line per chat waiting for a lock; the last one counts the rest.
@@ -827,6 +815,7 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             // Traffic turns the running mark; the others say something of
             // their own, so they keep their shape and only take the color.
             let (mark, tint) = match r.mark() {
+                "!" => ("!", style.red().bold()),
                 "●" if app.moving.contains(&r.id) => (MOVING[app.frame % MOVING.len()], style.cyan()),
                 m if app.moving.contains(&r.id) => (m, style.cyan()),
                 m => (m, style),
@@ -968,17 +957,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             topics.save(&ctx.store)?;
         }
         Action::Search => app.start_search(ctx.store.docs()?),
-        Action::Close(id) => {
-            app.status = match run::close(ctx, id, false)? {
-                Closed::Done => format!("{id} closed."),
-                // The row was read before the turn began: this x is the first.
-                Closed::Busy => app.confirm_x(id, Instant::now()),
-            }
-        }
-        Action::CloseNow(id) => {
-            run::close(ctx, id, true)?;
-            app.status = format!("{id} closed.");
-        }
+        Action::Close(id) => app.status = headless::ask_close(ctx, id).says(),
         Action::Continue(id) => {
             let n = ctx.store.continue_from(id, None)?;
             app.cursor = Some(n.id);
@@ -1077,9 +1056,17 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
         let mut action = Action::None;
+        // Asked from the right side: what comes of it is told there too.
+        let mut right = false;
         if event::poll(Duration::from_millis(100))? {
             match event::read()? {
-                Event::Key(k) => action = app.key(k, &rows, Instant::now()),
+                Event::Key(k) => {
+                    right = k.modifiers.contains(KeyModifiers::ALT) && app.input.is_none();
+                    if right {
+                        app.status.clear();
+                    }
+                    action = app.key(k, &rows, Instant::now());
+                }
                 Event::Mouse(m) => match m.kind {
                     MouseEventKind::Down(MouseButton::Left) => action = app.click(m.row, &rows),
                     MouseEventKind::ScrollDown if app.input.is_none() => action = app.step(&rows, 1),
@@ -1092,7 +1079,15 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 _ => {}
             }
         }
+        // A close tells it itself.
+        right &= !matches!(action, Action::Close(_));
+        let tell = |app: &App| {
+            if right && !app.status.is_empty() {
+                let _ = headless::tell(ctx, &Told::Note(app.status.clone()));
+            }
+        };
         if action == Action::None {
+            tell(&app);
             if let Some(done) = crate::shift::split_new(ctx).transpose() {
                 app.status = done.map_or_else(|e| format!("{e:#}"), |new| format!("new prompt opened {}.", ids_of(&new)));
                 loaded = None;
@@ -1140,6 +1135,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             if let Err(e) = perform(ctx, &mut app, action) {
                 app.status = format!("{e:#}");
             }
+            tell(&app);
             loaded = None;
         }
     }
@@ -1164,6 +1160,7 @@ mod tests {
             has_return: false,
             wrote,
             waiting: false,
+            asks: false,
             shown: false,
             usage: None,
             held: 0,
@@ -1233,6 +1230,11 @@ mod tests {
         assert_eq!(i.mark(), "●");
         i.waiting = true;
         assert_eq!(i.mark(), "◆");
+        i.asks = true;
+        assert_eq!(i.mark(), "!");
+        i.has_return = true;
+        assert_eq!(i.mark(), "!", "it still cannot go on");
+        i.has_return = false;
         i.run = Run::Ended;
         assert_eq!(i.mark(), "◌");
         i.has_return = true;
@@ -1256,6 +1258,26 @@ mod tests {
     }
 
     #[test]
+    fn a_blocked_chat_is_red_and_counted_on_top() {
+        let mut rows: Vec<Item> = (1..=3).map(|i| item(i, None, 1, State::Open, 0)).collect();
+        let mut app = App::default();
+        assert_eq!(screen(&mut app, &rows, 20)[0].trim_end(), "  proj");
+        (rows[0].waiting, rows[0].asks) = (true, true);
+        (rows[2].waiting, rows[2].asks) = (true, true);
+        rows[1].waiting = true;
+        let mut term = Terminal::new(TestBackend::new(30, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
+        let b = term.backend().buffer();
+        let line = |y: u16| (0..30).map(|x| b[(x, y)].symbol()).collect::<String>();
+        assert!(line(0).ends_with(" ! 2 "), "{:?}", line(0));
+        let last = |y: u16| (0..30).rev().map(|x| &b[(x, y)]).find(|c| c.symbol() != " ").map(|c| (c.symbol().to_string(), c.fg)).unwrap();
+        let marks: Vec<_> = (2..=4).map(last).collect();
+        let red = ratatui::style::Color::Red;
+        assert_eq!(marks.iter().filter(|m| **m == ("!".to_string(), red)).count(), 2, "{marks:?}");
+        assert!(marks.iter().any(|m| m.0 == "◆" && m.1 != red));
+    }
+
+    #[test]
     fn n_asks_for_the_new_prompt_and_its_topic_is_told_once() {
         let t = Instant::now();
         let mut app = App::default();
@@ -1273,14 +1295,16 @@ mod tests {
     }
 
     #[test]
-    fn m_moves_a_chat_and_r_renames_its_topic() {
+    fn m_moves_a_chat_and_t_renames_its_topic() {
         let mut rows = order(vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)]);
         rows[0].topic = Some((3, "rust".into()));
         let t = Instant::now();
         let mut app = App { cursor: Some(1), ..App::default() };
         app.key(key('m'), &rows, t);
         assert_eq!(app.key(enter(), &rows, t), Action::Move { id: 1, to: String::new() });
-        app.key(key('r'), &rows, t);
+        assert_eq!(app.key(key('r'), &rows, t), Action::None);
+        assert!(app.input.is_none(), "r only opens a harness's own screen, with alt+shift");
+        app.key(key('t'), &rows, t);
         assert_eq!(app.input.as_ref().unwrap().text, "rust");
         app.key(key('y'), &rows, t);
         assert_eq!(app.key(enter(), &rows, t), Action::Rename { topic: 3, title: "rusty".into() });
@@ -1300,25 +1324,6 @@ mod tests {
             assert_eq!(app.key(enter(), &rows, t), want, "{typed}");
             assert_eq!(app.status.is_empty(), want != Action::None, "{typed}");
         }
-    }
-
-    #[test]
-    fn x_closes_an_idle_chat_at_once_and_a_running_turn_on_the_second_press() {
-        let t = Instant::now();
-        let mut rows = vec![item(1, None, 1, State::Open, 0)];
-        let mut app = App { cursor: Some(1), ..App::default() };
-        assert_eq!(app.key(key('x'), &rows, t), Action::None);
-        assert!(app.status.contains("turn is running"));
-        assert_eq!(app.key(key('x'), &rows, t + Duration::from_millis(300)), Action::CloseNow(1));
-        // Too late: it asks again.
-        assert_eq!(app.key(key('x'), &rows, t), Action::None);
-        assert_eq!(app.key(key('x'), &rows, t + CONFIRM), Action::None);
-
-        rows[0].waiting = true;
-        assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
-        rows[0].waiting = false;
-        rows[0].run = Run::Ended;
-        assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
     }
 
     #[test]
@@ -1367,10 +1372,10 @@ mod tests {
         }
         assert_eq!(app.input.take().unwrap().text, "h");
 
-        // x twice, from anywhere, on the shown nitty.
         app.cursor = Some(1);
-        assert_eq!(app.key(alt('X'), &rows, t), Action::None);
-        assert_eq!(app.key(alt('X'), &rows, t), Action::CloseNow(2));
+        assert_eq!(app.key(alt('X'), &rows, t), Action::Close(2));
+        app.cursor = Some(1);
+        assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
 
         rows[1].state = State::Closed;
         rows[1].has_return = true;
@@ -1412,30 +1417,30 @@ mod tests {
             (1..=20).map(|i| Doc::new(i, &format!("t{i}"), seed(i), "")).collect()
         };
         let mut app = App { cursor: Some(12), focused: true, ..App::default() };
-        let before = screen(&mut app, &rows, 14);
+        let before = screen(&mut app, &rows, 16);
         // Scrolled up by hand, so the cursor is not on the last line.
         app.key(key('k'), &rows, t);
         app.key(key('k'), &rows, t);
-        let lists = screen(&mut app, &rows, 14);
+        let lists = screen(&mut app, &rows, 16);
         assert_ne!(before, lists);
 
         assert_eq!(app.key(key('/'), &rows, t), Action::Search);
         app.start_search(docs());
-        screen(&mut app, &rows, 14);
+        screen(&mut app, &rows, 16);
         for c in ['j', 'o', 'k', 'e'] {
             assert_eq!(app.key(key(c), &rows, t), Action::None);
         }
-        let s = screen(&mut app, &rows, 14);
+        let s = screen(&mut app, &rows, 16);
         assert_eq!(s[1].trim_end(), "10 FOUND");
         assert!(s[2].starts_with("›t19") && s[3].starts_with("  seed …out jokes, long eno…"), "{s:?}");
         for _ in 0..30 {
             assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::None);
         }
-        let s = screen(&mut app, &rows, 14);
+        let s = screen(&mut app, &rows, 16);
         assert!(s.iter().any(|l| l.starts_with("›t1 ")), "the chosen one stays in view: {s:?}");
         app.settle(&rows);
         assert_eq!(app.key(code(KeyCode::Esc), &rows, t), Action::None);
-        assert_eq!(screen(&mut app, &rows, 14), lists);
+        assert_eq!(screen(&mut app, &rows, 16), lists);
         assert_eq!(app.cursor, Some(10));
 
         // Enter shows the chosen chat, a closed one too, at its place under
@@ -1447,7 +1452,7 @@ mod tests {
         }
         app.key(key('x'), &rows, t);
         assert_eq!(app.key(enter(), &rows, t), Action::None);
-        assert!(screen(&mut app, &rows, 14)[1].starts_with("NOTHING FOUND"));
+        assert!(screen(&mut app, &rows, 16)[1].starts_with("NOTHING FOUND"));
         app.key(code(KeyCode::Backspace), &rows, t);
         for _ in 0..8 {
             app.key(code(KeyCode::Down), &rows, t);
@@ -1458,7 +1463,7 @@ mod tests {
         // A click on a hit, on either of its lines, shows it.
         app.start_search(docs());
         app.paste("jokes");
-        screen(&mut app, &rows, 14);
+        screen(&mut app, &rows, 16);
         assert_eq!(app.click(1, &rows), Action::None);
         assert_eq!(app.click(5, &rows), Action::Show(17));
         assert!(app.input.is_none());
@@ -1501,7 +1506,8 @@ mod tests {
         assert!(line(11).starts_with("   t3"), "{:?}", line(11));
         assert!(bold(2) && bold(9), "the open chat is bold in both lists");
         assert!(!bold(4) && !bold(8));
-        assert!(line(14).contains("n new prompt"));
+        assert!(line(12).contains("n new prompt") && line(14).contains("t topic"));
+        assert_eq!([line(15), line(16), line(17)].map(|l| l.trim_end().to_string()), ["alt+shift: n new  x close", "c continue  h harness  s stay", "r own screen  ←→↑↓"]);
         // A click on a heading does nothing; on a row it shows that nitty.
         assert_eq!(app.click(7, &rows), Action::None);
         assert_eq!(app.click(11, &rows), Action::Show(3));

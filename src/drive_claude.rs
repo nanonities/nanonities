@@ -59,31 +59,27 @@ fn detail(input: &Value) -> String {
     serde_json::to_string_pretty(input).unwrap_or_default()
 }
 
-/// What "always" would allow, and the updates that do it: the rules claude
-/// suggests, else the mode. Never more than what is told.
-fn always(suggestions: &Value) -> Option<(String, Value)> {
-    let all = suggestions.as_array()?;
-    let rules: Vec<&Value> = all.iter().filter(|s| s["type"] == "addRules" && s["behavior"] == "allow").collect();
-    if !rules.is_empty() {
-        let told: Vec<String> = rules
-            .iter()
-            .map(|s| {
-                let each: Vec<String> = s["rules"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|r| {
-                        let tool = r["toolName"].as_str().unwrap_or("?");
-                        r["ruleContent"].as_str().map_or(tool.to_string(), |c| format!("{tool}({c})"))
-                    })
-                    .collect();
-                format!("{} [{}]", each.join(", "), s["destination"].as_str().unwrap_or("?"))
-            })
-            .collect();
-        return Some((told.join(", "), json!(rules)));
+/// What a tool call wants, in plain words, and the rest of it for one line.
+fn wants(tool: &str, input: &Value) -> (String, String) {
+    let key = if input["file_path"].is_string() { "file_path" } else { "notebook_path" };
+    let verb = match tool {
+        "Bash" => return ("run a command".into(), format!("$ {}", detail(input))),
+        "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
+        "Write" => "write",
+        "Read" => "read",
+        _ => "",
+    };
+    let all = detail(input);
+    if let (Some(file), false) = (input[key].as_str(), verb.is_empty()) {
+        let short = all.strip_prefix(file).map(|s| s.trim_start().to_string()).unwrap_or_else(|| {
+            let mut rest = input.as_object().cloned().unwrap_or_default();
+            rest.remove(key);
+            if rest.is_empty() { String::new() } else { Value::from(rest).to_string() }
+        });
+        return (format!("{verb} {file}"), short);
     }
-    let mode = all.iter().find(|s| s["type"] == "setMode" && s["mode"] == "acceptEdits")?;
-    Some((format!("every edit [{}]", mode["destination"].as_str().unwrap_or("?")), json!([mode])))
+    let known = input["command"].is_string() || input["plan"].is_string();
+    (format!("use {tool}"), if known { all } else { input.to_string() })
 }
 
 fn ask(id: &str, r: &Value) -> Ask {
@@ -105,11 +101,15 @@ fn ask(id: &str, r: &Value) -> Ask {
         return ask;
     }
     ask.title = fold(tool, input);
+    (ask.wants, ask.short) = wants(tool, input);
+    ask.about = input["description"].as_str().unwrap_or_default().into();
     ask.detail = detail(input);
-    if let Some((told, updates)) = always(&r["permission_suggestions"]) {
-        ask.always = Some(told);
-        ask.data["updates"] = updates;
-    }
+    // claude's own suggested rule is not used: often the exact command,
+    // which never comes again. Out of its sandbox, a command is more than
+    // its text.
+    ask.command = input["command"].as_str().map(String::from);
+    ask.lasting = tool == "Bash" && input["dangerouslyDisableSandbox"] != true;
+    ask.personal = matches!(tool, "ExitPlanMode" | "AskUserQuestion");
     ask
 }
 
@@ -155,7 +155,6 @@ impl Driver for Claude {
         let response = match answer {
             Answer::Deny => json!({ "behavior": "deny", "message": "The user said no to this. Ask what to do instead, or go on without it." }),
             Answer::Allow => json!({ "behavior": "allow", "updatedInput": input }),
-            Answer::Always => json!({ "behavior": "allow", "updatedInput": input, "updatedPermissions": ask.data["updates"] }),
             Answer::Replies(replies) => {
                 let answers: serde_json::Map<String, Value> =
                     ask.questions.iter().zip(replies).map(|(q, r)| (q.text.clone(), json!(r))).collect();
@@ -265,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn a_permission_tells_all_and_always_allows_only_what_it_tells() {
+    fn a_permission_tells_all_and_saves_no_rule() {
         let mut c = Claude::default();
         let suggestions = json!([
             {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a.txt"}],"behavior":"allow","destination":"localSettings"},
@@ -274,12 +273,16 @@ mod tests {
         let e = one(&mut c, json!({"type":"control_request","request_id":"R","request":{"subtype":"can_use_tool","tool_name":"Bash","input":input,"permission_suggestions":suggestions}}));
         let Event::Ask(a) = e else { panic!("{e:?}") };
         assert_eq!((a.id.as_str(), a.title.as_str(), a.detail.as_str()), ("R", "Bash: Create a file", "touch a.txt\nrm b"));
-        assert_eq!(a.always.as_deref(), Some("Bash(touch a.txt) [localSettings]"));
+        assert_eq!((a.wants.as_str(), a.about.as_str(), a.short.as_str()), ("run a command", "Create a file", "$ touch a.txt\nrm b"));
+        assert_eq!((a.command.as_deref(), a.lasting, a.personal), (Some("touch a.txt\nrm b"), true, false));
         let sent = |c: &mut Claude, a: &Ask, x: Answer| serde_json::from_str::<Value>(&c.answer(a, &x)[0]).unwrap()["response"].clone();
-        let r = sent(&mut c, &a, Answer::Always);
+        let r = sent(&mut c, &a, Answer::Allow);
         assert_eq!((&r["request_id"], &r["response"]["updatedInput"]), (&json!("R"), &input));
-        assert_eq!(r["response"]["updatedPermissions"].as_array().unwrap().len(), 1, "not the mode");
-        assert!(sent(&mut c, &a, Answer::Allow)["response"].get("updatedPermissions").is_none());
+        assert!(r["response"].get("updatedPermissions").is_none(), "n8s keeps the approvals");
+        let of = |tool: &str, input: Value| ask("X", &json!({"tool_name":tool,"input":input}));
+        assert!(of("ExitPlanMode", json!({"plan":"p"})).personal);
+        assert!(!of("Bash", json!({"command":"ls","dangerouslyDisableSandbox":true})).lasting);
+        assert!(!of("Edit", json!({"file_path":"/a","old_string":"x","new_string":"z"})).lasting);
         assert_eq!(sent(&mut c, &a, Answer::Deny)["response"]["behavior"], "deny");
         assert_eq!(one(&mut c, json!({"type":"control_cancel_request","request_id":"R"})), Event::Unasked("R".into()));
         let (_, back) = c.read(&json!({"type":"control_request","request_id":"H","request":{"subtype":"mcp_message"}}).to_string());
@@ -300,5 +303,18 @@ mod tests {
     fn an_edit_is_shown_as_what_goes_and_what_comes() {
         assert_eq!(detail(&json!({"file_path":"/a","old_string":"x\ny","new_string":"z"})), "/a\n- x\n- y\n+ z\n");
         assert_eq!(detail(&json!({"file_path":"/a","content":"z"})), "/a\n+ z\n");
+    }
+
+    #[test]
+    fn what_a_call_wants_is_told_in_plain_words() {
+        let w = |tool: &str, input: Value| wants(tool, &input);
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(w("Edit", json!({"file_path":"/a","old_string":"x","new_string":"z"})), two("edit /a", "- x\n+ z\n"));
+        let all = json!({"file_path":"/a","old_string":"x","new_string":"z","replace_all":true});
+        assert_eq!(w("Edit", all), two("edit /a", "(every occurrence)\n- x\n+ z\n"));
+        assert_eq!(w("Write", json!({"file_path":"/a","content":"z"})), two("write /a", "+ z\n"));
+        assert_eq!(w("Read", json!({"file_path":"/a"})), two("read /a", ""));
+        assert_eq!(w("Read", json!({"file_path":"/a","limit":5})), two("read /a", r#"{"limit":5}"#));
+        assert_eq!(w("WebFetch", json!({"url":"http://x"})), two("use WebFetch", r#"{"url":"http://x"}"#));
     }
 }

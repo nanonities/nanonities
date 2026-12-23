@@ -27,6 +27,9 @@ pub struct Layer {
     /// Drive the harness headless, with n8s's own input under the timeline
     /// (`headless.rs`); off when unset.
     pub headless: Option<bool>,
+    /// claude's `--permission-mode`: what it allows before it asks. Unset,
+    /// claude's own default holds.
+    pub permission_mode: Option<String>,
     /// The program to run per harness, when it is not the harness's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
@@ -183,6 +186,7 @@ impl Layer {
             self.focus_key = top.focus_key;
         }
         self.headless = top.headless.or(self.headless);
+        self.permission_mode = top.permission_mode.or(self.permission_mode);
         self.commands.extend(top.commands);
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
@@ -209,6 +213,7 @@ pub struct Settings {
     pub command: Option<String>,
     pub focus_key: String,
     pub headless: bool,
+    pub permission_mode: Option<String>,
     pub min_words: usize,
     pub same_above: f32,
     pub window: usize,
@@ -260,6 +265,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         command,
         focus_key,
         headless: merged.headless.unwrap_or(false),
+        permission_mode: merged.permission_mode,
         min_words: merged.shift.min_words(),
         same_above: merged.shift.same_above(),
         window: merged.shift.window(),
@@ -359,6 +365,13 @@ mod tests {
         assert!(!resolve([]).headless);
         assert!(resolve([layer("headless = true"), layer("llm = \"opus\"")]).headless);
         assert!(!resolve([layer("headless = true"), layer("headless = false")]).headless);
+    }
+
+    #[test]
+    fn the_permission_mode_is_claudes_own_until_set() {
+        assert_eq!(resolve([]).permission_mode, None);
+        let s = resolve([layer("permission_mode = \"auto\""), layer("headless = true")]);
+        assert_eq!(s.permission_mode.as_deref(), Some("auto"));
     }
 
     #[test]

@@ -239,7 +239,7 @@ impl Driver for Pi {
             _ => None,
         };
         vec![match value {
-            _ if confirm => json!({ "type": "extension_ui_response", "id": ask.id, "confirmed": matches!(answer, Answer::Allow | Answer::Always) }).to_string(),
+            _ if confirm => json!({ "type": "extension_ui_response", "id": ask.id, "confirmed": *answer == Answer::Allow }).to_string(),
             Some(v) => json!({ "type": "extension_ui_response", "id": ask.id, "value": v }).to_string(),
             None => cancel(&ask.id),
         }]
@@ -421,7 +421,7 @@ mod tests {
         all(&mut p, &[taken("n8s-2", "started")]);
         let confirm = json!({"type":"extension_ui_request","id":"C","method":"confirm","title":"Run?","message":"rm a"});
         let a = dialog(&mut p, confirm.clone());
-        assert_eq!((a.title.as_str(), a.detail.as_str(), a.always.is_none(), a.questions.len()), ("Run?", "rm a", true, 0));
+        assert_eq!((a.title.as_str(), a.detail.as_str(), a.questions.len()), ("Run?", "rm a", 0));
         assert_eq!(sent(p.answer(&a, &Answer::Allow)), json!({"type":"extension_ui_response","id":"C","confirmed":true}));
         assert_eq!(sent(p.answer(&a, &Answer::Deny))["confirmed"], false);
 

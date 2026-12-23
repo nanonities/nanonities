@@ -172,7 +172,7 @@ fn pi_chats_run_headless_too() {
 
     // An extension's dialogs: a yes or no, and a choice.
     t.type_line(&home, "make a file").unwrap();
-    sees(&env, "◆ 1 asks: Run this?");
+    sees(&env, "! 1 asks: Run this?");
     sees(&env, "bash: touch a.txt");
     std::thread::sleep(std::time::Duration::from_millis(500));
     t.keys(&home, &["M-y"]).unwrap();
