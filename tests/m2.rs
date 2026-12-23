@@ -77,7 +77,7 @@ fn the_sidebar_drives_the_workspace() {
     assert_eq!(width(&boxed(&env)), "200 0");
     assert_eq!(tmux(&env, &["display-message", "-p", "-t", &ws.sidebar, "#{pane_width}"]), "30");
     let keys = tmux(&env, &["list-keys", "-T", "root"]);
-    for k in ["M-s", "M-S-Left", "M-S-Right", "M-S-Up", "M-S-Down", "M-N", "M-X", "M-C", "M-H", "M-S"] {
+    for k in ["M-s", "M-S-Left", "M-S-Right", "M-S-Up", "M-S-Down", "M-N", "M-X", "M-C", "M-H", "M-S", "M-S-PPage"] {
         assert!(keys.contains(&format!(" {k} ")), "{k} in {keys}");
     }
     // The global keys reach the sidebar as the left pane, the main area as
@@ -110,6 +110,33 @@ fn the_sidebar_drives_the_workspace() {
     t.type_line(&main_pane(&env), "Second topic").unwrap();
     wait_for("nitty 2 shown", || store.all().unwrap().len() == 2 && shown(&env, 2));
     assert_eq!(t.live().unwrap().keys().copied().collect::<Vec<_>>(), [1, 2]);
+
+    // The timeline, above the main area: both chats, the first still there
+    // after the second one opened, and where the next line goes.
+    let timeline = t.workspace().unwrap().unwrap().timeline.expect("a timeline");
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{bottom-right}", "#{pane_id}"]), main_pane(&env));
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", &timeline, "#{pane_left}"]), "31");
+    let line = |text: &str| screen(&env, &timeline).lines().position(|l| l.contains(text));
+    wait_for("both chats in the timeline", || line("1 · new chat").is_some() && line("2 · new chat").is_some());
+    assert!(line("› First topic") < line("2 · new chat") && line("2 · new chat") < line("› Second topic"));
+    wait_for("the target", || line("→ 2 · Second topic").is_some());
+    // A click on a divider gives that chat the keyboard.
+    t.select(&timeline).unwrap();
+    let click = format!("\x1b[<0;5;{}M", line("1 · new chat").unwrap() + 1);
+    t.literal(&timeline, &click).unwrap();
+    wait_for("nitty 1 from the timeline", || shown(&env, 1) && active(&main_pane(&env)));
+    wait_for("the target again", || line("→ 1 · First topic").is_some());
+    // What is typed in the timeline goes to the main area.
+    t.select(&timeline).unwrap();
+    for k in ["a", ";", "-"] {
+        t.literal(&timeline, k).unwrap();
+    }
+    wait_for("the keyboard back", || active(&main_pane(&env)));
+    wait_for("the typed text", || screen(&env, &main_pane(&env)).contains("a;-"));
+    t.keys(&main_pane(&env), &["Enter"]).unwrap();
+    wait_for("the line in 1", || common::lines(store, 1).last().map(String::as_str) == Some("a;-"));
+    run::show(ctx, 2, true).unwrap();
+    wait_for("the sidebar on 2", || std::fs::read_to_string(nanonities::promptbox::selected_path(store)).unwrap() == "2");
 
     // Alt+Shift+n, as tmux forwards it; esc goes back to the chat
     // and keeps the draft.
