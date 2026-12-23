@@ -12,7 +12,7 @@
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
-use crate::nitty::{AGENTS, NITTY, Store, WAITING};
+use crate::nitty::{ABOVE, AGENTS, NITTY, Nitty, Store, WAITING};
 use crate::notice;
 use crate::run::{self, Ctx};
 use anyhow::{Context, Result};
@@ -441,6 +441,7 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<u32> {
     let parent = placement(ctx, &n, message);
     let child = ctx.store.create(parent, &title_of(message), &seed)?;
     fs::remove_file(path)?;
+    keep_above(&ctx.store, &n, &child);
     if is_claude(&n)
         && let Some(p) = ctx.tmux.pane_of(id)?
         && p.state == "running"
@@ -453,6 +454,18 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<u32> {
     run::open(ctx, child.id, crate::config::Layer { harness, llm, ..crate::config::Layer::default() })?;
     run::show(ctx, child.id, true)?;
     Ok(child.id)
+}
+
+/// Saves the last reply of `from`, the chat the line was typed in, in the
+/// new chat's folder: the line may refer to it, and placement may put the
+/// new chat under another parent. The first message points to it. Without
+/// a reply, or on an error, there is no file and the cut goes on.
+fn keep_above(store: &Store, from: &Nitty, child: &Nitty) {
+    let Some((transcript, _)) = crate::thread::read(&store.root, from) else { return };
+    if let Some(reply) = crate::thread::last_reply(from, &transcript) {
+        let text = format!("Last reply of nitty {} \"{}\":\n\n{reply}\n", from.id, from.meta.title);
+        fs::write(child.file(ABOVE), text).ok();
+    }
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,

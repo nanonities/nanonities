@@ -9,11 +9,11 @@
 use crate::config::Layer;
 use crate::nitty::{Nitty, RETURN, State, Store, WAITING};
 use crate::run::{self, Ctx};
-use crate::thread::{self, Entry};
+use crate::thread;
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The longest prompt copied into a return, in characters. A continued
 /// chat's seed holds the return before it, so without a limit the returns
@@ -87,11 +87,11 @@ pub fn write(root: &Path, n: &Nitty) -> Result<()> {
         return Ok(());
     }
     let path = n.file(RETURN);
-    fs::write(&path, text(root, n)).with_context(|| format!("writing {}", path.display()))
+    fs::write(&path, text(root, n, thread::read(root, n))).with_context(|| format!("writing {}", path.display()))
 }
 
-fn text(root: &Path, n: &Nitty) -> String {
-    let transcript = thread::path_of(root, n).and_then(|p| Some((fs::read_to_string(&p).ok()?, p)));
+/// The collected return. `transcript` is the session's, and its path.
+fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String {
     let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.meta.title);
     out.push_str("Collected by n8s when the chat closed; no model wrote it.\n\n");
 
@@ -113,11 +113,7 @@ fn text(root: &Path, n: &Nitty) -> String {
             out.push_str(&format!("- `{f}`\n"));
         }
     }
-    let last = thread::timed(n, &transcript).into_iter().rev().find_map(|(_, e)| match e {
-        Entry::Assistant(t) => Some(t),
-        _ => None,
-    });
-    if let Some(t) = last {
+    if let Some(t) = thread::last_reply(n, &transcript) {
         out.push_str(&format!("\n## Last reply\n\n{t}\n"));
     }
     out.push_str(&format!("\n## Transcript\n\n`{}`\n", path.display()));

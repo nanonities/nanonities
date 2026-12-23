@@ -133,6 +133,20 @@ pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
     }
 }
 
+/// A nitty's transcript and where it is, if n8s can read it.
+pub fn read(root: &Path, n: &Nitty) -> Option<(String, PathBuf)> {
+    let path = path_of(root, n)?;
+    Some((std::fs::read_to_string(&path).ok()?, path))
+}
+
+/// The last text the session wrote, word for word.
+pub fn last_reply(n: &Nitty, transcript: &str) -> Option<String> {
+    timed(n, transcript).into_iter().rev().find_map(|(_, e)| match e {
+        Entry::Assistant(t) => Some(t),
+        _ => None,
+    })
+}
+
 /// The entries of a nitty's transcript, each with its time.
 pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
     if n.meta.harness.as_deref() == Some("pi") { pi_timed(transcript) } else { claude_timed(transcript) }
@@ -142,7 +156,7 @@ pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
 /// the first prompt, then its return if it has one.
 pub fn of(root: &Path, n: &Nitty) -> Vec<Entry> {
     let mut entries = Vec::new();
-    if let Some(text) = path_of(root, n).and_then(|p| std::fs::read_to_string(p).ok()) {
+    if let Some((text, _)) = read(root, n) {
         entries = timed(n, &text).into_iter().map(|(_, e)| e).collect();
     }
     if entries.is_empty() {
