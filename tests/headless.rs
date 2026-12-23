@@ -128,6 +128,13 @@ fn chats_run_headless_under_one_input() {
     let home = ws.main.clone();
     assert_eq!(run::workspace(ctx).unwrap(), ws, "a second call changes nothing");
     sees(&env, "→ new chat · claude");
+    // One of an older build is started again, in its place.
+    let pid = || t.panes().unwrap().into_iter().find(|p| p.id == home).and_then(|p| p.pid);
+    let old = pid();
+    t.set(&home, nanonities::tmux::BUILD, "another").unwrap();
+    assert_eq!(run::workspace(ctx).unwrap(), ws);
+    assert_ne!(pid(), old);
+    sees(&env, "→ new chat · claude");
 
     // The first line starts a chat, headless and without any prompt argument.
     t.type_line(&home, "First subject").unwrap();
@@ -202,12 +209,33 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "you said stay with it");
     assert!(!store.get(2).unwrap().file(shift::PASS).exists());
 
-    // Writing in the older chat, chosen in the left pane, adds a block.
+    // Writing in the older chat, chosen in the left pane, moves its block,
+    // whole, to the bottom, and folds the other one.
+    let line = |text: &str| screen(&env).lines().position(|l| l.contains(text));
+    assert!(line("1 · new chat") < line("2 · new chat") && line("2 · new chat").is_some());
     run::show(ctx, 1, true).unwrap();
     sees(&env, "→ 1 · First subject");
     t.type_line(&home, "one more").unwrap();
     sees(&env, "you said one more");
-    sees(&env, "1 · continued");
+    sees(&env, "◆ 2 · plan the trip");
+    assert!(line("2 · plan the trip") < line("1 · new chat"), "{}", screen(&env));
+    assert!(line("back again") < line("one more"), "one block");
+    assert!(line("you said stay with it").is_none(), "folded");
+
+    // Alt+Shift+up, as tmux forwards it: the chat above opens, the input
+    // writes there, and the left pane follows. Both stay open.
+    let keys = std::process::Command::new("tmux").args(["-S", &env.server.0, "list-keys", "-T", "root", "M-S-Up"]).output().unwrap();
+    let keys = String::from_utf8(keys.stdout).unwrap();
+    assert!(keys.contains("home") && keys.contains("{bottom-right}"), "{keys}");
+    t.keys(&home, &["M-S-Up"]).unwrap();
+    sees(&env, "→ 2 · plan the trip");
+    sees(&env, "you said stay with it");
+    assert!(line("you said one more").is_some());
+    let selected = || fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap_or_default();
+    wait_for("the left pane on 2", || selected() == "2");
+    t.keys(&home, &["M-S-Down"]).unwrap();
+    sees(&env, "→ 1 · First subject");
+    wait_for("the left pane on 1", || selected() == "1");
 
     // Over budget: the handoff is asked for, and the line opens a chat.
     t.type_line(&home, "fill the context").unwrap();

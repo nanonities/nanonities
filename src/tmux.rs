@@ -29,6 +29,8 @@ pub const TIMELINE_HEIGHT: &str = "50%";
 pub const ID: &str = "@n8s";
 pub const ROLE: &str = "@n8s_role";
 pub const STATE: &str = "@n8s_state";
+/// The build a pane of n8s's own was started from: see [`build_of`].
+pub const BUILD: &str = "@n8s_build";
 /// The shown nitty's line on the status bar: a pane option, so it moves
 /// with the pane.
 pub const STATS: &str = "@n8s_stats";
@@ -63,6 +65,19 @@ pub struct Pane {
     pub dead: bool,
     /// The process tmux started in it: `n8s pane`, the harness's parent.
     pub pid: Option<u32>,
+    /// The build it was started from, for a sidebar, a timeline or a home.
+    pub build: String,
+    /// It has the keyboard when its window is shown.
+    pub active: bool,
+}
+
+/// Names a build of n8s: the size and the time of its binary. None while
+/// there is no file, as in the middle of a build. A process may be older than
+/// the file at its own path, so a pane carries what was there at its start.
+pub fn build_of(exe: &str) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(exe).ok()?;
+    Some(format!("{}-{}.{}", m.len(), m.mtime(), m.mtime_nsec()))
 }
 
 /// The workspace window: the sidebar and the pane in the main area.
@@ -130,7 +145,7 @@ impl Tmux {
     /// Every pane of the project's session; none without a server or session.
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let format = format!(
-            "#{{pane_id}}\t#{{window_id}}\t#{{{ID}}}\t#{{{ROLE}}}\t#{{{STATE}}}\t#{{pane_last_output_time}}\t#{{pane_dead}}\t#{{pane_pid}}"
+            "#{{pane_id}}\t#{{window_id}}\t#{{{ID}}}\t#{{{ROLE}}}\t#{{{STATE}}}\t#{{pane_last_output_time}}\t#{{pane_dead}}\t#{{pane_pid}}\t#{{{BUILD}}}\t#{{pane_active}}"
         );
         let Ok(out) = self.run(&["list-panes", "-s", "-t", &self.target(), "-F", &format]) else {
             return Ok(Vec::new());
@@ -139,7 +154,7 @@ impl Tmux {
             .lines()
             .filter_map(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
-                let [id, window, nitty, role, state, activity, dead, pid] = f[..] else { return None };
+                let [id, window, nitty, role, state, activity, dead, pid, build, active] = f[..] else { return None };
                 Some(Pane {
                     id: id.into(),
                     window: window.into(),
@@ -149,6 +164,8 @@ impl Tmux {
                     activity: activity.parse().unwrap_or(0),
                     dead: dead == "1",
                     pid: pid.parse().ok(),
+                    build: build.into(),
+                    active: active == "1",
                 })
             })
             .collect())
@@ -181,11 +198,62 @@ impl Tmux {
         Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone(), timeline }))
     }
 
+    /// The pane this process runs in, when it is one of this server's.
+    fn me(&self) -> Option<String> {
+        std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty() && self.inside())
+    }
+
+    /// Repairs what an older n8s left (The composer, point 13): restarts a
+    /// sidebar, a timeline or a home of another build, ends timelines in
+    /// hidden windows, and leaves one pane in the main area; the other
+    /// chats there go to hidden windows, still running. The pane that calls
+    /// is left alone: it cannot restart itself.
+    fn tidy(&self, cwd: &str, own: &[(&str, &[String])], env: &[(String, String)]) -> Result<()> {
+        let panes = self.panes()?;
+        let Some(window) = panes.iter().find(|p| p.role == "sidebar").map(|p| p.window.as_str()) else { return Ok(()) };
+        // What else is in the main area. A pane without a role is being made.
+        let mut area: Vec<&Pane> = panes.iter().filter(|p| p.window == window && ["nitty", "blank", "home"].contains(&p.role.as_str())).collect();
+        // The one that stays: the timeline with the input, else where the
+        // keyboard is, else the first.
+        area.sort_by_key(|p| (p.role != "home", !p.active));
+        let extra = area.get(1..).unwrap_or_default();
+        let orphans: Vec<&Pane> = panes.iter().filter(|p| p.role == "timeline" && p.window != window).collect();
+        let build = own.first().and_then(|(_, argv)| build_of(&argv[0]));
+        let old = |p: &Pane| build.as_ref().is_some_and(|b| *b != p.build);
+        let outdated: Vec<(&Pane, &[String])> = own
+            .iter()
+            .flat_map(|(role, argv)| panes.iter().filter(move |p| p.role == *role).map(move |p| (p, *argv)))
+            .filter(|(p, _)| old(p) && !orphans.iter().any(|o| o.id == p.id))
+            .collect();
+        if extra.is_empty() && orphans.is_empty() && outdated.is_empty() {
+            return Ok(());
+        }
+        let me = self.me();
+        let other = |p: &Pane| Some(&p.id) != me.as_ref();
+        for p in orphans.into_iter().filter(|p| other(p)) {
+            self.kill(&p.id)?;
+        }
+        for p in extra {
+            if p.role != "blank" {
+                let name = p.nitty.map_or("timeline".to_string(), |id| id.to_string());
+                self.run(&["break-pane", "-d", "-s", &p.id, "-n", &name, "-t", &format!("{}:", self.target())])?;
+            } else if other(p) {
+                self.kill(&p.id)?;
+            }
+        }
+        for (p, argv) in outdated.into_iter().filter(|(p, _)| other(p)) {
+            let tags = [(BUILD, build.as_deref().unwrap_or_default())];
+            self.respawn(&p.id, Path::new(cwd), argv, env, &tags)?;
+        }
+        Ok(())
+    }
+
     /// Creates the session and its workspace window, or repairs them: a
-    /// missing or dead sidebar, a missing main area or timeline. Removes an
-    /// older n8s's prompt box. Sources `conf` each time, written to
-    /// `conf_path`. The timeline is only there if `above`.
-    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, timeline]: [&[String]; 3], env: &[(String, String)], conf: (&Path, &str), above: bool) -> Result<Workspace> {
+    /// missing or dead sidebar, a missing main area or timeline, and what
+    /// [`Tmux::tidy`] does. Removes an older n8s's prompt box. Sources
+    /// `conf` each time, written to `conf_path`. The timeline is only there
+    /// if `above`.
+    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, timeline, home]: [&[String]; 4], env: &[(String, String)], conf: (&Path, &str), above: bool) -> Result<Workspace> {
         let cwd = cwd.display().to_string();
         let with = |mut args: Vec<String>, argv: &[String]| {
             for (k, v) in env {
@@ -206,10 +274,13 @@ impl Tmux {
         for p in self.panes()?.iter().filter(|p| p.role == "prompt") {
             self.run(&["kill-pane", "-t", &p.id])?;
         }
+        self.tidy(&cwd, &[("sidebar", sidebar), ("timeline", timeline), ("home", home)], env)?;
+        let build = build_of(&sidebar[0]).unwrap_or_default();
         let panes = self.panes()?;
         let sidebar_pane = match panes.iter().find(|p| p.role == "sidebar") {
             Some(p) if p.dead => {
                 self.run_owned(with(vec!["respawn-pane".into(), "-k".into(), "-t".into(), p.id.clone(), "-c".into(), cwd.clone()], sidebar))?;
+                self.set(&p.id, BUILD, &build)?;
                 p.id.clone()
             }
             Some(p) => p.id.clone(),
@@ -217,6 +288,7 @@ impl Tmux {
                 let width = SIDEBAR_WIDTH.to_string();
                 let args = vec!["split-window", "-hb", "-d", "-l", &width, "-t", &window, "-c", &cwd, "-P", "-F", "#{pane_id}"];
                 let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), sidebar))?;
+                self.set(&pane, BUILD, &build)?;
                 self.set(&pane, ROLE, "sidebar")?;
                 self.run(&["set-option", "-p", "-t", &pane, "remain-on-exit", "on"])?;
                 pane
@@ -233,6 +305,7 @@ impl Tmux {
         if let Some(w) = self.workspace()?.filter(|w| above && w.timeline.is_none()) {
             let args = vec!["split-window", "-v", "-b", "-d", "-l", TIMELINE_HEIGHT, "-t", &w.main, "-c", &cwd, "-P", "-F", "#{pane_id}"];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), timeline))?;
+            self.set(&pane, BUILD, &build)?;
             self.set(&pane, ROLE, "timeline")?;
         }
         let width = SIDEBAR_WIDTH.to_string();

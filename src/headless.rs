@@ -18,7 +18,7 @@ use crate::nitty::{Nitty, State, Store, WAITING};
 use crate::run::{self, Ctx, Opened};
 use crate::shift;
 use crate::thread::{self, Entry};
-use crate::tmux::{ID, Pane, ROLE, STATE, Workspace};
+use crate::tmux::{BUILD, ID, Pane, ROLE, STATE, Workspace, build_of};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::path::PathBuf;
@@ -220,7 +220,10 @@ pub fn shown(ctx: &Ctx) -> Result<Option<u32>> {
 pub fn home(ctx: &Ctx, focus: bool) -> Result<String> {
     let pane = match ctx.tmux.panes()?.into_iter().find(|p| p.role == HOME && !p.dead) {
         Some(p) => p.id,
-        None => ctx.tmux.launch("timeline", &ctx.store.root, &[ctx.exe(), HOME.into()], &ctx.pane_env(), &[(ROLE, HOME)])?,
+        None => {
+            let build = build_of(&ctx.exe()).unwrap_or_default();
+            ctx.tmux.launch("timeline", &ctx.store.root, &[ctx.exe(), HOME.into()], &ctx.pane_env(), &[(BUILD, &build), (ROLE, HOME)])?
+        }
     };
     ctx.tmux.show(&pane, focus)?;
     Ok(pane)
