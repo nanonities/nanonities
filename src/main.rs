@@ -32,6 +32,11 @@ enum Cmd {
     },
     /// Show the tree; `*` marks a live session.
     List,
+    /// Find chats by their title, seed or return: all the words, in any case.
+    Search {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
     /// Start or resume a nitty's session, and show it in the workspace.
     Open {
         id: u32,
@@ -57,6 +62,16 @@ enum Cmd {
         #[arg(long)]
         title: Option<String>,
     },
+    /// Move a chat, with its replies, under another one; without a parent,
+    /// to the top level, in the topic it was in. Sessions go on unchanged.
+    Move { id: u32, parent: Option<u32> },
+    /// Leave a note for a chat: its session gets it once, after the next
+    /// line written there, also when that line reopens or resumes it.
+    Note {
+        id: u32,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
     /// The conversations, read-only: one row per nitty; Enter opens its
     /// thread from its transcript.
     View,
@@ -65,11 +80,19 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TopicCmd,
     },
+    /// Run a command while holding the project's lock of that name; a second
+    /// one waits for the first, from any of the project's git worktrees.
+    Lock {
+        name: String,
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// The workspace's sidebar.
     #[command(hide = true)]
     Sidebar,
     /// Whether the next line is still this nitty's subject. The pi hook
-    /// calls it; the message is JSON on stdin. Prints `same` or `shift`.
+    /// calls it; the message is JSON on stdin. Prints `same`, `shift`,
+    /// `budget`, or `split` and where the parts go.
     #[command(hide = true)]
     Classify { id: u32 },
     /// Claude's UserPromptSubmit hook: the hook's JSON on stdin; prints a
@@ -79,15 +102,30 @@ enum Cmd {
     /// Claude's Stop hook: the turn ended, the session waits for the user.
     #[command(hide = true)]
     ClaudeStop,
+    /// After a session's own file edit: a watched file's edit is not noted
+    /// back to it. The tool call is JSON on stdin; the nitty is `N8S_NITTY`.
+    #[command(hide = true)]
+    Edited,
     /// The full prompt of the selected chat, above the workspace.
     #[command(hide = true)]
     PromptBox,
     /// Every chat in one scroll, above the main area.
     #[command(hide = true)]
     Timeline,
-    /// The notice for the line about to be sent: what changed in the shared
-    /// files since nitty `id` last saw them. The pi hook calls it with the
-    /// line on stdin; prints nothing when nothing changed.
+    /// The timeline with n8s's own input: the main area when `headless` is on.
+    #[command(hide = true)]
+    Home,
+    /// Runs a chat's harness headless: its command after `--`.
+    #[command(hide = true)]
+    Drive {
+        id: u32,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
+    /// What to add after the line about to be sent: what changed in the
+    /// shared files since nitty `id` last saw them, and the notes queued for
+    /// it. The pi hook calls it with the
+    /// line on stdin; prints nothing when there is nothing to add.
     #[command(hide = true)]
     Notice { id: u32 },
     /// Holds a withheld line for a second, then a child opens unless stayed.
@@ -97,6 +135,9 @@ enum Cmd {
         id: u32,
         #[arg(long)]
         budget: bool,
+        /// Where the line's parts go, as `classify` printed it.
+        #[arg(long, conflicts_with = "budget")]
+        split: Option<nanonities::split::Plan>,
     },
     /// What a nitty's pane runs: the harness command after `--`, then a
     /// prompt; without an id, the new prompt, on the other harness with
@@ -162,6 +203,21 @@ fn main() -> Result<()> {
                 println!("{indent}{}{star}{:>3} {}{ret}", n.meta.state.mark(), n.id, n.meta.title);
             }
         }
+        Cmd::Search { words } => {
+            use nanonities::search::{self, Field};
+            let store = Store::find(&cwd)?;
+            let hits = search::search(&store.docs()?, &words.join(" "), search::EXCERPT);
+            if hits.is_empty() {
+                eprintln!("nothing found");
+            }
+            let states: std::collections::BTreeMap<u32, State> = store.all()?.iter().map(|n| (n.id, n.meta.state)).collect();
+            for h in hits {
+                let state = states.get(&h.id).map_or("", |s| s.name());
+                // The title is already on the line.
+                let excerpt = if h.field == Field::Title { String::new() } else { format!(": {}", h.excerpt) };
+                println!("{:>3} {state:<8} {}  [{}{excerpt}]", h.id, h.title, h.field.name());
+            }
+        }
         Cmd::Open { id, detached, harness, llm } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
             let cli = Layer { harness, llm, ..Layer::default() };
@@ -188,15 +244,27 @@ fn main() -> Result<()> {
             let n = Store::find(&cwd)?.continue_from(id, title.as_deref())?;
             println!("{} {}", n.id, n.meta.title);
         }
+        Cmd::Move { id, parent } => {
+            nanonities::moves::to(&Store::find(&cwd)?, id, parent)?;
+            match parent {
+                Some(p) => println!("{id} is under {p}"),
+                None => println!("{id} is a top-level chat"),
+            }
+        }
+        Cmd::Note { id, text } => {
+            nanonities::note::queue(&Store::find(&cwd)?.get(id)?, &text.join(" "))?;
+            println!("chat {id}: the note goes with the next line written there");
+        }
         Cmd::Classify { id } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
             let raw = std::io::read_to_string(std::io::stdin())?;
             let input: ClassifyIn = serde_json::from_str(&raw).unwrap_or(ClassifyIn { lines: Vec::new(), reply: String::new(), message: raw });
             let v = shift::judge(&ctx, id, &input.lines, &input.reply, &input.message)?;
             println!("{}", match v {
-                Verdict::Same => "same",
-                Verdict::Shift => "shift",
-                Verdict::Budget => "budget",
+                Verdict::Same => "same".to_string(),
+                Verdict::Shift => "shift".to_string(),
+                Verdict::Budget => "budget".to_string(),
+                Verdict::Split(plan) => format!("split {plan}"),
             });
         }
         Cmd::ClaudeSubmit => {
@@ -216,25 +284,45 @@ fn main() -> Result<()> {
         }
         Cmd::ClaudeStop => {
             // Never fails the turn.
-            if let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+            // A driver marks the end itself, once no line is queued.
+            if std::env::var_os(nanonities::drive::DRIVEN).is_none()
+                && let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
                 let _ = std::fs::write(dir.join(nanonities::nitty::WAITING), "");
+            }
+        }
+        Cmd::Edited => {
+            // Never fails the turn: at worst the edit is noted back.
+            let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            let done = (|| -> Result<()> {
+                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else { return Ok(()) };
+                let Some((path, edit)) = nanonities::notice::parse_edit(&raw)? else { return Ok(()) };
+                let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+                let store = Store::find(&from)?;
+                nanonities::notice::own_edit(&store, &store.get(id)?, &path, &edit)
+            })();
+            if let Err(e) = done {
+                eprintln!("n8s: {e:#}");
             }
         }
         Cmd::PromptBox => nanonities::promptbox::run(&Store::find(&cwd)?)?,
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,
+        Cmd::Home => nanonities::home::run(&Ctx::new(Store::find(&cwd)?)?)?,
+        Cmd::Drive { id, argv } => nanonities::drive::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,
         Cmd::Notice { id } => {
             let store = Store::find(&cwd)?;
             let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
             shift::through(&store, id, &line)?;
             let n = store.get(id)?;
-            if let Some(note) = nanonities::notice::take(&store, &n)? {
+            if let Some(note) = nanonities::notice::added(&store, &n)? {
                 print!("{note}");
             }
         }
-        Cmd::Offer { id, budget } => {
+        Cmd::Offer { id, budget, split } => {
             let store = Store::find(&cwd)?;
             let message = std::io::read_to_string(std::io::stdin())?;
-            if budget {
+            if let Some(plan) = split {
+                shift::offer_split(&store, id, &message, &plan)?;
+            } else if budget {
                 shift::offer_budget(&store, id, &message)?;
             } else {
                 shift::offer(&store, id, &message)?;
@@ -265,6 +353,7 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Cmd::Lock { name, command } => std::process::exit(nanonities::lock::run(&cwd, &name, &command)?),
         Cmd::Sidebar => sidebar::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Pane { id, other, argv } => pane::run(&Ctx::new(Store::find(&cwd)?)?, id, other, argv)?,
     }

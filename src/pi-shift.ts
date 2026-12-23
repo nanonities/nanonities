@@ -2,29 +2,33 @@
 // A new subject is withheld; n8s opens a child unless Alt+Shift+s stays.
 // A turn's context (tokens, window, percent, turns, model, curve) is written
 // for the sidebar and the status bar.
+// Driven (headless, `--mode rpc`), n8s judged the line before it sent it, and
+// its driver writes the `waiting` mark: one line may take several agent runs.
 
 export default function (pi) {
   const exe = process.env.N8S_EXE;
   const id = process.env.N8S_NITTY;
   const ret = process.env.N8S_RETURN;
   if (!exe || !id || !ret) return;
+  const driven = !!process.env.N8S_DRIVEN;
   const dir = ret.replace(/[/\\][^/\\]*$/, "");
 
   pi.on("input", async (event, ctx) => {
-    if (event.source !== "interactive") return;
+    if (event.source !== (driven ? "rpc" : "interactive")) return;
     const text = event.text ?? "";
     if (!text.trim() || text.startsWith("/")) return;
     try {
       const fs = await import("node:fs");
       const { spawnSync } = await import("node:child_process");
       const pass = dir + "/shift-pass";
-      // The line goes through: the notice, if a shared file changed, is
-      // added after it.
+      // The line goes through: the notice, if a shared file changed, and
+      // the notes queued for this chat are added after it.
       const through = () => {
         const ran = spawnSync(exe, ["notice", id], { input: text, encoding: "utf8" });
         const note = ran.status === 0 ? String(ran.stdout || "").trim() : "";
         return note ? { action: "transform", text: text + "\n\n" + note } : { action: "continue" };
       };
+      if (driven) return through();
       if (fs.existsSync(pass)) {
         fs.unlinkSync(pass);
         return through();
@@ -33,13 +37,19 @@ export default function (pi) {
       const payload = JSON.stringify({ lines, reply: lastReply(ctx), message: text });
       const ran = spawnSync(exe, ["classify", id], { input: payload, encoding: "utf8" });
       const verdict = String(ran.stdout || "").trim();
-      if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget")) return through();
+      // Several subjects: `split`, then where the parts go.
+      const split = verdict.startsWith("split ") ? verdict.slice(6) : null;
+      if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget" && split === null)) return through();
       const budget = verdict === "budget";
-      spawnSync(exe, budget ? ["offer", id, "--budget"] : ["offer", id], { input: text });
+      const how = budget ? ["--budget"] : split !== null ? ["--split=" + split] : [];
+      const held = spawnSync(exe, ["offer", id, ...how], { input: text });
+      if (held.status !== 0) return through();
       ctx.ui.notify(
         budget
           ? "over budget: this session writes a handoff, then a child opens unless you press alt+shift+s"
-          : "new subject: a child opens unless you press alt+shift+s",
+          : split !== null
+            ? "several subjects: each new one opens a chat unless you press alt+shift+s"
+            : "new subject: a child opens unless you press alt+shift+s",
         "info",
       );
       return { action: "handled" };
@@ -49,8 +59,24 @@ export default function (pi) {
     }
   });
 
+  // The session's own edit of a file: n8s does not note it back to it.
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;
+    try {
+      const { resolve } = await import("node:path");
+      const { spawnSync } = await import("node:child_process");
+      const { path, content, edits } = event.input;
+      const file = resolve(ctx.cwd, String(path).replace(/^@/, "").replace(/^~(?=\/)/, process.env.HOME ?? "~"));
+      const input = JSON.stringify({ tool_input: { file_path: file, content, edits } });
+      spawnSync(exe, ["edited"], { input, encoding: "utf8" });
+    } catch {
+      // At worst the edit is noted back.
+    }
+  });
+
   // The turn ended: the session waits for the user.
   pi.on("agent_end", async () => {
+    if (driven) return;
     try {
       const fs = await import("node:fs");
       fs.writeFileSync(dir + "/waiting", "");

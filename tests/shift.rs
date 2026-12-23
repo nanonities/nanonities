@@ -7,7 +7,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::config::Layer;
-use nanonities::nitty::RETURN;
+use nanonities::nitty::{RETURN, WAITING, WROTE};
 use nanonities::{run, shift};
 use std::fs;
 use std::io::Write;
@@ -188,6 +188,11 @@ fn a_claude_nitty_over_budget_hands_off() {
     .join("\n");
     fs::write(&path, t).unwrap();
 
+    // A subagent's report is not the user's line: never cut.
+    for prompt in AGENT_PROMPTS {
+        assert_eq!(hook_at(&env, 1, prompt, &path), "");
+        assert!(!shift::waiting(store, 1));
+    }
     // A short line on the same subject: blocked for the budget.
     let out = hook_at(&env, 1, "ok go on", &path);
     assert!(out.contains("over budget"), "{out}");
@@ -230,4 +235,186 @@ fn the_claude_hook_adds_the_notice_once() {
     assert!(note.starts_with("[n8s notice] `AGENTS.md` changed"), "{note}");
     assert!(note.contains("+2. no trailing commas"), "{note}");
     assert_eq!(hook(&env, n.id, "ok, go", transcript), "", "given once");
+}
+
+/// What claude submits as a prompt when a subagent reports or a background
+/// task ends.
+const AGENT_PROMPTS: [&str; 2] = [
+    "<agent-message from=\"a1\">\n[Subagent hand-back] The bread recipe is done: flour, water, salt and yeast.\n</agent-message>",
+    "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>",
+];
+
+/// An agent's prompt goes through without being the user's line: the
+/// session is no longer waiting, but the chat does not move up, and the
+/// pass and the notice are kept for the user's next line.
+#[test]
+fn an_agents_prompt_is_not_the_users_line() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let agents = store.root.join("AGENTS.md");
+    fs::write(&agents, "1. tabs\n").unwrap();
+    let n = store.create(None, "style", "about style").unwrap();
+    nanonities::notice::snapshot(store, &n).unwrap();
+    fs::write(&agents, "1. tabs\n2. no trailing commas\n").unwrap();
+    let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
+    let (waiting, wrote, pass) = (n.file(WAITING), n.file(WROTE), n.file(shift::PASS));
+    fs::write(&pass, "").unwrap();
+    for prompt in AGENT_PROMPTS {
+        fs::write(&waiting, "").unwrap();
+        assert_eq!(hook(&env, n.id, prompt, transcript), "");
+        assert!(!waiting.exists(), "the session works again");
+        assert!(!wrote.exists() && pass.exists());
+    }
+    let out = hook(&env, n.id, "ok, go", transcript);
+    assert!(out.contains("no trailing commas"), "{out}");
+    assert!(wrote.exists() && !pass.exists());
+}
+
+/// The chat's own edit is not noted back to it, another's between two of
+/// them is; notes queued with `n8s note` follow the notice, once.
+#[test]
+fn own_edits_are_left_out_and_queued_notes_are_added() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let n8s = |args: &[&str], id: u32, stdin: &str| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_n8s"))
+            .args(args)
+            .current_dir(&store.root)
+            .envs(env.ctx.pane_env())
+            .env("N8S_NITTY", id.to_string())
+            .env("N8S_RETURN", store.get(id).unwrap().file(RETURN))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let agents = store.root.join("AGENTS.md");
+    fs::write(&agents, "one\ntwo\nthree\n").unwrap();
+    let n = store.create(None, "style", "about style").unwrap();
+    nanonities::notice::snapshot(store, &n).unwrap();
+    let edit = |old: &str, new: &str| {
+        let text = fs::read_to_string(&agents).unwrap().replacen(old, new, 1);
+        fs::write(&agents, text).unwrap();
+        let input = serde_json::json!({ "hook_event_name": "PostToolUse", "tool_name": "Edit",
+            "tool_input": { "file_path": agents, "old_string": old, "new_string": new } });
+        assert_eq!(n8s(&["edited"], n.id, &input.to_string()), "");
+    };
+    let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
+    edit("one", "own 1");
+    assert_eq!(hook(&env, n.id, "ok, go", transcript), "");
+    fs::write(&agents, "own 1\ntheirs\nthree\n").unwrap();
+    edit("three", "own 3");
+    n8s(&["note", "1", "first", "note"], n.id, "");
+    n8s(&["note", "1", "second note"], n.id, "");
+    // A slash command takes nothing.
+    assert_eq!(hook(&env, n.id, "/compact", transcript), "");
+    let out = hook(&env, n.id, "ok, go", transcript);
+    let v: serde_json::Value = serde_json::from_str(out.trim()).expect(&out);
+    let note = v["hookSpecificOutput"]["additionalContext"].as_str().unwrap();
+    assert!(note.contains("-two\n+theirs\n"), "{note}");
+    assert!(!note.contains("+own"), "{note}");
+    let at = |s: &str| note.find(s).unwrap_or_else(|| panic!("{s}: {note}"));
+    assert!(at("[n8s notice]") < at("[n8s note]") && at("first note") < at("second note"));
+    assert_eq!(hook(&env, n.id, "ok, go", transcript), "", "given once");
+
+    // Resumed: with no message everything stays for the next line; the
+    // notes stay queued for the hook, the notice goes in the message.
+    store.start(n.id, "S", "claude", None).unwrap();
+    store.close(n.id).unwrap();
+    fs::write(&agents, "changed while closed\n").unwrap();
+    n8s(&["note", "1", "while closed"], n.id, "");
+    let first = |m| run::prepare(&env.ctx, n.id, Layer::default(), m).unwrap().1.argv.pop().unwrap();
+    assert!(!first(None).contains("n8s notice"));
+    let sent = first(Some("go on"));
+    assert!(sent.starts_with("go on\n\n[n8s notice]") && sent.contains("+changed while closed"), "{sent}");
+    // The pi hook's command; the resumed message passes it.
+    let added = n8s(&["notice", "1"], n.id, &sent);
+    assert!(added.starts_with("[n8s note]") && added.ends_with("while closed"), "{added}");
+    assert_eq!(n8s(&["notice", "1"], n.id, "ok"), "");
+}
+
+/// A line of several subjects: Alt+Shift+s keeps it whole; else each new
+/// part opens a chat, and the session gets the rest.
+#[test]
+fn a_split_line_opens_its_new_parts() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let ws = run::workspace(ctx).unwrap();
+    let n = store.create(None, "Claude topic", "about parsers").unwrap();
+    run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
+    run::show(ctx, n.id, false).unwrap();
+    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    wait_for("the sidebar's row", || ctx.tmux.capture(&ws.sidebar).unwrap().contains("Claude topic"));
+    let line = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. buy a new bicycle";
+    let plan: nanonities::split::Plan = "0|1|2".parse().unwrap();
+
+    let pass = store.get(1).unwrap().file(shift::PASS);
+    shift::offer_split(store, 1, line, &plan).unwrap();
+    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    wait_for("an Enter in the pane", || lines(store, 1) == [""]);
+    assert!(pass.exists() && !shift::waiting(store, 1) && store.get(2).is_err());
+
+    shift::offer_split(store, 1, line, &plan).unwrap();
+    assert!(!pass.exists());
+    for (id, title, part) in [(2, "plan the holiday trip", "2. plan the holiday trip"), (3, "buy a new bicycle", "3. buy a new bicycle")] {
+        wait_for("a new part's chat", || !(store.get(id).is_err() || args(store, id).is_empty()));
+        let child = store.get(id).unwrap();
+        assert_eq!(child.meta.title, title);
+        assert_eq!(child.meta.harness.as_deref(), Some("claude"));
+        assert_eq!(nanonities::split::own(&child.seed).as_deref(), Some(part));
+        assert!(child.seed.contains("1. make the parser faster"), "{}", child.seed);
+    }
+    wait_for("the kept part", || lines(store, 1) == ["", "INT", "Today: 1. make the parser faster"]);
+    assert!(pass.exists(), "the hook lets the kept part through");
+    assert_eq!(ctx.tmux.workspace().unwrap().unwrap().main, ctx.tmux.pane_of(1).unwrap().unwrap().id, "the session stays shown");
+
+    // No part stays: the first new chat is shown.
+    shift::offer_split(store, 1, line, &"|0,1|2".parse().unwrap()).unwrap();
+    wait_for("the chats", || !(store.get(5).is_err() || args(store, 5).is_empty()));
+    wait_for("the first one shown", || {
+        ctx.tmux.pane_of(4).unwrap().is_some_and(|p| ctx.tmux.workspace().unwrap().is_some_and(|w| w.main == p.id))
+    });
+    let own = nanonities::split::own(&store.get(4).unwrap().seed);
+    assert_eq!(own.as_deref(), Some("1. make the parser faster\n2. plan the holiday trip"));
+}
+
+/// Needs `minishlab/blink-8M`.
+#[test]
+#[ignore]
+fn the_claude_hook_splits_a_line_of_several_subjects() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let n = store.create(None, "Rust parser error recovery", "about parsers").unwrap();
+    let user = serde_json::json!({"type":"user","message":{"role":"user","content":"how does the parser recover from a missing semicolon"}});
+    let reply = |text: &str| {
+        let a = serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}});
+        format!("{user}\n{a}")
+    };
+    let held = || fs::read_to_string(store.get(n.id).unwrap().file(shift::SHIFT)).unwrap();
+    let done = reply("It skips to the next statement.");
+    let parser = "make the parser recover from a missing semicolon in match arms";
+    let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
+
+    let line = format!("1. {parser}\n2. {dinner}");
+    assert!(hook(&env, n.id, &line, &done).contains("several subjects"));
+    assert!(held().lines().next().unwrap().ends_with(" split 0|1"), "{}", held());
+    assert!(hook(&env, n.id, &format!("{dinner}\n\n{parser}"), &done).contains("several subjects"));
+    assert!(held().lines().next().unwrap().ends_with(" split 1|0"), "{}", held());
+    fs::remove_file(store.get(n.id).unwrap().file(shift::SHIFT)).unwrap();
+
+    // Not split: an answer by number or by yes, a first line, a short part,
+    // one subject in two parts, a paste, one sentence.
+    assert_eq!(hook(&env, n.id, &line, &reply("1. Keep it.\n2. Drop it.")), "");
+    assert_eq!(hook(&env, n.id, &format!("yes, {parser}\n\n{dinner}"), &reply("Shall I?")), "");
+    assert_eq!(hook(&env, n.id, &line, ""), "");
+    assert_eq!(hook(&env, n.id, &format!("{parser}\n\nthanks a lot"), &done), "");
+    assert_eq!(hook(&env, n.id, &format!("{parser}\n\nadd parser tests for a missing semicolon"), &done), "");
+    for m in [format!("{parser}\n\n```\n{dinner}\n```"), format!("{parser}, and {dinner}")] {
+        assert!(!hook(&env, n.id, &m, &done).contains("several subjects"), "{m}");
+    }
 }

@@ -5,7 +5,7 @@
 use crate::nitty::Nitty;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Entry {
     User(String),
     Assistant(String),
@@ -21,6 +21,25 @@ pub fn claude(transcript: &str) -> Vec<Entry> {
 
 /// The same, each entry with its time (RFC 3339, UTC, as written).
 pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
+    claude_entries(transcript, false)
+}
+
+/// Whether a prompt in claude's session came from an agent or a background
+/// task, not from the user: a subagent's report, or the notice that a task
+/// ended. Claude submits both as prompts.
+pub fn from_agent(text: &str) -> bool {
+    let t = text.trim_start();
+    t.starts_with("<agent-message") || t.starts_with("<task-notification")
+}
+
+/// The text between `<name>` and `</name>`.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(&format!("<{name}>"))?;
+    Some(rest.split_once(&format!("</{name}>"))?.0.trim())
+}
+
+/// The same; with `commands`, the slash commands and what they printed too.
+pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> {
     let mut out = Vec::new();
     for line in transcript.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
@@ -39,8 +58,18 @@ pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
                     _ => continue,
                 };
                 let t = text.trim();
-                if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !t.starts_with("<task-notification") {
+                if commands && let Some(name) = tag(t, "command-name") {
+                    let line = format!("{name} {}", tag(t, "command-args").unwrap_or_default());
+                    out.push((at.to_string(), Entry::User(line.trim().to_string())));
+                } else if commands && let Some(printed) = tag(t, "local-command-stdout").filter(|p| !p.is_empty()) {
+                    out.push((at.to_string(), Entry::Assistant(printed.to_string())));
+                } else if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !from_agent(t) {
                     out.push((at.to_string(), Entry::User(t.to_string())));
+                }
+            }
+            Some("system") if commands && v["subtype"] == "local_command" => {
+                if let Some(printed) = v["content"].as_str().and_then(|t| tag(t, "local-command-stdout")).filter(|p| !p.is_empty()) {
+                    out.push((at.to_string(), Entry::Assistant(printed.to_string())));
                 }
             }
             Some("assistant") => {
@@ -112,7 +141,7 @@ pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
 }
 
 /// `Bash: Build and run unit tests`, `Read: src/main.rs`.
-fn fold(name: &str, input: &serde_json::Value) -> String {
+pub(crate) fn fold(name: &str, input: &serde_json::Value) -> String {
     let hint = ["description", "file_path", "path", "pattern", "command", "query", "url", "prompt"]
         .iter()
         .find_map(|k| input[*k].as_str())
@@ -133,6 +162,20 @@ pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
     }
 }
 
+/// A nitty's transcript and where it is, if n8s can read it.
+pub fn read(root: &Path, n: &Nitty) -> Option<(String, PathBuf)> {
+    let path = path_of(root, n)?;
+    Some((std::fs::read_to_string(&path).ok()?, path))
+}
+
+/// The last text the session wrote, word for word.
+pub fn last_reply(n: &Nitty, transcript: &str) -> Option<String> {
+    timed(n, transcript).into_iter().rev().find_map(|(_, e)| match e {
+        Entry::Assistant(t) => Some(t),
+        _ => None,
+    })
+}
+
 /// The entries of a nitty's transcript, each with its time.
 pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
     if n.meta.harness.as_deref() == Some("pi") { pi_timed(transcript) } else { claude_timed(transcript) }
@@ -142,7 +185,7 @@ pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
 /// the first prompt, then its return if it has one.
 pub fn of(root: &Path, n: &Nitty) -> Vec<Entry> {
     let mut entries = Vec::new();
-    if let Some(text) = path_of(root, n).and_then(|p| std::fs::read_to_string(p).ok()) {
+    if let Some((text, _)) = read(root, n) {
         entries = timed(n, &text).into_iter().map(|(_, e)| e).collect();
     }
     if entries.is_empty() {
@@ -173,6 +216,19 @@ mod tests {
             pi_timed(&t),
             [at("T2", Entry::User("look".into())), at("T3", Entry::Assistant("Yes.".into())), at("T3", Entry::Tool("bash: ls".into()))]
         );
+    }
+
+    #[test]
+    fn slash_commands_are_entries_only_when_asked_for() {
+        let t = [
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>x</local-command-caveat>"}}"#,
+            r#"{"type":"user","timestamp":"T","message":{"role":"user","content":"<command-name>/model</command-name>\n  <command-message>model</command-message>\n <command-args>sonnet</command-args>"}}"#,
+            r#"{"type":"system","subtype":"local_command","timestamp":"T","content":"<local-command-stdout>Set model</local-command-stdout>"}"#,
+        ]
+        .join("\n");
+        assert_eq!(claude(&t), []);
+        let all: Vec<Entry> = claude_entries(&t, true).into_iter().map(|(_, e)| e).collect();
+        assert_eq!(all, [Entry::User("/model sonnet".into()), Entry::Assistant("Set model".into())]);
     }
 
     #[test]

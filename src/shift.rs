@@ -9,12 +9,17 @@
 //! while the context is over budget, waits one second too; then n8s types
 //! the handoff prompt, keeps the line in `handoff-wait`, and once the
 //! session has written `handoff.md` the line opens a child seeded with it.
+//!
+//! A line holding several subjects waits the same way, whole, with its
+//! plan (`split.rs`): then each new part opens a chat, and the parts of the
+//! current subject are typed into the session.
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
-use crate::nitty::{AGENTS, NITTY, Store, WAITING};
+use crate::nitty::{ABOVE, AGENTS, NITTY, Nitty, Store, WAITING};
 use crate::notice;
 use crate::run::{self, Ctx};
+use crate::split::{self, Plan};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -44,14 +49,16 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 
 /// The claude hook's settings, given with `--settings`: `n8s
 /// claude-submit` on every prompt, `n8s claude-stop` at the end of every
-/// turn. Written at each launch, since the path
+/// turn, `n8s edited` after every file edit. Written at each launch, since the path
 /// of the binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
     let exe = sh_quote(&exe.display().to_string());
     let hook = |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
+    let mut edited = hook("edited");
+    edited[0]["matcher"] = "Edit|Write".into();
     let json = serde_json::json!({
-        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop") }
+        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PostToolUse": edited }
     });
     fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
@@ -68,7 +75,8 @@ fn sh_quote(s: &str) -> String {
 /// nitty. A closing request is never cut either: it has no subject of its
 /// own. A line that answers the last reply is not cut either, only the
 /// budget can still move it: it names one of the numbered points, says yes
-/// or no to a question, or is similar to one of the reply's lines.
+/// or no to a question, or is similar to one of the reply's lines. Any other
+/// line may be split: see [`split_plan`].
 pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
     let lines: Vec<String> = lines.iter().map(|l| notice::strip(l).to_string()).collect();
     let message = notice::strip(message);
@@ -88,6 +96,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         place_above: Some(settings.place_above),
         join_above: Some(settings.join_above),
         answer_above: Some(settings.answer_above),
+        split_below: Some(settings.split_below),
     };
     let answer = classify::is_answer(message, reply) || classify::is_yes_no(message, reply);
     let score = if answer || classify::words(message) < cfg.min_words() || context.trim().is_empty() {
@@ -101,10 +110,43 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     {
         v = Verdict::Same;
     }
+    if !answer {
+        v = match split_plan(message, &context, reply, &cfg) {
+            // Without a part that stays, a line that belongs here as a whole
+            // is not split.
+            Ok(Some(p)) if p.new.is_empty() => v,
+            Ok(Some(p)) if !p.here.is_empty() || (v == Verdict::Shift && p.new.len() > 1) => Verdict::Split(p),
+            _ => v,
+        };
+    }
     if v == Verdict::Same && over_budget(ctx, &n, settings.budget_cut) {
         return Ok(Verdict::Budget);
     }
     Ok(v)
+}
+
+/// Where the parts of `message` go, or none when it has no parts. A part
+/// stays when it would as a line of its own; it is new only when it is
+/// also under `split_below` for the session's subject and for every part
+/// that stays.
+fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Result<Option<Plan>> {
+    let below = cfg.split_below();
+    let parts = split::parts(message, cfg.min_words());
+    if below <= 0.0 || parts.is_empty() || context.trim().is_empty() {
+        return Ok(None);
+    }
+    let texts: Vec<String> = parts.iter().map(|r| split::unnumbered(&message[r.clone()]).to_string()).collect();
+    let mut stays = Vec::new();
+    let mut alike = Vec::new();
+    for t in &texts {
+        stays.push(
+            classify::is_closing(t)
+                || classify::score(t, context)? >= below.min(cfg.same_above())
+                || classify::reply_score(t, reply, cfg.min_words())? >= cfg.answer_above(),
+        );
+        alike.push(classify::scores(t, &texts)?);
+    }
+    Ok(Some(split::plan(&stays, |i, j| alike[i][j] >= below)))
 }
 
 /// Whether the nitty's context, as its harness last reported it, has
@@ -126,7 +168,7 @@ fn take_pass(store: &Store, id: u32) -> Result<bool> {
 
 /// A line went through to nitty `id`'s session: the session is no longer
 /// waiting, and a line the user wrote moves the chat up in "Recent chats".
-/// The prompts n8s types itself do not.
+/// The prompts n8s types itself and agents' messages do not.
 pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
     let n = store.get(id)?;
     let waiting = n.file(WAITING);
@@ -135,7 +177,7 @@ pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
     }
     let line = line.trim_start();
     let typed = ["[nanonities]", crate::harness::HANDOFF_PREFIX];
-    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) {
+    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) && !crate::thread::from_agent(line) {
         store.wrote(&n)?;
     }
     Ok(())
@@ -158,7 +200,15 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     if text.is_empty() || text.starts_with('/') {
         return Ok(None);
     }
-    if take_pass(&ctx.store, id)? {
+    // A subagent's report or a background task's end: claude submits it as a
+    // prompt, but the user did not write it. It is not judged and does not use
+    // up the pass; the notice and the notes wait for the user's next line.
+    if crate::thread::from_agent(text) {
+        through(&ctx.store, id, text)?;
+        return Ok(None);
+    }
+    // n8s judged the line before it sent it.
+    if std::env::var_os(crate::drive::DRIVEN).is_some() || take_pass(&ctx.store, id)? {
         through(&ctx.store, id, &s.prompt)?;
         return notice_context(ctx, id);
     }
@@ -178,6 +228,10 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
             offer(&ctx.store, id, &s.prompt)?;
             "n8s: new subject. A child opens unless you press alt+shift+s."
         }
+        Verdict::Split(plan) => {
+            offer_split(&ctx.store, id, &s.prompt, &plan)?;
+            "n8s: several subjects. Each new one opens a chat unless you press alt+shift+s."
+        }
         Verdict::Budget => {
             offer_budget(&ctx.store, id, &s.prompt)?;
             "n8s: over budget. This session writes a handoff, then your line opens a child, unless you press alt+shift+s."
@@ -187,10 +241,10 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     Ok(Some(out.to_string()))
 }
 
-/// The notice as claude's hook gives it: context added after the prompt.
+/// The notice and the queued notes as claude's hook gives them: context added after the prompt.
 fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
     let n = ctx.store.get(id)?;
-    let Some(note) = notice::take(&ctx.store, &n)? else { return Ok(None) };
+    let Some(note) = notice::added(&ctx.store, &n)? else { return Ok(None) };
     let out = serde_json::json!({
         "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": note }
     });
@@ -239,7 +293,7 @@ pub fn claude_user_lines(transcript: &str) -> Vec<String> {
             _ => continue,
         };
         let t = text.trim();
-        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") {
+        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::thread::from_agent(t) {
             continue;
         }
         out.push(t.to_string());
@@ -253,17 +307,21 @@ fn now_ms() -> u128 {
 
 /// Holds `message` for [`WAIT`]. A second offer replaces the first.
 pub fn offer(store: &Store, id: u32, message: &str) -> Result<()> {
-    hold(store, id, message, false)
+    hold(store, id, message, "")
 }
 
 /// Holds `message` for [`WAIT`], then asks for a handoff.
 pub fn offer_budget(store: &Store, id: u32, message: &str) -> Result<()> {
-    hold(store, id, message, true)
+    hold(store, id, message, " budget")
 }
 
-fn hold(store: &Store, id: u32, message: &str, budget: bool) -> Result<()> {
+/// Holds `message` for [`WAIT`], then sends its parts where `plan` says.
+pub fn offer_split(store: &Store, id: u32, message: &str, plan: &Plan) -> Result<()> {
+    hold(store, id, message, &format!(" split {plan}"))
+}
+
+fn hold(store: &Store, id: u32, message: &str, kind: &str) -> Result<()> {
     let n = store.get(id)?;
-    let kind = if budget { " budget" } else { "" };
     let text = format!("{}{kind}\n{}", now_ms(), message);
     let path = n.file(SHIFT);
     fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
@@ -341,7 +399,7 @@ pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
         // The blocked line is still in claude's input; ctrl+c empties it.
         ctx.tmux.keys(&p.id, &["C-c"])?;
     }
-    ctx.tmux.type_line(&p.id, &crate::harness::handoff_prompt(&handoff))
+    type_in(ctx, &n, &p.id, &crate::harness::handoff_prompt(&handoff))
 }
 
 /// Nitties whose handoff is written while their line waits for it.
@@ -384,6 +442,10 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
         // The handoff was already asked for, and claude's input emptied:
         // the line is typed again, after the handoff turn.
         let message = fs::read_to_string(&wait)?;
+        if crate::headless::takes(ctx, &n)? {
+            fs::remove_file(&wait)?;
+            return crate::headless::send(ctx, id, &message).map(|()| true);
+        }
         let Some(p) = ctx.tmux.pane_of(id)? else {
             anyhow::bail!("nitty {id} has no pane to stay in");
         };
@@ -398,6 +460,10 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
     }
     let text = fs::read_to_string(&path)?;
     let Some((_, message)) = text.split_once('\n') else { return Ok(false) };
+    if crate::headless::takes(ctx, &n)? {
+        fs::remove_file(&path)?;
+        return crate::headless::send(ctx, id, message).map(|()| true);
+    }
     let Some(p) = ctx.tmux.pane_of(id)? else {
         anyhow::bail!("nitty {id} has no pane to stay in");
     };
@@ -412,8 +478,14 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
     Ok(true)
 }
 
+/// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::nitty::Nitty) -> bool {
-    n.meta.harness.as_deref() == Some("claude")
+    n.meta.harness.as_deref() == Some("claude") && !crate::headless::driven(n)
+}
+
+/// Gives n8s's own words, or a line that waited, to the running session.
+fn type_in(ctx: &Ctx, n: &crate::nitty::Nitty, pane: &str, text: &str) -> Result<()> {
+    if crate::headless::line(ctx, n, text)? { Ok(()) } else { ctx.tmux.type_line(pane, text) }
 }
 
 /// The waiting line of the shown nitty, if it is still waiting.
@@ -421,38 +493,115 @@ pub fn waiting(store: &Store, id: u32) -> bool {
     store.get(id).is_ok_and(|n| n.file(SHIFT).is_file() || n.file(HANDOFF_WAIT).is_file())
 }
 
-/// Opens the child and drops the waiting line.
-pub fn commit(ctx: &Ctx, id: u32) -> Result<u32> {
+/// Opens the child, or a split line's, and drops the waiting line.
+pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
     let n = ctx.store.get(id)?;
     let path = n.file(SHIFT);
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let Some((_, message)) = text.split_once('\n') else {
+    let Some((head, message)) = text.split_once('\n') else {
         anyhow::bail!("nitty {id}: shift file has no message");
     };
+    if let Some((_, plan)) = head.split_once(" split ") {
+        return commit_split(ctx, &n, message, plan.parse()?);
+    }
+    let child = new_subject(ctx, &n, message, "", message.trim())?;
+    fs::remove_file(path)?;
+    if let Some(p) = running(ctx, &n)?
+        && is_claude(&n)
+    {
+        // The blocked line is still in claude's input; ctrl+c empties it.
+        ctx.tmux.keys(&p, &["C-c"])?;
+    }
+    start(ctx, &n, child)?;
+    run::show(ctx, child, true)?;
+    Ok(vec![child])
+}
+
+/// A split line's chats: one per new subject, each seeded with the whole
+/// line and its own part marked. The parts that stay are typed into the
+/// session, which keeps the main area; without any, the first new chat is
+/// shown. When the session has ended, they open a chat too.
+fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>> {
+    let message = notice::strip(line);
+    let parts = split::parts(message, ctx.launch_settings()?.min_words);
+    let Plan { here, mut new } = plan;
+    anyhow::ensure!(
+        here.iter().chain(new.iter().flatten()).all(|&i| i < parts.len()),
+        "nitty {}: the split does not match its line",
+        n.id
+    );
+    let pane = running(ctx, n)?;
+    if pane.is_none() && !here.is_empty() {
+        new.insert(0, here.clone());
+    }
+    let mut children = Vec::new();
+    for group in &new {
+        let own = split::text(message, &parts, group);
+        let seed = split::marked(message, &parts, group);
+        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed)?);
+    }
+    fs::remove_file(n.file(SHIFT))?;
+    if let Some(p) = &pane {
+        if is_claude(n) {
+            // The blocked line is still in claude's input; ctrl+c empties it.
+            ctx.tmux.keys(p, &["C-c"])?;
+        }
+        if !here.is_empty() {
+            // No hook judges a driven chat's lines: nothing to let through.
+            if !crate::headless::driven(n) {
+                fs::write(n.file(PASS), "")?;
+            }
+            type_in(ctx, n, p, &split::kept(message, &parts, &here))?;
+        }
+    }
+    for &c in &children {
+        start(ctx, n, c)?;
+    }
+    if pane.is_none() || here.is_empty() {
+        run::show(ctx, children[0], true)?;
+    }
+    Ok(children)
+}
+
+/// The nitty's pane, when its harness runs.
+fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
+    Ok(ctx.tmux.pane_of(n.id)?.filter(|p| p.state == "running" && !p.dead).map(|p| p.id))
+}
+
+/// Starts a new subject's session, on the harness of the nitty it came from.
+fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
+    let layer = crate::config::Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..crate::config::Layer::default() };
+    run::open(ctx, child, layer).map(drop)
+}
+
+/// Creates the nitty of a new subject: titled and placed by `about`, seeded
+/// with a pointer to `n`, a `note` if any, and `line`.
+fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<u32> {
     let pointer = n.file(AGENTS);
     let pointer = if pointer.exists() { pointer } else { n.file(NITTY) };
     let seed = format!(
-        "New subject, from nitty {} \"{}\".\nParent: {}\n\n{}",
+        "New subject, from nitty {} \"{}\".\nParent: {}{}{note}\n\n{line}",
         n.id,
         n.meta.title,
         pointer.display(),
-        message.trim()
+        if note.is_empty() { "" } else { "\n" },
     );
-    let parent = placement(ctx, &n, message);
-    let child = ctx.store.create(parent, &title_of(message), &seed)?;
-    fs::remove_file(path)?;
-    if is_claude(&n)
-        && let Some(p) = ctx.tmux.pane_of(id)?
-        && p.state == "running"
-    {
-        // The blocked line is still in claude's input; ctrl+c empties it.
-        ctx.tmux.keys(&p.id, &["C-c"])?;
-    }
-    let harness = n.meta.harness.clone();
-    let llm = n.meta.llm.clone();
-    run::open(ctx, child.id, crate::config::Layer { harness, llm, ..crate::config::Layer::default() })?;
-    run::show(ctx, child.id, true)?;
+    let parent = placement(ctx, n, about);
+    let child = ctx.store.create(parent, &title_of(about), &seed)?;
+    keep_above(&ctx.store, n, &child);
     Ok(child.id)
+}
+
+/// Saves the last reply of `from`, the chat the line was typed in, in the
+/// new chat's folder: the line may refer to it, and placement may put the
+/// new chat under another parent. The first message points to it. Without
+/// a reply, or on an error, there is no file and the cut goes on.
+fn keep_above(store: &Store, from: &Nitty, child: &Nitty) {
+    let Some((transcript, _)) = crate::thread::read(&store.root, from) else { return };
+    if let Some(reply) = crate::thread::last_reply(from, &transcript) {
+        let text = format!("Last reply of nitty {} \"{}\":\n\n{reply}\n", from.id, from.meta.title);
+        fs::write(child.file(ABOVE), text).ok();
+    }
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,
@@ -499,6 +648,8 @@ mod tests {
             r#"{"type":"user","message":{"role":"user","content":"<command-name>/clear</command-name>"}}"#,
             r#"{"type":"user","isSidechain":true,"message":{"role":"user","content":"a subagent's task"}}"#,
             r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"second"},{"type":"image"}]}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<task-notification>\n<task-id>a1</task-id>"}}"#,
+            r#"{"type":"user","message":{"role":"user","content":"<agent-message from=\"a1\">\nreport"}}"#,
             "not json",
         ]
         .join("\n");
@@ -531,6 +682,8 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
         assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
+        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
+        assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' edited"#);
     }
 
     #[test]

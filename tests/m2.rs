@@ -40,18 +40,25 @@ fn select(env: &Env, title: &str) {
         let recent = lines[..split].iter().filter(row).count();
         (lines.iter().filter(row).cloned().collect(), recent)
     };
-    let find = || {
+    // The cursor's row and the title's, from one capture: the sidebar may
+    // be in the middle of a redraw.
+    let places = || {
         let (rows, recent) = rows();
-        rows.iter().skip(recent).position(|l| l.contains(title)).map(|i| i + recent)
+        let at = rows.iter().position(|l| l.starts_with('›'))?;
+        let to = rows.iter().skip(recent).position(|l| l.contains(title))? + recent;
+        Some((at, to))
     };
-    wait_for(&format!("row {title}"), || find().is_some());
-    let at = rows().0.iter().position(|l| l.starts_with('›')).expect("a cursor");
-    let to = find().unwrap();
+    let mut found = None;
+    wait_for(&format!("row {title}"), || {
+        found = places();
+        found.is_some()
+    });
+    let (at, to) = found.unwrap();
     let key = if to > at { "j" } else { "k" };
     for _ in 0..at.abs_diff(to) {
         env.ctx.tmux.keys(&side, &[key]).unwrap();
     }
-    wait_for(&format!("the cursor on {title}"), || find().is_some_and(|i| rows().0[i].starts_with('›')));
+    wait_for(&format!("the cursor on {title}"), || places().is_some_and(|(at, to)| at == to));
 }
 
 fn boxed(env: &Env) -> String {

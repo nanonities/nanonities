@@ -7,6 +7,13 @@ pub fn now() -> String {
     stamp(seconds())
 }
 
+/// Now, as harnesses write it in their transcripts: `...SS.mmmZ`.
+pub fn now_ms() -> String {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let secs = stamp(now.as_secs());
+    format!("{}.{:03}Z", secs.trim_end_matches('Z'), now.subsec_millis())
+}
+
 /// Today's UTC date, `YYYY-MM-DD`.
 pub fn today() -> String {
     civil((seconds() / 86_400) as i64)

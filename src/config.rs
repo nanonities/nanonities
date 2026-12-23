@@ -24,6 +24,9 @@ pub struct Layer {
     /// The tmux key that moves between the sidebar and the main area,
     /// as tmux names it; `M-s` (Alt+s) when unset.
     pub focus_key: Option<String>,
+    /// Drive the harness headless, with n8s's own input under the timeline
+    /// (`headless.rs`); off when unset.
+    pub headless: Option<bool>,
     /// The program to run per harness, when it is not the harness's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
@@ -34,6 +37,9 @@ pub struct Layer {
     /// The budget cut. Unset keys keep the starting values.
     #[serde(default)]
     pub budget: BudgetCfg,
+    /// Ending idle harness processes. Unset keys keep the starting values.
+    #[serde(default)]
+    pub idle: IdleCfg,
 }
 
 /// The context fractions, in percent of the window, where a nitty's row
@@ -49,6 +55,27 @@ pub struct BudgetCfg {
 impl BudgetCfg {
     pub const WARN: u8 = 50;
     pub const CUT: u8 = 70;
+}
+
+/// When the harness process of an idle chat ends (`idle.rs`). An idle claude
+/// holds about 75 MB (9 measured on 2026-12-23: 61 to 105 MB of PSS, up to
+/// 9 MB more in swap). The rest are starting values: after an hour the
+/// provider's cache has expired, and 12 idle claudes stay under 1 GB.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IdleCfg {
+    /// Minutes idle, fractions allowed; 0 turns this off.
+    pub after: Option<f64>,
+    /// How many processes may live before the longest idle ends; 0: any.
+    pub cap: Option<usize>,
+    /// Over the cap, a chat used in the last `quiet` minutes still stays.
+    pub quiet: Option<f64>,
+}
+
+impl IdleCfg {
+    pub const AFTER: f64 = 60.0;
+    pub const CAP: usize = 12;
+    pub const QUIET: f64 = 5.0;
 }
 
 /// Starting values for the subject cut. Not measured; a count on real
@@ -69,11 +96,14 @@ pub struct ShiftCfg {
     /// A line at least this similar to one line of the session's last reply
     /// answers it, and is not cut.
     pub answer_above: Option<f32>,
+    /// A line is split only between parts less similar than this, to each
+    /// other and to what the session is about; 0 turns the split off.
+    pub split_below: Option<f32>,
 }
 
 impl Default for ShiftCfg {
     fn default() -> Self {
-        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None, answer_above: None }
+        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None, answer_above: None, split_below: None }
     }
 }
 
@@ -86,6 +116,12 @@ impl ShiftCfg {
     /// Measured on this project's own chats (nitty 54): 2% of the lines
     /// paired with an unrelated reply reach it.
     pub const ANSWER_ABOVE: f32 = 0.45;
+    pub const SPLIT_BELOW: f32 = 0.30;
+    /// Starting values: a longer line is taken as a paste, and so is a
+    /// line break after this many characters; more parts are one list.
+    pub const SPLIT_MAX_WORDS: usize = 300;
+    pub const SPLIT_WRAP: usize = 60;
+    pub const SPLIT_MAX_PARTS: usize = 6;
 
     pub fn min_words(&self) -> usize {
         self.min_words.unwrap_or(Self::MIN_WORDS)
@@ -109,6 +145,10 @@ impl ShiftCfg {
 
     pub fn answer_above(&self) -> f32 {
         self.answer_above.unwrap_or(Self::ANSWER_ABOVE)
+    }
+
+    pub fn split_below(&self) -> f32 {
+        self.split_below.unwrap_or(Self::SPLIT_BELOW)
     }
 }
 
@@ -134,6 +174,7 @@ impl Layer {
         if top.focus_key.is_some() {
             self.focus_key = top.focus_key;
         }
+        self.headless = top.headless.or(self.headless);
         self.commands.extend(top.commands);
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
@@ -141,8 +182,12 @@ impl Layer {
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
         self.shift.join_above = top.shift.join_above.or(self.shift.join_above);
         self.shift.answer_above = top.shift.answer_above.or(self.shift.answer_above);
+        self.shift.split_below = top.shift.split_below.or(self.shift.split_below);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
+        self.idle.after = top.idle.after.or(self.idle.after);
+        self.idle.cap = top.idle.cap.or(self.idle.cap);
+        self.idle.quiet = top.idle.quiet.or(self.idle.quiet);
         self
     }
 }
@@ -155,15 +200,18 @@ pub struct Settings {
     /// The program to run, if a layer names one for this harness.
     pub command: Option<String>,
     pub focus_key: String,
+    pub headless: bool,
     pub min_words: usize,
     pub same_above: f32,
     pub window: usize,
     pub place_above: f32,
     pub join_above: f32,
     pub answer_above: f32,
+    pub split_below: f32,
     /// Percent of the window: the row's warning, and the budget cut.
     pub budget_warn: u8,
     pub budget_cut: u8,
+    pub idle: crate::idle::Limits,
 }
 
 /// Whether the claude CLI runs this model: `anthropic/...`, or a bare
@@ -203,14 +251,17 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         llm: merged.llm,
         command,
         focus_key,
+        headless: merged.headless.unwrap_or(false),
         min_words: merged.shift.min_words(),
         same_above: merged.shift.same_above(),
         window: merged.shift.window(),
         place_above: merged.shift.place_above(),
         join_above: merged.shift.join_above(),
         answer_above: merged.shift.answer_above(),
+        split_below: merged.shift.split_below(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
+        idle: (&merged.idle).into(),
     }
 }
 
@@ -293,6 +344,13 @@ mod tests {
         assert_eq!(resolve([]).answer_above, ShiftCfg::ANSWER_ABOVE);
         let s = resolve([layer("[shift]\nanswer_above = 0.3"), layer("[shift]\nwindow = 4")]);
         assert_eq!((s.answer_above, s.window), (0.3, 4));
+    }
+
+    #[test]
+    fn headless_is_off_until_asked_for() {
+        assert!(!resolve([]).headless);
+        assert!(resolve([layer("headless = true"), layer("llm = \"opus\"")]).headless);
+        assert!(!resolve([layer("headless = true"), layer("headless = false")]).headless);
     }
 
     #[test]

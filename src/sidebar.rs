@@ -12,6 +12,7 @@
 use crate::nitty::{RETURN, State, WAITING};
 use crate::promptbox;
 use crate::run::{self, Closed, Ctx};
+use crate::search::{self, Doc, Field, Hit};
 use crate::topics::Topics;
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
@@ -29,7 +30,11 @@ pub const CONFIRM: Duration = Duration::from_secs(3);
 const REFRESH: Duration = Duration::from_secs(1);
 /// How many chats "Recent chats" holds. A starting value.
 pub const RECENT: usize = 7;
+/// How many lines the chats waiting for a lock may take. A starting value.
+const LOCK_LINES: usize = 3;
 const INDENT_STEPS: usize = 3;
+/// A search hit's excerpt: what fits after `  return ` in 30 columns.
+const EXCERPT: usize = 21;
 /// The mark of a running session with network traffic, one per `FRAME`.
 const MOVING: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FRAME: Duration = Duration::from_millis(100);
@@ -126,6 +131,7 @@ fn positions(rows: &[Item]) -> Vec<Pos> {
 pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let panes = ctx.tmux.panes()?;
     let main = ctx.tmux.workspace()?.map(|w| w.main);
+    let target = crate::headless::shown(ctx)?;
     let by_id: BTreeMap<u32, _> = panes.iter().filter(|p| p.role == "nitty").filter_map(|p| Some((p.nitty?, p))).collect();
     let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
     let (all, topics) = crate::topics::load_synced(&ctx.store, above)?;
@@ -154,8 +160,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
                 wrote: n.last_write(),
-                waiting: n.file(WAITING).exists(),
-                shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()),
+                waiting: n.file(WAITING).exists() || crate::headless::asks(n),
+                shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
                 usage: usage.as_ref().and_then(|u| u.percent()),
                 stats: crate::stats::Row {
                     live: run == Run::Running,
@@ -163,6 +169,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                     harness: n.meta.harness.clone(),
                     llm: n.meta.llm.clone(),
                     usage,
+                    memory: 0,
                 },
                 topic: topic_of(n),
             }
@@ -219,7 +226,11 @@ pub enum Action {
     Compose { other: bool },
     /// Moves a chat to the topic named; empty for a new one.
     Move { id: u32, to: String },
+    /// Moves a chat or a reply under another one; to the top without one.
+    MoveUnder { id: u32, parent: Option<u32> },
     Rename { topic: u32, title: String },
+    /// Reads the texts and opens the search input.
+    Search,
     /// Closes, unless a turn is running.
     Close(u32),
     /// Closes even in the middle of a turn.
@@ -228,6 +239,9 @@ pub enum Action {
     Detach,
     /// The waiting subject cut stays in this session.
     Stay(u32),
+    /// To the harness's own screen of the shown chat, or back; `now` cuts a
+    /// running turn.
+    Screen { now: bool },
 }
 
 /// What the input being typed is for.
@@ -235,6 +249,22 @@ pub enum Action {
 pub enum Kind {
     Move(u32),
     Rename(u32),
+    Search,
+}
+
+/// A search being typed. The lists' cursor and scroll are left alone, so
+/// esc finds them as they were.
+#[derive(Debug, Default)]
+struct Search {
+    /// Every chat's texts, read when the search opened.
+    docs: Vec<Doc>,
+    hits: Vec<Hit>,
+    /// The chosen hit.
+    at: usize,
+    /// The first line of the hits shown.
+    offset: usize,
+    /// The lists' own `offset` when the search opened.
+    lists: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -255,7 +285,10 @@ pub struct App {
     /// status line told since.
     told: Option<u32>,
     pub input: Option<Input>,
+    /// What the input finds, while it is a search.
+    search: Search,
     pending_x: Option<(u32, Instant)>,
+    pending_r: Option<Instant>,
     pub status: String,
     /// This pane has the keyboard. The title bar and the selected row
     /// light up only then.
@@ -275,6 +308,8 @@ pub struct App {
     pub moving: BTreeSet<u32>,
     /// Which of `MOVING` is drawn; it only grows.
     pub frame: usize,
+    /// The chats waiting for a lock (`n8s lock`), and the lock's name.
+    pub locks: Vec<(u32, String)>,
 }
 
 impl Default for App {
@@ -285,7 +320,9 @@ impl Default for App {
             last_shown: None,
             told: None,
             input: None,
+            search: Search::default(),
             pending_x: None,
+            pending_r: None,
             status: String::new(),
             focused: false,
             offset: 0,
@@ -295,6 +332,7 @@ impl Default for App {
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
             moving: BTreeSet::new(),
             frame: 0,
+            locks: Vec::new(),
         }
     }
 }
@@ -354,6 +392,31 @@ impl App {
         {
             return self.global(c.to_ascii_lowercase(), rows, now);
         }
+        if self.searching() {
+            match key.code {
+                KeyCode::Esc => {
+                    self.end_search();
+                    return Action::None;
+                }
+                KeyCode::Down => {
+                    self.search.at = (self.search.at + 1).min(self.search.hits.len().saturating_sub(1));
+                    return Action::None;
+                }
+                KeyCode::Up => {
+                    self.search.at = self.search.at.saturating_sub(1);
+                    return Action::None;
+                }
+                KeyCode::Enter => {
+                    let Some(id) = self.search.hits.get(self.search.at).map(|h| h.id) else { return Action::None };
+                    self.end_search();
+                    // Its one place is under its topic.
+                    self.cursor = Some(id);
+                    self.in_recent = false;
+                    return Action::Show(id);
+                }
+                _ => {}
+            }
+        }
         if let Some(input) = &mut self.input {
             match key.code {
                 KeyCode::Esc => self.input = None,
@@ -361,8 +424,15 @@ impl App {
                 KeyCode::Enter => {
                     let input = self.input.take().expect("input");
                     return match input.kind {
-                        Kind::Move(id) => Action::Move { id, to: input.text.trim().to_string() },
+                        Kind::Move(id) => {
+                            let reply = rows.iter().any(|r| r.id == id && r.parent.is_some());
+                            move_typed(id, reply, input.text.trim()).unwrap_or_else(|e| {
+                                self.status = e;
+                                Action::None
+                            })
+                        }
                         Kind::Rename(topic) => Action::Rename { topic, title: input.text.trim().to_string() },
+                        Kind::Search => Action::None,
                     };
                 }
                 KeyCode::Backspace => drop(input.text.pop()),
@@ -370,6 +440,7 @@ impl App {
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => input.text.push(c),
                 _ => {}
             }
+            self.find();
             return Action::None;
         }
         self.status.clear();
@@ -380,10 +451,10 @@ impl App {
             KeyCode::Enter | KeyCode::Right => return sel.map_or(Action::None, |s| Action::Show(s.id)),
             KeyCode::Char('n') => return Action::Compose { other: false },
             KeyCode::Char('m') => match sel {
-                Some(s) if s.parent.is_none() => {
-                    self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} to topic (empty: new)", s.id)));
+                Some(s) => {
+                    let label = if s.parent.is_none() { "to topic (empty: new)" } else { "(empty: top level)" };
+                    self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
                 }
-                Some(s) => self.status = format!("{} is a reply: it stays under its chat.", s.id),
                 None => {}
             },
             KeyCode::Char('r') => {
@@ -400,6 +471,7 @@ impl App {
                 Some(s) => self.status = format!("{} is not closed", s.id),
                 None => {}
             },
+            KeyCode::Char('/') => return Action::Search,
             KeyCode::Char('q') => return Action::Detach,
             _ => {}
         }
@@ -410,6 +482,32 @@ impl App {
     pub fn paste(&mut self, text: &str) {
         if let Some(input) = &mut self.input {
             input.text.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        }
+        self.find();
+    }
+
+    fn searching(&self) -> bool {
+        self.input.as_ref().is_some_and(|i| i.kind == Kind::Search)
+    }
+
+    /// Opens the search input over `docs`.
+    fn start_search(&mut self, docs: Vec<Doc>) {
+        self.input = Some(self.fresh(Kind::Search, "Search"));
+        self.search = Search { docs, lists: self.offset, ..Search::default() };
+    }
+
+    fn end_search(&mut self) {
+        self.input = None;
+        self.offset = std::mem::take(&mut self.search).lists;
+    }
+
+    /// The hits of the search as typed so far, the first one chosen.
+    fn find(&mut self) {
+        if let Some(input) = self.input.as_mut().filter(|i| i.kind == Kind::Search) {
+            // One line: a pasted newline is a space.
+            input.text = input.text.replace('\n', " ");
+            self.search.hits = search::search(&self.search.docs, &input.text, EXCERPT);
+            (self.search.at, self.search.offset) = (0, 0);
         }
     }
 
@@ -424,6 +522,11 @@ impl App {
         if c == 's' {
             let id = rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor);
             return id.map_or(Action::None, Action::Stay);
+        }
+        if c == 'r' && self.input.is_none() {
+            self.status.clear();
+            let again = self.pending_r.take().is_some_and(|at| now.duration_since(at) < CONFIRM);
+            return Action::Screen { now: again };
         }
         if c == 'h' && self.input.is_none() {
             self.status.clear();
@@ -480,13 +583,31 @@ impl App {
     pub fn click(&mut self, row: u16, rows: &[Item]) -> Action {
         let Some(i) = row.checked_sub(self.list_top).map(|r| r as usize) else { return Action::None };
         match self.lines.get(i).copied().flatten() {
-            Some((in_recent, id)) if self.input.is_none() && rows.iter().any(|r| r.id == id) => {
+            Some((in_recent, id)) if (self.input.is_none() || self.searching()) && rows.iter().any(|r| r.id == id) => {
+                if self.searching() {
+                    self.end_search();
+                }
                 self.cursor = Some(id);
                 self.in_recent = in_recent;
                 Action::Show(id)
             }
             _ => Action::None,
         }
+    }
+}
+
+/// What the text typed after `m` asks for: `>42` goes under chat 42.
+/// Otherwise a chat goes to the topic named, empty for a new one; a reply
+/// has no topic of its own, and empty takes it to the top level.
+fn move_typed(id: u32, reply: bool, text: &str) -> Result<Action, String> {
+    if let Some(under) = text.strip_prefix('>') {
+        let parent = under.trim().parse().map_err(|_| format!("no chat \"{}\": type its number", under.trim()))?;
+        return Ok(Action::MoveUnder { id, parent: Some(parent) });
+    }
+    match (reply, text) {
+        (false, _) => Ok(Action::Move { id, to: text.to_string() }),
+        (true, "") => Ok(Action::MoveUnder { id, parent: None }),
+        (true, _) => Err(format!("{id} is a reply: >42 puts it under chat 42.")),
     }
 }
 
@@ -507,10 +628,11 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         2 + promptbox::wrap(&format!("{}▏", i.text), width).len().min(area.height as usize / 2) as u16
     });
     let foot_height = if app.foot.is_some() && app.input.is_none() { 3 } else { 0 };
-    let [head, list, input, status, foot, keys] = Layout::vertical([
+    let [head, list, input, locks, status, foot, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(input_height),
+        Constraint::Length(app.locks.len().min(LOCK_LINES) as u16),
         Constraint::Length(if app.status.is_empty() { 0 } else { 2 }),
         Constraint::Length(foot_height),
         Constraint::Length(4),
@@ -527,7 +649,11 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let bar = if app.focused { Style::default().bold().reversed() } else { Style::default().dim() };
     let mark = if app.focused { "\u{258c} " } else { "  " };
     f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), head);
-    draw_rows(f, app, rows, list);
+    if app.searching() && app.input.as_ref().is_some_and(|i| !i.text.trim().is_empty()) {
+        draw_hits(f, app, rows, list);
+    } else {
+        draw_rows(f, app, rows, list);
+    }
     if let Some(i) = &app.input {
         let mut text = vec![Line::from(""), Line::from(i.label.clone().bold())];
         let typed = promptbox::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
@@ -536,21 +662,44 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         text.extend(typed.into_iter().skip(skip).map(Line::from));
         f.render_widget(Paragraph::new(text), input);
     }
+    f.render_widget(Paragraph::new(lock_lines(&app.locks, locks.width as usize)).yellow(), locks);
     if !app.status.is_empty() {
         f.render_widget(Paragraph::new(app.status.clone()).wrap(Wrap { trim: true }).yellow(), status);
     }
-    let help = if app.input.is_some() {
-        vec![Line::from("↵ ok   esc cancel")]
+    let help = if app.searching() {
+        vec![Line::from("↵ show  ↑↓ choose  esc back")]
+    } else if let Some(i) = &app.input {
+        let mut help = vec![Line::from("↵ ok   esc cancel")];
+        if matches!(i.kind, Kind::Move(_)) {
+            help.push(Line::from(">42 under chat 42"));
+        }
+        help
     } else {
         vec![
             Line::from("↵/→ show  n new prompt"),
             Line::from("x close  c continue  q quit"),
-            Line::from("m move   r rename topic"),
-            Line::from("alt+shift: ←→↑↓ n x c h s"),
+            Line::from("m move  r rename  / search"),
+            Line::from("alt+shift: ←→↑↓ n x c h s r"),
         ]
     };
     let hint = if app.focused { Style::default().dim() } else { Style::default().dark_gray() };
     f.render_widget(Paragraph::new(help).style(hint), keys);
+}
+
+/// One line per chat waiting for a lock; the last one counts the rest.
+fn lock_lines(locks: &[(u32, String)], width: usize) -> Vec<Line<'static>> {
+    let line = |(k, (id, name)): (usize, &(u32, String))| {
+        let text = if k + 1 == LOCK_LINES && locks.len() > LOCK_LINES {
+            format!("{} more wait for a lock", locks.len() - k)
+        } else {
+            format!("{id}: waiting for lock {name}")
+        };
+        if text.chars().count() <= width {
+            return Line::from(text);
+        }
+        Line::from(text.chars().take(width.saturating_sub(1)).chain(['…']).collect::<String>())
+    };
+    locks.iter().enumerate().take(LOCK_LINES).map(line).collect()
 }
 
 /// A row's indent under its topic's heading: at most `INDENT_STEPS` steps;
@@ -662,6 +811,61 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
+/// What a search found, in place of the lists: a row per chat, and under it
+/// where it matched when that is not the title.
+fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
+    let width = area.width as usize;
+    let height = area.height as usize;
+    let cut = |s: &str, room: usize| -> String {
+        if s.chars().count() <= room { s.to_string() } else { s.chars().take(room.saturating_sub(1)).chain(['…']).collect() }
+    };
+    let count = match app.search.hits.len() {
+        0 => "NOTHING FOUND".to_string(),
+        n => format!("{n} FOUND"),
+    };
+    let mut all: Vec<(Option<(bool, u32)>, Line)> = vec![(None, Line::from(count.bold()))];
+    // The chosen hit's lines; the first hit keeps the heading in view.
+    let (mut top, mut end) = (0, 1);
+    for (i, h) in app.search.hits.iter().enumerate() {
+        let chosen = i == app.search.at;
+        if chosen && i > 0 {
+            top = all.len();
+        }
+        let row = rows.iter().find(|r| r.id == h.id);
+        let mut style = Style::default();
+        if row.is_some_and(|r| r.state == State::Closed) {
+            style = style.dark_gray();
+        }
+        if row.is_some_and(|r| r.shown) {
+            style = style.add_modifier(Modifier::BOLD);
+        }
+        if chosen && app.focused {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        let lead = if chosen { "›" } else { " " };
+        let room = width.saturating_sub(3);
+        let line = format!("{lead}{:<room$} {}", cut(&h.title, room), row.map_or(" ", Item::mark));
+        let to = Some((false, h.id));
+        all.push((to, Line::from(Span::styled(line, style))));
+        if h.field != Field::Title {
+            let under = cut(&format!("  {} {}", h.field.name(), h.excerpt), width);
+            all.push((to, Line::from(under.dark_gray())));
+        }
+        if chosen {
+            end = all.len();
+        }
+    }
+    let s = &mut app.search;
+    if end > s.offset + height {
+        s.offset = end - height;
+    }
+    s.offset = s.offset.min(top);
+    app.list_top = area.y;
+    let (lines, drawn): (Vec<_>, Vec<_>) = all.into_iter().skip(s.offset).take(height).unzip();
+    app.lines = lines;
+    f.render_widget(Paragraph::new(drawn), area);
+}
+
 /// Where a chat went, on one line of the sidebar.
 fn went(id: u32, topic: &str) -> String {
     let mut short: String = topic.chars().take(20).collect();
@@ -721,11 +925,19 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
                 app.status = went(id, &Topics::title(c, &all));
             }
         }
+        Action::MoveUnder { id, parent } => {
+            crate::moves::to(&ctx.store, id, parent)?;
+            app.status = match parent {
+                Some(p) => format!("{id} → under {p}"),
+                None => format!("{id} → top level"),
+            };
+        }
         Action::Rename { topic, title } => {
             let (_, mut topics) = load_topics(ctx)?;
             topics.rename(topic, &title)?;
             topics.save(&ctx.store)?;
         }
+        Action::Search => app.start_search(ctx.store.docs()?),
         Action::Close(id) => {
             app.status = match run::close(ctx, id, false)? {
                 Closed::Done => format!("{id} closed."),
@@ -741,6 +953,20 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             let n = ctx.store.continue_from(id, None)?;
             app.cursor = Some(n.id);
             run::show(ctx, n.id, true)?;
+        }
+        Action::Screen { now } => {
+            use crate::headless::Toggled;
+            // The chat shown now: the last reread may be older.
+            let id = crate::headless::shown(ctx)?;
+            app.status = match crate::headless::toggle(ctx, id, now)? {
+                Toggled::Busy => {
+                    app.pending_r = Some(Instant::now());
+                    "A turn is running; alt+shift+r again cuts it.".into()
+                }
+                Toggled::Off => "`headless` is off: each chat has its own screen.".into(),
+                Toggled::Screen => "Its own screen; alt+shift+r goes back.".into(),
+                Toggled::Timeline => String::new(),
+            };
         }
         Action::Detach => ctx.tmux.detach()?,
         Action::Stay(id) => {
@@ -764,9 +990,12 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let project = ctx.store.root.file_name().map_or("nanonities".into(), |n| n.to_string_lossy().into_owned());
     let mut app = App::default();
-    if let Ok(s) = ctx.launch_settings() {
+    let settings = ctx.launch_settings();
+    if let Ok(s) = &settings {
         app.budget = (s.budget_warn, s.budget_cut);
     }
+    let mut idle = crate::idle::Idle::default();
+    let mut memory = crate::idle::Memory::default();
     let mut rows = Vec::new();
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
@@ -780,7 +1009,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 Err(e) => app.status = format!("{e:#}"),
             }
             app.foot = foot(&rows, 30);
+            app.locks = crate::lock::waiting(&ctx.store);
             app.moving = net.moving(&rows.iter().filter_map(|r| Some((r.pid?, r.id))).collect());
+            memory.fill(&mut rows);
             if let Err(e) = publish(ctx, &rows, &mut sent) {
                 app.status = format!("{e:#}");
             }
@@ -829,7 +1060,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     let done = if budget {
                         crate::shift::ask_handoff(ctx, id).map(|()| format!("{id}: over budget; writing its handoff."))
                     } else {
-                        crate::shift::commit(ctx, id).map(|child| format!("{id}: new subject opened {child}."))
+                        crate::shift::commit(ctx, id).map(|new| {
+                            let new = new.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+                            format!("{id}: new subject opened {new}.")
+                        })
                     };
                     app.status = done.unwrap_or_else(|e| format!("{e:#}"));
                     loaded = None;
@@ -852,6 +1086,13 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     };
                     loaded = None;
                 }
+            }
+            // Last, so that nothing above is still pending. The row's mark
+            // tells which ended.
+            if let Ok(s) = &settings
+                && idle.tick(ctx, &rows, &app.moving, s.idle, crate::clock::seconds()).is_ok_and(|ended| !ended.is_empty())
+            {
+                loaded = None;
             }
         }
         if action != Action::None {
@@ -932,6 +1173,19 @@ mod tests {
     }
 
     #[test]
+    fn chats_waiting_for_a_lock_have_a_line_each() {
+        let rows = vec![item(1, None, 1, State::Open, 0)];
+        let mut app = App { locks: vec![(1, "db".into())], ..App::default() };
+        let has = |s: &[String], t: &str| s.iter().any(|l| l.trim_end() == t);
+        assert!(has(&screen(&mut app, &rows, 20), "1: waiting for lock db"));
+        app.locks = (1..=5).map(|i| (i, "db".into())).collect();
+        let s = screen(&mut app, &rows, 20);
+        assert!(has(&s, "2: waiting for lock db") && has(&s, "3 more wait for a lock"), "{s:?}");
+        app.locks.clear();
+        assert!(!screen(&mut app, &rows, 20).iter().any(|l| l.contains("lock")));
+    }
+
+    #[test]
     fn marks() {
         let mut i = item(1, None, 1, State::Open, 0);
         assert_eq!(i.mark(), "●");
@@ -990,7 +1244,20 @@ mod tests {
         assert_eq!(app.key(enter(), &rows, t), Action::Rename { topic: 3, title: "rusty".into() });
         app.cursor = Some(2);
         app.key(key('m'), &rows, t);
-        assert!(app.input.is_none() && app.status.contains("reply"));
+        assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
+        for (id, typed, want) in [
+            (2, ">1", Action::MoveUnder { id: 2, parent: Some(1) }),
+            (1, "> 42", Action::MoveUnder { id: 1, parent: Some(42) }),
+            (1, "rust", Action::Move { id: 1, to: "rust".into() }),
+            (2, "rust", Action::None),
+            (1, ">x", Action::None),
+        ] {
+            app.cursor = Some(id);
+            app.key(key('m'), &rows, t);
+            app.paste(typed);
+            assert_eq!(app.key(enter(), &rows, t), want, "{typed}");
+            assert_eq!(app.status.is_empty(), want != Action::None, "{typed}");
+        }
     }
 
     #[test]
@@ -1090,6 +1357,68 @@ mod tests {
         let color = |y: u16| term.backend().buffer()[(26, y)].style().fg;
         use ratatui::style::Color::{Red, Reset, Yellow};
         assert_eq!((color(2), color(3), color(4)), (Some(Reset), Some(Yellow), Some(Red)));
+    }
+
+    #[test]
+    fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
+        let t = Instant::now();
+        let code = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, if i == 3 { State::Closed } else { State::Open }, u64::from(i))).collect();
+        let docs = || -> Vec<Doc> {
+            let seed = |i| if i % 2 == 1 { "about jokes, long enough to be cut" } else { "" };
+            (1..=20).map(|i| Doc::new(i, &format!("t{i}"), seed(i), "")).collect()
+        };
+        let mut app = App { cursor: Some(12), focused: true, ..App::default() };
+        let before = screen(&mut app, &rows, 14);
+        // Scrolled up by hand, so the cursor is not on the last line.
+        app.key(key('k'), &rows, t);
+        app.key(key('k'), &rows, t);
+        let lists = screen(&mut app, &rows, 14);
+        assert_ne!(before, lists);
+
+        assert_eq!(app.key(key('/'), &rows, t), Action::Search);
+        app.start_search(docs());
+        screen(&mut app, &rows, 14);
+        for c in ['j', 'o', 'k', 'e'] {
+            assert_eq!(app.key(key(c), &rows, t), Action::None);
+        }
+        let s = screen(&mut app, &rows, 14);
+        assert_eq!(s[1].trim_end(), "10 FOUND");
+        assert!(s[2].starts_with("›t19") && s[3].starts_with("  seed …out jokes, long eno…"), "{s:?}");
+        for _ in 0..30 {
+            assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::None);
+        }
+        let s = screen(&mut app, &rows, 14);
+        assert!(s.iter().any(|l| l.starts_with("›t1 ")), "the chosen one stays in view: {s:?}");
+        app.settle(&rows);
+        assert_eq!(app.key(code(KeyCode::Esc), &rows, t), Action::None);
+        assert_eq!(screen(&mut app, &rows, 14), lists);
+        assert_eq!(app.cursor, Some(10));
+
+        // Enter shows the chosen chat, a closed one too, at its place under
+        // its topic; with nothing found it does nothing.
+        app.start_search(docs());
+        app.paste("jokes\n");
+        for _ in 0..8 {
+            app.key(code(KeyCode::Down), &rows, t);
+        }
+        app.key(key('x'), &rows, t);
+        assert_eq!(app.key(enter(), &rows, t), Action::None);
+        assert!(screen(&mut app, &rows, 14)[1].starts_with("NOTHING FOUND"));
+        app.key(code(KeyCode::Backspace), &rows, t);
+        for _ in 0..8 {
+            app.key(code(KeyCode::Down), &rows, t);
+        }
+        assert_eq!(app.key(enter(), &rows, t), Action::Show(3));
+        assert_eq!((app.cursor, app.in_recent, app.input.is_none()), (Some(3), false, true));
+
+        // A click on a hit, on either of its lines, shows it.
+        app.start_search(docs());
+        app.paste("jokes");
+        screen(&mut app, &rows, 14);
+        assert_eq!(app.click(1, &rows), Action::None);
+        assert_eq!(app.click(5, &rows), Action::Show(17));
+        assert!(app.input.is_none());
     }
 
     #[test]

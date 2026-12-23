@@ -1,0 +1,650 @@
+//! `n8s drive <id> -- <harness command>`: runs a harness headless, with no
+//! screen of its own, in the chat's hidden pane, so that tmux keeps it alive
+//! when the terminal closes.
+//!
+//! What a harness says and how it is spoken to is a [`Driver`], one per
+//! harness, which only turns lines into [`Event`]s and back. The process
+//! around it is here and the same for all: it holds the lines written while
+//! a turn runs, writes what the timeline shows of the running turn
+//! (`drive.json`) and reads what the user asks for (`drive.in`), both in the
+//! nitty's folder. It holds a lock on `drive.lock` for as long as it runs:
+//! that is how the others know that the chat is driven.
+
+use crate::harness::Harness;
+use crate::nitty::{Nitty, RESUMED, WAITING};
+use crate::run::Ctx;
+use crate::thread::Entry;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::time::{Duration, Instant};
+
+/// What the timeline shows of a driven chat: [`Live`], as JSON.
+pub const LIVE: &str = "drive.json";
+/// What the user asks for: one [`Request`] a line, as JSON.
+pub const INBOX: &str = "drive.in";
+pub const LOCK: &str = "drive.lock";
+/// Set for a driven harness, so that n8s's hooks inside it judge nothing:
+/// the line was judged before it was sent.
+pub const DRIVEN: &str = "N8S_DRIVEN";
+
+/// How often the inbox is read, and the longest a change waits to be shown.
+const TICK: Duration = Duration::from_millis(50);
+/// How long a harness told to stop may take before it is killed.
+const GRACE: Duration = Duration::from_secs(2);
+
+/// One harness, headless: its flags, and its protocol as lines on stdin and
+/// stdout. No I/O here. Every `Vec<String>` is lines for its stdin.
+pub trait Driver {
+    /// The headless command, from the one for its own screen without the
+    /// first message. `known`: the session has a transcript already.
+    fn argv(&self, argv: Vec<String>, known: bool) -> Vec<String>;
+    /// Sent when the process has started. No line of the user goes before
+    /// the driver has read an [`Event::Ready`].
+    fn hello(&mut self) -> Vec<String>;
+    /// Why a line cannot go to the headless harness (a slash command that
+    /// needs its own screen), told to the user.
+    fn refuse(&self, line: &str) -> Option<String>;
+    /// A line of the user; never called while a turn runs.
+    fn line(&mut self, text: &str) -> Vec<String>;
+    /// Ends the running turn, not the session.
+    fn interrupt(&mut self) -> Vec<String>;
+    /// The user's answer to an ask.
+    fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String>;
+    /// One line of its stdout: what happened, and what to send back at once.
+    fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>);
+}
+
+/// `/name` of a slash command, not of a path. The same for every harness so
+/// far; which ones run is for its driver to say.
+pub fn command(line: &str) -> Option<&str> {
+    let name = line.trim_start().strip_prefix('/')?.split_whitespace().next()?;
+    name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':')).then_some(name)
+}
+
+/// The driver of a harness, if n8s can drive it headless.
+pub fn driver(h: Harness) -> Option<Box<dyn Driver>> {
+    match h {
+        Harness::Claude => Some(Box::new(crate::drive_claude::Claude::default())),
+        Harness::Pi => Some(Box::new(crate::drive_pi::Pi::default())),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Event {
+    /// It takes lines now.
+    Ready,
+    /// A turn began: the last line has arrived, or the harness goes on by
+    /// itself.
+    Began,
+    /// The last line did not get into the session, and why. It is kept,
+    /// and sent again with the user's next one.
+    Rejected(String),
+    /// More of the text being written.
+    Text(String),
+    /// That text, whole: it replaces the pieces.
+    Said(String),
+    /// A tool call, folded to one line.
+    Tool(String),
+    /// It waits for the user's answer.
+    Ask(Ask),
+    /// The ask with this id needs no answer any more.
+    Unasked(String),
+    Ended {
+        /// The user cut it.
+        cut: bool,
+        error: Option<String>,
+    },
+}
+
+/// A question the harness cannot go on without: a permission, or a question
+/// of the model.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Ask {
+    pub id: String,
+    /// One line: `Bash: Run the tests`.
+    pub title: String,
+    /// All that would be done: the command, the edit, the plan.
+    #[serde(default)]
+    pub detail: String,
+    /// What [`Answer::Always`] allows from now on; it is not offered without.
+    #[serde(default)]
+    pub always: Option<String>,
+    /// The model's questions. Empty for a permission.
+    #[serde(default)]
+    pub questions: Vec<Question>,
+    /// The driver's own data, given back to it with the answer.
+    #[serde(default)]
+    pub data: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    pub text: String,
+    /// Each option: its label and what it means.
+    #[serde(default)]
+    pub options: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Answer {
+    /// This time only.
+    Allow,
+    Always,
+    Deny,
+    /// One reply for each question.
+    Replies(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Request {
+    Line(String),
+    Answer { id: String, answer: Answer },
+    Interrupt,
+    /// Ends the harness, and this process.
+    Stop,
+}
+
+/// The turn as the driver saw it: ahead of the transcript, which gets a
+/// reply only once it is whole.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LiveTurn {
+    /// When the line was sent; its transcript entry is never older.
+    pub at: String,
+    pub prompt: String,
+    pub entries: Vec<Entry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Live {
+    pub busy: bool,
+    pub turn: Option<LiveTurn>,
+    pub asks: Vec<Ask>,
+    /// Lines written and not sent yet; the next process sends them when this
+    /// one ended before it could.
+    pub queue: VecDeque<String>,
+    /// Told to the user: a refused line, an error, why the session ended.
+    pub note: String,
+    /// How much of the inbox was read, in bytes.
+    pub read: u64,
+}
+
+impl Live {
+    pub fn load(n: &Nitty) -> Live {
+        fs::read_to_string(n.file(LIVE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Whole or not at all: it is read while it is written.
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let tmp = dir.join("drive.json.new");
+        fs::write(&tmp, serde_json::to_string(self)?).with_context(|| format!("writing {}", tmp.display()))?;
+        fs::rename(&tmp, dir.join(LIVE)).with_context(|| format!("writing in {}", dir.display()))
+    }
+}
+
+/// The requests in the inbox from byte `from`, and where the last whole line
+/// ends.
+pub fn requests(dir: &Path, from: u64) -> (Vec<Request>, u64) {
+    let mut text = String::new();
+    let read = fs::File::open(dir.join(INBOX)).and_then(|mut f| {
+        f.seek(SeekFrom::Start(from))?;
+        f.read_to_string(&mut text)
+    });
+    if read.is_err() {
+        return (Vec::new(), from);
+    }
+    let whole = text.rfind('\n').map_or(0, |i| i + 1);
+    let all = text[..whole].lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    (all, from + whole as u64)
+}
+
+pub fn request(dir: &Path, r: &Request) -> Result<()> {
+    let path = dir.join(INBOX);
+    let line = format!("{}\n", serde_json::to_string(r)?);
+    // One write: two writers never mix their lines.
+    let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    f.write_all(line.as_bytes()).with_context(|| format!("writing {}", path.display()))
+}
+
+/// What the process does with events and requests, without its I/O.
+struct Session {
+    driver: Box<dyn Driver>,
+    live: Live,
+    ready: bool,
+    /// A line was rejected: nothing goes before the user writes again.
+    held: bool,
+    /// Sent, and no sign of it yet: it is kept if the harness ends now.
+    unseen: Option<String>,
+    /// The last entry is a text still being written.
+    writing: bool,
+    /// What the `waiting` mark becomes: its content, or none to remove it.
+    mark: Option<Option<&'static str>>,
+}
+
+impl Session {
+    fn new(driver: Box<dyn Driver>) -> Session {
+        Session { driver, live: Live::default(), ready: false, held: false, unseen: None, writing: false, mark: None }
+    }
+
+    /// Sends the next queued line, when no turn runs.
+    fn next(&mut self) -> Vec<String> {
+        while self.ready && !self.held && !self.live.busy {
+            let Some(line) = self.live.queue.pop_front() else { break };
+            if let Some(why) = self.driver.refuse(&line) {
+                self.live.note = why;
+                continue;
+            }
+            self.live.note.clear();
+            self.live.busy = true;
+            self.live.turn = Some(LiveTurn { at: crate::clock::now_ms(), prompt: line.clone(), entries: Vec::new() });
+            self.writing = false;
+            self.mark = Some(None);
+            let out = self.driver.line(&line);
+            self.unseen = Some(line);
+            return out;
+        }
+        Vec::new()
+    }
+
+    fn entry(&mut self, e: Entry, writing: bool) {
+        let entries = &mut self.live.turn.get_or_insert_default().entries;
+        if self.writing && matches!(e, Entry::Assistant(_)) {
+            entries.pop();
+        }
+        entries.push(e);
+        self.writing = writing;
+    }
+
+    fn event(&mut self, e: Event) {
+        self.unseen = self.unseen.take().filter(|_| matches!(e, Event::Ready));
+        match e {
+            Event::Ready => self.ready = true,
+            Event::Began => {
+                self.live.busy = true;
+                self.mark = Some(None);
+            }
+            Event::Rejected(why) => {
+                self.live.busy = false;
+                self.live.asks.clear();
+                self.held = true;
+                if let Some(t) = self.live.turn.take() {
+                    self.live.queue.push_front(t.prompt);
+                }
+                self.live.note = why;
+                // No turn ended.
+                self.mark = Some(Some(RESUMED));
+            }
+            Event::Text(more) => {
+                if self.writing
+                    && let Some(Entry::Assistant(t)) = self.live.turn.get_or_insert_default().entries.last_mut()
+                {
+                    t.push_str(&more);
+                } else if !more.trim().is_empty() {
+                    self.entry(Entry::Assistant(more.trim_start().to_string()), true);
+                }
+            }
+            Event::Said(t) => self.entry(Entry::Assistant(t), false),
+            Event::Tool(t) => self.entry(Entry::Tool(t), false),
+            Event::Ask(a) => self.live.asks.push(a),
+            Event::Unasked(id) => self.live.asks.retain(|a| a.id != id),
+            Event::Ended { cut, error } => {
+                self.live.busy = false;
+                self.live.asks.clear();
+                self.writing = false;
+                if let Some(e) = error {
+                    self.live.note = e;
+                }
+                // A cut turn waits for the user too, but it did not end.
+                self.mark = Some(Some(if cut { RESUMED } else { "" }));
+            }
+        }
+    }
+
+    /// A line on the harness's stdout; what to send back.
+    fn read(&mut self, line: &str) -> Vec<String> {
+        let (events, out) = self.driver.read(line);
+        events.into_iter().for_each(|e| self.event(e));
+        out
+    }
+
+    fn request(&mut self, r: Request) -> Vec<String> {
+        match r {
+            Request::Line(l) => {
+                self.held = false;
+                self.live.queue.push_back(l);
+            }
+            Request::Answer { id, answer } => {
+                if let Some(i) = self.live.asks.iter().position(|a| a.id == id) {
+                    let ask = self.live.asks.remove(i);
+                    return self.driver.answer(&ask, &answer);
+                }
+            }
+            Request::Interrupt if self.live.busy => return self.driver.interrupt(),
+            Request::Interrupt | Request::Stop => {}
+        }
+        Vec::new()
+    }
+
+    /// The harness ended: what it never got waits for the next process.
+    fn ended(&mut self, why: Option<String>) {
+        self.live.busy = false;
+        self.live.asks.clear();
+        if let Some(l) = self.unseen.take() {
+            self.live.queue.push_front(l);
+        }
+        if let Some(w) = why {
+            self.live.note = w;
+        }
+    }
+}
+
+/// Takes the chat's lock; none when another process drives it.
+fn lock(dir: &Path) -> Result<Option<fs::File>> {
+    let f = fs::File::create(dir.join(LOCK))?;
+    // `driven` holds it for an instant when it asks.
+    for _ in 0..50 {
+        if f.try_lock().is_ok() {
+            return Ok(Some(f));
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(None)
+}
+
+/// Whether the chat's harness runs headless now.
+pub fn driven(n: &Nitty) -> bool {
+    // Never created here: asking about a chat leaves nothing in its folder.
+    fs::File::open(n.file(LOCK)).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
+fn spawn(argv: &[String]) -> Result<Child> {
+    let mut c = Command::new(&argv[0]);
+    c.args(&argv[1..]).env(DRIVEN, "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl is async-signal-safe. The harness ends with this process,
+    // however that ends: it never goes on with nobody to answer it.
+    unsafe {
+        c.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    c.spawn().with_context(|| format!("could not run {}", argv[0]))
+}
+
+/// The harness's stdout, line by line; closed when it ends.
+fn lines_of(out: impl Read + Send + 'static) -> Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(out).split(b'\n') {
+            let Ok(line) = line else { break };
+            if tx.send(String::from_utf8_lossy(&line).into_owned()).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+fn send(to: &mut Option<ChildStdin>, lines: Vec<String>) {
+    // A harness that ended is seen on its stdout.
+    if let Some(to) = to {
+        for l in lines {
+            let _ = to.write_all(format!("{l}\n").as_bytes());
+        }
+        let _ = to.flush();
+    }
+}
+
+/// Ends the harness: at once in the middle of a turn, else by closing its
+/// stdin, and by force when it does not end.
+fn stop(child: &mut Child, busy: bool) {
+    let pid = child.id() as libc::pid_t;
+    let started = Instant::now();
+    let mut told = false;
+    while matches!(child.try_wait(), Ok(None)) {
+        if !told && (busy || started.elapsed() > GRACE / 2) {
+            told = true;
+            // SAFETY: our own child, not waited for yet, so the pid is its.
+            unsafe { libc::kill(pid, libc::SIGTERM) };
+        }
+        if started.elapsed() > GRACE {
+            let _ = child.kill();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+pub fn run(ctx: &Ctx, id: u32, argv: Vec<String>) -> Result<()> {
+    let n = ctx.store.get(id)?;
+    let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
+    let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
+    let mut s = Session::new(driver(harness).with_context(|| format!("no headless driver for chat {id}"))?);
+    println!("chat {id} runs headless: its conversation is in the timeline.");
+    let mut child = match spawn(&argv) {
+        Ok(c) => c,
+        Err(e) => {
+            return leave(s, &n.dir, Some(format!("{e:#}")));
+        }
+    };
+    let mut to = child.stdin.take();
+    let out = lines_of(child.stdout.take().context("stdout")?);
+    let err = lines_of(child.stderr.take().context("stderr")?);
+    send(&mut to, s.driver.hello());
+    let mut shown = Live::default();
+    s.live.save(&n.dir)?;
+    let mut stopped = false;
+    let mut last_error = String::new();
+    'run: loop {
+        let mut lines = match out.recv_timeout(TICK) {
+            Ok(l) => vec![l],
+            Err(RecvTimeoutError::Timeout) => Vec::new(),
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        // All that is there, then one write of the state.
+        lines.extend(out.try_iter().take(500));
+        let starting = !s.ready;
+        for l in lines {
+            let back = s.read(&l);
+            send(&mut to, back);
+        }
+        if let Some(l) = err.try_iter().filter(|l| !l.trim().is_empty()).last() {
+            last_error = l;
+        }
+        // It started: what it warned of on the way is not why it ends.
+        if starting && s.ready {
+            last_error.clear();
+        }
+        let (requests, read) = requests(&n.dir, s.live.read);
+        s.live.read = read;
+        for r in requests {
+            // What came before a stop is kept, what comes after is not lost:
+            // the rest of the queue waits for the next process.
+            stopped |= r == Request::Stop;
+            let back = s.request(r);
+            send(&mut to, back);
+        }
+        if stopped {
+            break 'run;
+        }
+        let next = s.next();
+        // Before the line is sent: a quick turn may end before the next write.
+        match s.mark.take() {
+            Some(Some(text)) => fs::write(n.file(WAITING), text)?,
+            Some(None) => drop(fs::remove_file(n.file(WAITING))),
+            None => {}
+        }
+        if s.live != shown {
+            s.live.save(&n.dir)?;
+            shown = s.live.clone();
+        }
+        send(&mut to, next);
+    }
+    drop(to);
+    stop(&mut child, s.live.busy || !stopped);
+    let status = child.wait()?;
+    std::thread::sleep(Duration::from_millis(20));
+    if let Some(l) = err.try_iter().filter(|l| !l.trim().is_empty()).last() {
+        last_error = l;
+    }
+    let why = (!stopped).then(|| match last_error.trim() {
+        "" => format!("the session ended ({status}); write to resume it"),
+        e => format!("the session ended ({status}): {e}"),
+    });
+    leave(s, &n.dir, why)
+}
+
+/// The last thing the process writes: why it ended, and every line it never
+/// sent, also those that came while it was ending.
+fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
+    s.ended(why);
+    let (last, read) = requests(dir, s.live.read);
+    s.live.read = read;
+    s.live.queue.extend(last.into_iter().filter_map(|r| if let Request::Line(l) = r { Some(l) } else { None }));
+    s.live.save(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Says what it is told, one event per line: `ready`, `said x`, `end`.
+    #[derive(Default)]
+    struct Echo;
+
+    impl Driver for Echo {
+        fn argv(&self, argv: Vec<String>, _: bool) -> Vec<String> {
+            argv
+        }
+        fn hello(&mut self) -> Vec<String> {
+            Vec::new()
+        }
+        fn refuse(&self, line: &str) -> Option<String> {
+            line.starts_with('/').then(|| format!("no {line}"))
+        }
+        fn line(&mut self, text: &str) -> Vec<String> {
+            vec![text.to_string()]
+        }
+        fn interrupt(&mut self) -> Vec<String> {
+            vec!["INT".into()]
+        }
+        fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String> {
+            vec![format!("{} {answer:?}", ask.id)]
+        }
+        fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>) {
+            let e = match line.split_once(' ').unwrap_or((line, "")) {
+                ("ready", _) => Event::Ready,
+                ("began", _) => Event::Began,
+                ("rejected", why) => Event::Rejected(why.into()),
+                ("text", t) => Event::Text(t.into()),
+                ("said", t) => Event::Said(t.into()),
+                ("tool", t) => Event::Tool(t.into()),
+                ("ask", id) => Event::Ask(Ask { id: id.into(), ..Ask::default() }),
+                (_, cut) => Event::Ended { cut: !cut.is_empty(), error: None },
+            };
+            (vec![e], Vec::new())
+        }
+    }
+
+    fn session() -> Session {
+        Session::new(Box::new(Echo))
+    }
+
+    #[test]
+    fn a_line_waits_for_the_harness_and_for_the_turn_before_it() {
+        let mut s = session();
+        s.request(Request::Line("a".into()));
+        s.request(Request::Line("/x".into()));
+        s.request(Request::Line("b".into()));
+        assert!(s.next().is_empty(), "not ready");
+        s.read("ready");
+        assert_eq!(s.next(), ["a"]);
+        assert_eq!(s.mark.take(), Some(None), "no longer waiting");
+        assert!(s.next().is_empty(), "a turn runs");
+        s.read("end");
+        assert_eq!(s.mark.take(), Some(Some("")));
+        assert_eq!(s.next(), ["b"], "the refused line is skipped");
+        s.read("end cut");
+        assert_eq!(s.mark.take(), Some(Some(RESUMED)), "a cut turn never starts a build");
+        s.request(Request::Line("/x".into()));
+        assert!(s.next().is_empty());
+        assert_eq!((s.live.note.as_str(), s.live.busy), ("no /x", false));
+    }
+
+    #[test]
+    fn a_text_grows_then_is_replaced_by_the_whole() {
+        let mut s = session();
+        for l in ["ready", "began", "text  Hel", "text lo", "tool Bash: ls", "text Do", "said Done.", "said More."] {
+            s.read(l);
+        }
+        let e = &s.live.turn.as_ref().unwrap().entries;
+        assert_eq!(e[..], [Entry::Assistant("Hello".into()), Entry::Tool("Bash: ls".into()), Entry::Assistant("Done.".into()), Entry::Assistant("More.".into())]);
+    }
+
+    #[test]
+    fn an_ask_is_answered_once_and_an_interrupt_needs_a_turn() {
+        let mut s = session();
+        assert!(s.request(Request::Interrupt).is_empty());
+        s.read("began");
+        s.read("ask 7");
+        let allow = Request::Answer { id: "7".into(), answer: Answer::Allow };
+        assert_eq!(s.request(allow.clone()), ["7 Allow"]);
+        assert!(s.request(allow).is_empty() && s.live.asks.is_empty());
+        assert_eq!(s.request(Request::Interrupt), ["INT"]);
+    }
+
+    #[test]
+    fn a_line_the_harness_never_took_is_kept() {
+        let mut s = session();
+        s.read("ready");
+        s.request(Request::Line("a".into()));
+        s.request(Request::Line("b".into()));
+        s.next();
+        s.ended(Some("gone".into()));
+        assert_eq!((s.live.queue.make_contiguous().to_vec(), s.live.note.as_str()), (vec!["a".to_string(), "b".into()], "gone"));
+        // Seen to have begun, it is in the session.
+        let mut s = session();
+        s.read("ready");
+        s.request(Request::Line("a".into()));
+        s.next();
+        s.read("began");
+        s.ended(None);
+        assert!(s.live.queue.is_empty());
+    }
+
+    #[test]
+    fn a_rejected_line_is_kept_and_goes_with_the_next_one() {
+        let mut s = session();
+        s.read("ready");
+        s.request(Request::Line("a".into()));
+        assert_eq!(s.next(), ["a"]);
+        s.read("rejected no key");
+        assert_eq!(s.mark.take(), Some(Some(RESUMED)));
+        assert!(s.next().is_empty() && s.live.turn.is_none(), "not again by itself");
+        assert_eq!((s.live.queue.len(), s.live.note.as_str(), s.live.busy), (1, "no key", false));
+        s.request(Request::Line("b".into()));
+        assert_eq!(s.next(), ["a"]);
+        s.read("end");
+        assert_eq!(s.next(), ["b"]);
+    }
+
+    #[test]
+    fn the_inbox_is_read_by_whole_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(requests(dir.path(), 0), (Vec::new(), 0));
+        request(dir.path(), &Request::Line("two\nlines".into())).unwrap();
+        request(dir.path(), &Request::Answer { id: "x".into(), answer: Answer::Replies(vec!["Tea".into()]) }).unwrap();
+        let (all, at) = requests(dir.path(), 0);
+        assert_eq!(all, [Request::Line("two\nlines".into()), Request::Answer { id: "x".into(), answer: Answer::Replies(vec!["Tea".into()]) }]);
+        fs::OpenOptions::new().append(true).open(dir.path().join(INBOX)).unwrap().write_all(b"\"stop\"").unwrap();
+        assert_eq!(requests(dir.path(), at), (Vec::new(), at), "half a line");
+    }
+}

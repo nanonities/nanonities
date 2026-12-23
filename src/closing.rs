@@ -9,11 +9,11 @@
 use crate::config::Layer;
 use crate::nitty::{Nitty, RETURN, State, Store, WAITING};
 use crate::run::{self, Ctx};
-use crate::thread::{self, Entry};
+use crate::thread;
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The longest prompt copied into a return, in characters. A continued
 /// chat's seed holds the return before it, so without a limit the returns
@@ -70,7 +70,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
         n.meta.title
     );
     let main = ctx.tmux.workspace()?.map(|w| w.main);
-    let shown = ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main);
+    let shown = ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main) || crate::headless::shown(ctx)? == Some(id);
     run::close(ctx, id, true)?;
     let title = crate::shift::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
     let child = ctx.store.create(Some(id), &title, &seed)?;
@@ -87,11 +87,11 @@ pub fn write(root: &Path, n: &Nitty) -> Result<()> {
         return Ok(());
     }
     let path = n.file(RETURN);
-    fs::write(&path, text(root, n)).with_context(|| format!("writing {}", path.display()))
+    fs::write(&path, text(root, n, thread::read(root, n))).with_context(|| format!("writing {}", path.display()))
 }
 
-fn text(root: &Path, n: &Nitty) -> String {
-    let transcript = thread::path_of(root, n).and_then(|p| Some((fs::read_to_string(&p).ok()?, p)));
+/// The collected return. `transcript` is the session's, and its path.
+fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String {
     let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.meta.title);
     out.push_str("Collected by n8s when the chat closed; no model wrote it.\n\n");
 
@@ -113,11 +113,7 @@ fn text(root: &Path, n: &Nitty) -> String {
             out.push_str(&format!("- `{f}`\n"));
         }
     }
-    let last = thread::timed(n, &transcript).into_iter().rev().find_map(|(_, e)| match e {
-        Entry::Assistant(t) => Some(t),
-        _ => None,
-    });
-    if let Some(t) = last {
+    if let Some(t) = thread::last_reply(n, &transcript) {
         out.push_str(&format!("\n## Last reply\n\n{t}\n"));
     }
     out.push_str(&format!("\n## Transcript\n\n`{}`\n", path.display()));
@@ -162,7 +158,12 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
     calls
         .into_iter()
         .map(|(id, f)| (id, root.join(f).display().to_string()))
-        .filter(|(id, f)| !failed.contains(id) && !Path::new(f).starts_with(&own))
+        // A moved chat's session wrote to its old path, now a link.
+        .filter(|(id, f)| {
+            let f = Path::new(f);
+            let real = f.parent().map(&absolute).unwrap_or_default();
+            !failed.contains(id) && !f.starts_with(&own) && !real.starts_with(&own)
+        })
         .map(|(_, f)| Path::new(&f).strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or(f))
         .collect()
 }
@@ -192,6 +193,19 @@ mod tests {
         .join("\n");
         let got = files(&t, Path::new("/p"), Path::new("/p/.nanonities/nitties/1"));
         assert_eq!(got.into_iter().collect::<Vec<_>>(), ["/elsewhere/c.md", "src/a.rs", "src/b.rs", "src/pi.rs"]);
+    }
+
+    #[test]
+    fn a_moved_chats_own_files_are_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        for _ in 0..2 {
+            store.create(None, "t", "").unwrap();
+        }
+        let old = store.get(2).unwrap().file(RETURN);
+        let n = crate::moves::to(&store, 2, Some(1)).unwrap();
+        let t = serde_json::json!({"message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":old}}]}}).to_string();
+        assert!(files(&t, dir.path(), &n.dir).is_empty());
     }
 
     #[test]

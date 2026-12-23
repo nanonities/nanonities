@@ -3,11 +3,12 @@
 //! One folder per nitty, nested as the tree: `.nanonities/nitties/1/4/9/`.
 //! A folder is named by the nitty's id, a sequence number for the whole
 //! project; its depth is the level, with no limit: 1 a chat, 2 and
-//! deeper a reply. Each folder holds:
+//! deeper a reply. `n8s move` leaves a link at the old place. Each folder holds:
 //! - `nitty.md`: TOML front matter between `+++` lines, then the seed;
 //! - `AGENTS.md`: the summary for everything below, written by sessions;
 //! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
 //!   by the session when the user asks for it;
+//! - `above.md`: after a subject cut, the last reply the user saw above it;
 //! - `log.md`: only appended to: the seed, the events, every return.
 
 use crate::clock;
@@ -22,6 +23,8 @@ pub const NITTY: &str = "nitty.md";
 pub const AGENTS: &str = "AGENTS.md";
 pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
+/// The last reply of the chat a subject cut's line was typed in.
+pub const ABOVE: &str = "above.md";
 /// When the user last wrote in the nitty, in milliseconds since the epoch.
 pub const WROTE: &str = "wrote";
 /// Present once the session's turn ended, until the user writes. Empty when
@@ -46,6 +49,14 @@ impl State {
             State::Proposed => "·",
             State::Open => "▶",
             State::Closed => "✓",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Proposed => "proposed",
+            State::Open => "open",
+            State::Closed => "closed",
         }
     }
 }
@@ -172,6 +183,16 @@ impl Store {
         Ok(out)
     }
 
+    /// What search reads: every nitty's title, seed and return.
+    pub fn docs(&self) -> Result<Vec<crate::search::Doc>> {
+        let doc = |n: Nitty| {
+            // A return that cannot be read hides only itself.
+            let ret = n.read_return().ok().flatten().unwrap_or_default();
+            crate::search::Doc::new(n.id, &n.meta.title, &n.seed, &ret)
+        };
+        Ok(self.all()?.into_iter().map(doc).collect())
+    }
+
     pub fn get(&self, id: u32) -> Result<Nitty> {
         self.all()?.into_iter().find(|n| n.id == id).with_context(|| format!("no nitty {id}"))
     }
@@ -184,7 +205,7 @@ impl Store {
 
     pub fn save(&self, n: &Nitty) -> Result<()> {
         let path = n.file(NITTY);
-        fs::write(&path, n.render()?).with_context(|| format!("writing {}", path.display()))
+        replace(&path, &n.render()?)
     }
 
     /// A new nitty in state `proposed`: a top chat without a parent, else a
@@ -318,10 +339,27 @@ impl Store {
                 out.push_str(&format!("- {}\n", s.display()));
             }
         }
+        // Not in the seed, which placement and titles are made from.
+        let above = n.file(ABOVE);
+        if above.exists() {
+            out.push_str(&format!(
+                "The last reply the user saw before writing this, from another session. Read it only if the text below refers back to it (\"do it as you said\"): {}\n",
+                above.display()
+            ));
+        }
         out.push('\n');
         out.push_str(&n.seed);
         out
     }
+}
+
+/// Writes a file whole, through a rename: the sidebar and the hooks read it
+/// at any time, and must never see half of it.
+pub(crate) fn replace(path: &Path, text: &str) -> Result<()> {
+    let new = path.with_extension(format!("new-{}", std::process::id()));
+    fs::write(&new, text)
+        .and_then(|()| fs::rename(&new, path))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// Collects the nitties in `dir` and below; `ancestors` are the ids above it.
@@ -334,6 +372,10 @@ fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
         let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
+        // A link is where a moved chat was (`moves.rs`).
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
         let sub = entry.path();
         let file = sub.join(NITTY);
         if !file.is_file() {
@@ -349,7 +391,7 @@ fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
 }
 
 /// Appends one event to the nitty's `log.md`.
-fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
+pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
     let path = n.file(LOG);
     let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
     let mut entry = format!("## {} {event}\n\n", clock::now());
@@ -470,6 +512,11 @@ mod tests {
         assert!(!m.contains("nitties/1/2/AGENTS.md"));
         assert!(m.ends_with("\n\nDo the thing."));
         assert!(!m.contains("nanonities/topics/"), "no topic file yet");
+        assert!(!m.contains(ABOVE));
+        fs::write(reply.file(ABOVE), "1. do x").unwrap();
+        let m = store.first_message(&reply);
+        assert!(m.contains("nitties/1/2/3/above.md\n\nDo the thing."), "a pointer, before the seed: {m}");
+        assert!(!m.contains("1. do x"), "not its text");
 
         let mut ch = crate::topics::Topics::default();
         ch.list.push(crate::topics::Topic { id: 7, title: None, nitties: vec![1] });

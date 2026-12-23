@@ -35,6 +35,14 @@ pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result
             set_state("running");
             let status = Command::new(&spec.argv[0]).args(&spec.argv[1..]).envs(spec.env).status();
             reset_terminal();
+            // Left in its own screen: back to the timeline, which goes on.
+            if status.as_ref().is_ok_and(|s| s.success()) && crate::headless::drives(ctx, &ctx.store.get(id)?, &Layer::default())? {
+                set_state("ended");
+                if me.is_some() && ctx.tmux.workspace()?.map(|w| w.main) == me {
+                    crate::headless::show(ctx, crate::headless::Target::Chat(id), true)?;
+                }
+                return Ok(());
+            }
             match status {
                 Ok(_) => println!("\r\n\x1b[2m── the session ended ──\x1b[0m"),
                 Err(e) => println!("\r\ncould not run {}: {e}", spec.argv[0]),

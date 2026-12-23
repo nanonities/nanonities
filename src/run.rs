@@ -67,7 +67,7 @@ impl Ctx {
     /// The settings for a nitty: global, project, what the nitty pinned,
     /// the command line. A started nitty keeps its harness; a new one runs
     /// a Claude model on the claude CLI only.
-    fn settings(&self, n: &Nitty, cli: Layer) -> Result<Settings> {
+    pub(crate) fn settings(&self, n: &Nitty, cli: Layer) -> Result<Settings> {
         if let (Some(want), Some(have)) = (&cli.harness, &n.meta.harness)
             && want != have
         {
@@ -86,7 +86,7 @@ impl Ctx {
         Ok(config::resolve([self.global.clone(), self.project()?, pinned, cli]))
     }
 
-    fn exe(&self) -> String {
+    pub(crate) fn exe(&self) -> String {
         self.exe.display().to_string()
     }
 }
@@ -96,12 +96,14 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
     let settings = config::resolve([ctx.global.clone(), ctx.project()?]);
     let conf = tmux::CONF.replace("@FOCUS@", &settings.focus_key);
     let path = ctx.store.dir().join("tmux.conf");
-    ctx.tmux.ensure_workspace(
+    let ws = ctx.tmux.ensure_workspace(
         &ctx.store.root,
         ["sidebar", "pane", "prompt-box", "timeline"].map(|c| [ctx.exe(), c.into()]).each_ref().map(|a| a.as_slice()),
         &ctx.pane_env(),
         (&path, &conf),
-    )
+        !settings.headless,
+    )?;
+    crate::headless::arrange(ctx, ws, settings.headless)
 }
 
 #[derive(Debug, PartialEq)]
@@ -139,10 +141,15 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
         }
         // A resume message carries the notice: what changed in the shared
         // files since the session last saw them, closed time included.
+        // Without a message it stays for the next line, as queued notes do:
+        // the hook, which this message passes too, adds those.
         State::Open | State::Closed => {
-            let first = match (message, crate::notice::take(&ctx.store, &n)?) {
-                (Some(m), Some(note)) => Some(format!("{m}\n\n{note}")),
-                (m, _) => m.map(String::from),
+            let first = match message {
+                Some(m) => Some(match crate::notice::take(&ctx.store, &n)? {
+                    Some(note) => format!("{m}\n\n{note}"),
+                    None => m.to_string(),
+                }),
+                None => None,
             };
             (true, n.meta.session.clone().unwrap_or_default(), first)
         }
@@ -201,6 +208,15 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
 /// one. Returns the pane id. A session is never started twice.
 pub fn open(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
     workspace(ctx)?;
+    let running = |p: &tmux::Pane| p.state == "running" && !p.dead;
+    if !ctx.tmux.pane_of(id)?.is_some_and(|p| running(&p)) && crate::headless::drives(ctx, &ctx.store.get(id)?, &cli)? {
+        return crate::headless::open(ctx, id, cli, None);
+    }
+    open_screen(ctx, id, cli)
+}
+
+/// The same, always with the harness's own screen.
+pub fn open_screen(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
     let pane = ctx.tmux.pane_of(id)?;
     if let Some(p) = &pane
         && p.state == "running"
@@ -226,9 +242,13 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
 }
 
 /// Shows a nitty in the main area, and gives it the keyboard if `focus`. A
-/// nitty without a pane gets one with its card. Returns the pane id.
+/// nitty without a pane gets one with its card. Returns the pane id: the
+/// timeline's, when n8s holds the conversation itself.
 pub fn show(ctx: &Ctx, id: u32, focus: bool) -> Result<String> {
     workspace(ctx)?;
+    if crate::headless::takes(ctx, &ctx.store.get(id)?)? {
+        return crate::headless::show(ctx, crate::headless::Target::Chat(id), focus);
+    }
     let pane = match ctx.tmux.pane_of(id)? {
         Some(p) => p.id,
         None => card(ctx, &ctx.store.get(id)?)?,
@@ -241,6 +261,11 @@ pub fn show(ctx: &Ctx, id: u32, focus: bool) -> Result<String> {
 /// `other`: on the other harness, or toggled when it is already there.
 pub fn compose(ctx: &Ctx, other: bool) -> Result<()> {
     let ws = workspace(ctx)?;
+    if ctx.launch_settings()?.headless {
+        use crate::headless::{Target, target};
+        let was = target(&ctx.store) == Some(Target::New { other: true });
+        return crate::headless::show(ctx, Target::New { other: other && !was }, true).map(drop);
+    }
     if ctx.tmux.panes()?.iter().any(|p| p.id == ws.main && p.role == "blank") {
         ctx.tmux.select(&ws.main)?;
         return if other { ctx.tmux.keys(&ws.main, &["M-H"]) } else { Ok(()) };
@@ -285,9 +310,13 @@ pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
     }
     crate::closing::write(&ctx.store.root, &n)?;
     ctx.store.close(id)?;
-    if let Some(p) = pane {
+    crate::headless::close(ctx, &n)?;
+    if let Some(p) = pane.filter(|p| ctx.tmux.pane_of(id).is_ok_and(|q| q.is_some_and(|q| q.id == p.id))) {
         let main = ctx.tmux.workspace()?.is_some_and(|ws| ws.main == p.id);
-        if main {
+        if main && crate::headless::drives(ctx, &n, &Layer::default())? {
+            crate::headless::show(ctx, crate::headless::Target::Chat(id), true)?;
+            ctx.tmux.kill(&p.id)?;
+        } else if main {
             let argv = [ctx.exe(), "pane".into(), id.to_string()];
             ctx.tmux.respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])?;
         } else {
@@ -298,7 +327,7 @@ pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
 }
 
 /// The hidden window's name: the id and the start of the title.
-fn window_name(n: &Nitty) -> String {
+pub(crate) fn window_name(n: &Nitty) -> String {
     let title: String = n.meta.title.chars().take(20).collect();
     format!("{} {title}", n.id)
 }
