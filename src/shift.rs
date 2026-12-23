@@ -12,7 +12,7 @@
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
-use crate::nitty::{AGENTS, NITTY, Store};
+use crate::nitty::{AGENTS, NITTY, Store, WAITING};
 use crate::notice;
 use crate::run::{self, Ctx};
 use anyhow::{Context, Result};
@@ -43,13 +43,15 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 }
 
 /// The claude hook's settings, given with `--settings`: `n8s
-/// claude-submit` on every prompt. Written at each launch, since the path
+/// claude-submit` on every prompt, `n8s claude-stop` at the end of every
+/// turn. Written at each launch, since the path
 /// of the binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
-    let command = format!("{} claude-submit", sh_quote(&exe.display().to_string()));
+    let exe = sh_quote(&exe.display().to_string());
+    let hook = |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
     let json = serde_json::json!({
-        "hooks": { "UserPromptSubmit": [ { "hooks": [ { "type": "command", "command": command } ] } ] }
+        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop") }
     });
     fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
@@ -115,6 +117,23 @@ fn take_pass(store: &Store, id: u32) -> Result<bool> {
     Ok(false)
 }
 
+/// A line went through to nitty `id`'s session: the session is no longer
+/// waiting, and a line the user wrote moves the chat up in "Recent chats".
+/// The prompts n8s types itself do not.
+pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
+    let n = store.get(id)?;
+    let waiting = n.file(WAITING);
+    if waiting.exists() {
+        fs::remove_file(waiting)?;
+    }
+    let line = line.trim_start();
+    let typed = ["[nanonities]", crate::harness::CLOSING_PREFIX, crate::harness::HANDOFF_PREFIX];
+    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) {
+        store.wrote(&n)?;
+    }
+    Ok(())
+}
+
 /// What claude's `UserPromptSubmit` hook prints for one prompt: a block on a
 /// new subject, after the line is offered; the notice, if a shared file
 /// changed, when the line goes through; nothing otherwise. `input` is the
@@ -133,6 +152,7 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
         return Ok(None);
     }
     if take_pass(&ctx.store, id)? {
+        through(&ctx.store, id, &s.prompt)?;
         return notice_context(ctx, id);
     }
     let transcript = s.transcript_path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
@@ -143,7 +163,10 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     }
     let reply = last_reply(&crate::thread::claude(&transcript), text);
     let reason = match judge(ctx, id, &lines, &reply, &s.prompt)? {
-        Verdict::Same => return notice_context(ctx, id),
+        Verdict::Same => {
+            through(&ctx.store, id, &s.prompt)?;
+            return notice_context(ctx, id);
+        }
         Verdict::Shift => {
             offer(&ctx.store, id, &s.prompt)?;
             "n8s: new subject. A child opens unless you press alt+shift+s."

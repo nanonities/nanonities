@@ -2,8 +2,8 @@
 //!
 //! One folder per nitty, nested as the tree: `.nanonities/nitties/1/4/9/`.
 //! A folder is named by the nitty's id, a sequence number for the whole
-//! project; its depth is the level, with no limit: 1 a channel, 2 a
-//! message, 3 and deeper a thread reply. Each folder holds:
+//! project; its depth is the level, with no limit: 1 a chat, 2 and
+//! deeper a reply. Each folder holds:
 //! - `nitty.md`: TOML front matter between `+++` lines, then the seed;
 //! - `AGENTS.md`: the summary for everything below, written by sessions;
 //! - `return.md`: written by the session, when it is asked to close;
@@ -21,6 +21,10 @@ pub const NITTY: &str = "nitty.md";
 pub const AGENTS: &str = "AGENTS.md";
 pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
+/// When the user last wrote in the nitty, in milliseconds since the epoch.
+pub const WROTE: &str = "wrote";
+/// Present once the session's turn ended, until the user writes.
+pub const WAITING: &str = "waiting";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -64,7 +68,7 @@ pub struct Meta {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nitty {
     pub id: u32,
-    /// Ids from the channel down to the parent; empty for a channel.
+    /// Ids from the top chat down to the parent; empty for a top chat.
     pub ancestors: Vec<u32>,
     pub meta: Meta,
     pub seed: String,
@@ -83,6 +87,15 @@ impl Nitty {
 
     pub fn file(&self, name: &str) -> PathBuf {
         self.dir.join(name)
+    }
+
+    /// When the user last wrote here, in milliseconds since the epoch;
+    /// else when it was created.
+    pub fn last_write(&self) -> u64 {
+        fs::read_to_string(self.file(WROTE))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or_else(|| clock::parse(&self.meta.created).unwrap_or(0) * 1000)
     }
 
     /// The return the session wrote, if any.
@@ -160,12 +173,18 @@ impl Store {
         self.all()?.into_iter().find(|n| n.id == id).with_context(|| format!("no nitty {id}"))
     }
 
+    /// The user wrote in the nitty: now.
+    pub fn wrote(&self, n: &Nitty) -> Result<()> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        fs::write(n.file(WROTE), now.to_string()).with_context(|| format!("writing in {}", n.dir.display()))
+    }
+
     pub fn save(&self, n: &Nitty) -> Result<()> {
         let path = n.file(NITTY);
         fs::write(&path, n.render()?).with_context(|| format!("writing {}", path.display()))
     }
 
-    /// A new nitty in state `proposed`: a channel without a parent, else a
+    /// A new nitty in state `proposed`: a top chat without a parent, else a
     /// child of `parent`, at any depth.
     pub fn create(&self, parent: Option<u32>, title: &str, seed: &str) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
@@ -276,8 +295,8 @@ impl Store {
         );
         let mut dir = self.nitties_dir();
         let mut summaries = Vec::new();
-        // The channel's file, then the ancestors' (Shared knowledge point 8).
-        if let Some(rel) = crate::channels::agents_of(self, n) {
+        // The topic's file, then the ancestors' (Shared knowledge point 8).
+        if let Some(rel) = crate::topics::agents_of(self, n) {
             let path = self.root.join(rel);
             if path.exists() {
                 summaries.push(path);
@@ -378,8 +397,8 @@ mod tests {
     #[test]
     fn folders_nest_as_the_tree_and_ids_are_global() {
         let (_d, store) = store();
-        store.create(None, "channel", "").unwrap();
-        store.create(None, "other channel", "").unwrap();
+        store.create(None, "topic", "").unwrap();
+        store.create(None, "other topic", "").unwrap();
         let msg = store.create(Some(1), "message", "").unwrap();
         let reply = store.create(Some(3), "reply", "").unwrap();
         assert_eq!((msg.id, msg.level()), (3, 2));
@@ -437,7 +456,7 @@ mod tests {
     #[test]
     fn the_first_message_points_to_the_summaries_above() {
         let (_d, store) = store();
-        store.create(None, "channel", "").unwrap();
+        store.create(None, "topic", "").unwrap();
         store.create(Some(1), "message", "").unwrap();
         let reply = store.create(Some(2), "reply", "Do the thing.").unwrap();
         fs::write(store.nitties_dir().join("1").join(AGENTS), "summary").unwrap();
@@ -447,17 +466,17 @@ mod tests {
         assert!(m.contains("nitties/1/AGENTS.md\n"));
         assert!(!m.contains("nitties/1/2/AGENTS.md"));
         assert!(m.ends_with("\n\nDo the thing."));
-        assert!(!m.contains("nanonities/channels/"), "no channel file yet");
+        assert!(!m.contains("nanonities/topics/"), "no topic file yet");
 
-        let mut ch = crate::channels::Channels::default();
-        ch.list.push(crate::channels::Channel { id: 7, title: None, nitties: vec![1] });
+        let mut ch = crate::topics::Topics::default();
+        ch.list.push(crate::topics::Topic { id: 7, title: None, nitties: vec![1] });
         ch.save(&store).unwrap();
-        let file = store.root.join("nanonities/channels/7/AGENTS.md");
+        let file = store.root.join("nanonities/topics/7/AGENTS.md");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(&file, "channel decisions").unwrap();
+        fs::write(&file, "topic decisions").unwrap();
         let m = store.first_message(&reply);
-        let (at_channel, at_parent) = (m.find("channels/7/AGENTS.md\n").unwrap(), m.find("nitties/1/AGENTS.md\n").unwrap());
-        assert!(at_channel < at_parent, "the channel's file comes first: {m}");
+        let (at_topic, at_parent) = (m.find("topics/7/AGENTS.md\n").unwrap(), m.find("nitties/1/AGENTS.md\n").unwrap());
+        assert!(at_topic < at_parent, "the topic's file comes first: {m}");
     }
 
     #[test]

@@ -62,7 +62,7 @@ pub struct ShiftCfg {
     /// A new subject goes under a nitty of the tree only when it is
     /// at least this similar; else it opens at the top.
     pub place_above: Option<f32>,
-    /// A new channel's nitty joins the nearest group of channels only when
+    /// A new topic's nitty joins the nearest group of topics only when
     /// it is at least this similar to one of its nitties; else it opens a
     /// new group.
     pub join_above: Option<f32>,

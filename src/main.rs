@@ -7,7 +7,7 @@ use nanonities::shift;
 use nanonities::run::{self, Closed, Ctx, Opened};
 use nanonities::{pane, sidebar};
 
-/// A tree of short LLM agent sessions: one topic per session. Alone, opens
+/// A tree of short LLM agent sessions: one subject per session. Alone, opens
 /// the project's workspace, and creates `.nanonities/` on first run.
 #[derive(Parser)]
 #[command(name = "n8s", version)]
@@ -20,7 +20,7 @@ struct Cli {
 enum Cmd {
     /// Create `.nanonities/` in the current folder.
     Init,
-    /// Propose a nitty: a channel, or with --under a child of another nitty.
+    /// Propose a chat, or with --under a reply to another one.
     New {
         title: String,
         /// The parent's id.
@@ -60,10 +60,10 @@ enum Cmd {
     /// The conversations, read-only: one row per nitty; Enter opens its
     /// thread from its transcript.
     View,
-    /// The channels: groups of top-level nitties made by similarity.
-    Channel {
+    /// The topics: groups of top-level nitties made by similarity.
+    Topic {
         #[command(subcommand)]
-        cmd: ChannelCmd,
+        cmd: TopicCmd,
     },
     /// The workspace's sidebar.
     #[command(hide = true)]
@@ -76,9 +76,15 @@ enum Cmd {
     /// block on a new subject. The nitty is `N8S_NITTY`.
     #[command(hide = true)]
     ClaudeSubmit,
+    /// Claude's Stop hook: the turn ended, the session waits for the user.
+    #[command(hide = true)]
+    ClaudeStop,
+    /// The full prompt of the selected chat, above the workspace.
+    #[command(hide = true)]
+    PromptBox,
     /// The notice for the line about to be sent: what changed in the shared
-    /// files since nitty `id` last saw them. The pi hook calls it; prints
-    /// nothing when nothing changed.
+    /// files since nitty `id` last saw them. The pi hook calls it with the
+    /// line on stdin; prints nothing when nothing changed.
     #[command(hide = true)]
     Notice { id: u32 },
     /// Holds a withheld line for a second, then a child opens unless stayed.
@@ -100,13 +106,13 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum ChannelCmd {
-    /// Each channel: its id, its title, its top-level nitties.
+enum TopicCmd {
+    /// Each topic: its id, its title, its top-level nitties.
     List,
-    /// Moves a top-level nitty into another channel, or into a new one.
+    /// Moves a top-level nitty into another topic, or into a new one.
     Move { nitty: u32, to: Option<u32> },
-    /// Renames a channel; an empty title goes back to its first nitty's.
-    Rename { channel: u32, title: Vec<String> },
+    /// Renames a topic; an empty title goes back to its first nitty's.
+    Rename { topic: u32, title: Vec<String> },
 }
 
 #[derive(serde::Deserialize)]
@@ -205,8 +211,17 @@ fn main() -> Result<()> {
                 Err(e) => eprintln!("n8s: {e:#}"),
             }
         }
+        Cmd::ClaudeStop => {
+            // Never fails the turn.
+            if let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                let _ = std::fs::write(dir.join(nanonities::nitty::WAITING), "");
+            }
+        }
+        Cmd::PromptBox => nanonities::promptbox::run(&Store::find(&cwd)?)?,
         Cmd::Notice { id } => {
             let store = Store::find(&cwd)?;
+            let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            shift::through(&store, id, &line)?;
             let n = store.get(id)?;
             if let Some(note) = nanonities::notice::take(&store, &n)? {
                 print!("{note}");
@@ -225,23 +240,23 @@ fn main() -> Result<()> {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
             nanonities::view::run(&ctx.store, ctx.launch_settings()?.join_above)?
         }
-        Cmd::Channel { cmd } => {
+        Cmd::Topic { cmd } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
-            let (all, mut ch) = nanonities::channels::load_synced(&ctx.store, ctx.launch_settings()?.join_above)?;
+            let (all, mut ch) = nanonities::topics::load_synced(&ctx.store, ctx.launch_settings()?.join_above)?;
             match cmd {
-                ChannelCmd::List => {
+                TopicCmd::List => {
                     for c in &ch.list {
                         let ids = c.nitties.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
-                        println!("{}  # {}  [{ids}]", c.id, nanonities::channels::Channels::title(c, &all));
+                        println!("{}  # {}  [{ids}]", c.id, nanonities::topics::Topics::title(c, &all));
                     }
                 }
-                ChannelCmd::Move { nitty, to } => {
+                TopicCmd::Move { nitty, to } => {
                     let to = ch.move_to(nitty, to)?;
                     ch.save(&ctx.store)?;
-                    println!("{nitty} is in channel {to}");
+                    println!("{nitty} is in topic {to}");
                 }
-                ChannelCmd::Rename { channel, title } => {
-                    ch.rename(channel, &title.join(" "))?;
+                TopicCmd::Rename { topic, title } => {
+                    ch.rename(topic, &title.join(" "))?;
                     ch.save(&ctx.store)?;
                 }
             }

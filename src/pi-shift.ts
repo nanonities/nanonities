@@ -21,7 +21,7 @@ export default function (pi) {
       // The line goes through: the notice, if a shared file changed, is
       // added after it.
       const through = () => {
-        const ran = spawnSync(exe, ["notice", id], { encoding: "utf8" });
+        const ran = spawnSync(exe, ["notice", id], { input: text, encoding: "utf8" });
         const note = ran.status === 0 ? String(ran.stdout || "").trim() : "";
         return note ? { action: "transform", text: text + "\n\n" + note } : { action: "continue" };
       };
@@ -46,6 +46,16 @@ export default function (pi) {
     } catch (e) {
       ctx.ui.notify(String(e), "error");
       return { action: "continue" };
+    }
+  });
+
+  // The turn ended: the session waits for the user.
+  pi.on("agent_end", async () => {
+    try {
+      const fs = await import("node:fs");
+      fs.writeFileSync(dir + "/waiting", "");
+    } catch {
+      // A mark in the sidebar; a failed write must not break the turn.
     }
   });
 

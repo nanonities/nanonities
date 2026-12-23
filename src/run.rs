@@ -8,9 +8,10 @@
 use crate::config::{self, CONFIG_ENV, Layer, Settings};
 use crate::harness::{self, Harness, Launch, Spec};
 use crate::shift;
-use crate::nitty::{Nitty, RETURN, State, Store};
+use crate::nitty::{Nitty, RETURN, State, Store, WAITING};
 use crate::tmux::{self, ID, ROLE, STATE, Tmux, Workspace};
 use anyhow::{Result, bail};
+use std::fs;
 use std::path::PathBuf;
 
 pub struct Ctx {
@@ -99,6 +100,7 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
         &ctx.store.root,
         &[ctx.exe(), "sidebar".into()],
         &[ctx.exe(), "pane".into()],
+        &[ctx.exe(), "prompt-box".into()],
         &ctx.pane_env(),
         (&path, &conf),
     )
@@ -126,10 +128,10 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
     let message = message.map(str::trim).filter(|m| !m.is_empty());
     let (resume, session, first) = match n.meta.state {
         State::Proposed => {
-            // A new top-level nitty joins its channel now, so the first
-            // message can point to the channel's file.
+            // A new top-level nitty joins its topic now, so the first
+            // message can point to the topic's file.
             if n.ancestors.is_empty() {
-                crate::channels::sync(&ctx.store, &ctx.store.all()?, settings.join_above).ok();
+                crate::topics::sync(&ctx.store, &ctx.store.all()?, settings.join_above).ok();
             }
             let mut first = ctx.store.first_message(&n);
             if let Some(m) = message {
@@ -147,6 +149,12 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
             (true, n.meta.session.clone().unwrap_or_default(), first)
         }
     };
+    if message.is_some() {
+        ctx.store.wrote(&n)?;
+    } else if resume {
+        // Resumed with nothing to do: it waits for the user.
+        fs::write(n.file(WAITING), "")?;
+    }
     let name = format!("n8s {}: {}", n.id, n.meta.title);
     let return_path = n.file(RETURN);
     let mut spec = harness::command(

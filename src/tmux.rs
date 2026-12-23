@@ -59,12 +59,14 @@ pub struct Pane {
     pub dead: bool,
 }
 
-/// The workspace window: the sidebar and the pane in the main area.
+/// The workspace window: the sidebar, the pane in the main area, and the
+/// prompt box across the top of both.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub window: String,
     pub sidebar: String,
     pub main: String,
+    pub prompt: Option<String>,
 }
 
 impl Tmux {
@@ -163,16 +165,30 @@ impl Tmux {
     pub fn workspace(&self) -> Result<Option<Workspace>> {
         let panes = self.panes()?;
         let Some(sidebar) = panes.iter().find(|p| p.role == "sidebar") else { return Ok(None) };
-        let Some(main) = panes.iter().find(|p| p.window == sidebar.window && p.id != sidebar.id) else {
+        let here = || panes.iter().filter(|p| p.window == sidebar.window && p.id != sidebar.id);
+        let Some(main) = here().find(|p| p.role != "prompt") else {
             return Ok(None);
         };
-        Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone() }))
+        let prompt = here().find(|p| p.role == "prompt").map(|p| p.id.clone());
+        Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone(), prompt }))
+    }
+
+    /// The window's width and height, and the pane's height.
+    pub fn sizes(&self, pane: &str) -> Result<(u16, u16, u16)> {
+        let out = self.run(&["display-message", "-p", "-t", pane, "#{window_width} #{window_height} #{pane_height}"])?;
+        let mut n = out.split_whitespace().map(|s| s.parse::<u16>().unwrap_or(0));
+        let mut next = || n.next().unwrap_or(0);
+        Ok((next(), next(), next()))
+    }
+
+    pub fn resize_height(&self, pane: &str, height: u16) -> Result<()> {
+        self.run(&["resize-pane", "-t", pane, "-y", &height.to_string()]).map(drop)
     }
 
     /// Creates the session and its workspace window, or repairs them: a
-    /// missing or dead sidebar, a missing main area. Sources `conf` each
-    /// time, written to `conf_path`.
-    pub fn ensure_workspace(&self, cwd: &Path, sidebar: &[String], blank: &[String], env: &[(String, String)], conf: (&Path, &str)) -> Result<Workspace> {
+    /// missing or dead sidebar, a missing main area or prompt box. Sources
+    /// `conf` each time, written to `conf_path`.
+    pub fn ensure_workspace(&self, cwd: &Path, sidebar: &[String], blank: &[String], prompt: &[String], env: &[(String, String)], conf: (&Path, &str)) -> Result<Workspace> {
         let cwd = cwd.display().to_string();
         let with = |mut args: Vec<String>, argv: &[String]| {
             for (k, v) in env {
@@ -210,6 +226,12 @@ impl Tmux {
             let args = vec!["split-window", "-h", "-d", "-t", &sidebar_pane, "-c", &cwd, "-P", "-F", "#{pane_id}"];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), blank))?;
             self.set(&pane, ROLE, "blank")?;
+        }
+        if self.workspace()?.is_some_and(|w| w.prompt.is_none()) {
+            // Across the whole window, above the sidebar and the main area.
+            let args = vec!["split-window", "-v", "-b", "-f", "-d", "-l", "3", "-t", &sidebar_pane, "-c", &cwd, "-P", "-F", "#{pane_id}"];
+            let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), prompt))?;
+            self.set(&pane, ROLE, "prompt")?;
         }
         let width = SIDEBAR_WIDTH.to_string();
         self.run(&["resize-pane", "-t", &sidebar_pane, "-x", &width])?;
@@ -266,7 +288,8 @@ impl Tmux {
 
     /// Sets an option of the project's session.
     pub fn set_session(&self, key: &str, value: &str) -> Result<()> {
-        self.run(&["set-option", "-t", &self.target(), key, value]).map(drop)
+        // tmux 3.8 wants the colon after an exact session name here.
+        self.run(&["set-option", "-t", &format!("{}:", self.target()), key, value]).map(drop)
     }
 
     /// Puts `pane` in the main area. The pane that was there takes its

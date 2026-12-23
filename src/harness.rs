@@ -8,7 +8,7 @@ use std::path::Path;
 /// same text for every nitty, so the prefix can be cached across nitties.
 pub const PROTOCOL: &str = include_str!("protocol.md");
 
-/// How the closing prompt starts. The topic shift never cuts a line that
+/// How the closing prompt starts. The subject shift never cuts a line that
 /// starts with it.
 pub const CLOSING_PREFIX: &str = "Close this nitty:";
 
