@@ -3,7 +3,8 @@
 //! n8s only sends tmux commands. The `workspace` window holds the sidebar
 //! on the left and the main area on the right; every other nitty's pane
 //! waits in a hidden window of its own. A pane carries its nitty's id in
-//! the pane option `@n8s`, its role in `@n8s_role` (sidebar, nitty, blank)
+//! the pane option `@n8s`, its role in `@n8s_role` (sidebar, prompt,
+//! nitty, or blank: the new prompt)
 //! and, for a nitty, `@n8s_state` (running, ended, card). Which nitties are
 //! live is read from tmux each time, never stored.
 
@@ -293,14 +294,19 @@ impl Tmux {
     }
 
     /// Puts `pane` in the main area. The pane that was there takes its
-    /// place in its hidden window; a blank pane is ended instead.
-    pub fn show(&self, pane: &str) -> Result<()> {
+    /// place in its hidden window; a blank pane is ended instead. That
+    /// comes last, after the keyboard moved if `focus`: the blank pane may
+    /// be the one calling.
+    pub fn show(&self, pane: &str, focus: bool) -> Result<()> {
         let ws = self.workspace()?.context("no workspace window")?;
         if ws.main == pane {
-            return Ok(());
+            return if focus { self.select(pane) } else { Ok(()) };
         }
         let blank = self.panes()?.into_iter().find(|p| p.id == ws.main).is_some_and(|p| p.role == "blank");
         self.run(&["swap-pane", "-d", "-s", pane, "-t", &ws.main])?;
+        if focus {
+            self.select(pane)?;
+        }
         if blank {
             self.kill(&ws.main)?;
         }

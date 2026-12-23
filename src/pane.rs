@@ -4,7 +4,8 @@
 //! With a command, it runs the harness as its child. When the harness ends,
 //! or from the start for a nitty without a running session, it shows a
 //! prompt: what the user writes there starts, resumes or reopens the
-//! session with that message. Without an id it is the blank main area.
+//! session with that message. Without an id it is the new
+//! prompt (`compose.rs`).
 
 use crate::config::Layer;
 use crate::harness::Spec;
@@ -18,9 +19,9 @@ use ratatui::crossterm::{execute, terminal};
 use std::io::{Write, stdout};
 use std::process::Command;
 
-pub fn run(ctx: &Ctx, id: Option<u32>, argv: Vec<String>) -> Result<()> {
+pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result<()> {
     keep_on_signals();
-    let Some(id) = id else { return blank() };
+    let Some(id) = id else { return crate::compose::run(ctx, other) };
     let me = std::env::var("TMUX_PANE").ok();
     let set_state = |s: &str| {
         if let Some(p) = &me {
@@ -129,19 +130,6 @@ fn draw(line: &str) {
     let tail: String = shown.chars().skip(count.saturating_sub(width)).collect();
     print!("\r\x1b[K\x1b[1m>\x1b[0m {tail}");
     let _ = stdout().flush();
-}
-
-/// The main area when no nitty is shown.
-fn blank() -> Result<()> {
-    print!("\x1b[2J\x1b[H\x1b[2mNo nitty shown.\r\nIn the sidebar: n a new prompt, Enter shows the selected chat.\x1b[0m");
-    let _ = stdout().flush();
-    terminal::enable_raw_mode()?;
-    loop {
-        // Keys typed here go nowhere.
-        if event::read().is_err() {
-            std::thread::sleep(std::time::Duration::from_secs(3600));
-        }
-    }
 }
 
 /// Undoes what a harness may have left on: raw mode, a hidden cursor, the

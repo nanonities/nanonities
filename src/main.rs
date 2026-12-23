@@ -96,10 +96,13 @@ enum Cmd {
         budget: bool,
     },
     /// What a nitty's pane runs: the harness command after `--`, then a
-    /// prompt; without an id, the blank main area.
+    /// prompt; without an id, the new prompt, on the other harness with
+    /// --other.
     #[command(hide = true)]
     Pane {
         id: Option<u32>,
+        #[arg(long)]
+        other: bool,
         #[arg(last = true)]
         argv: Vec<String>,
     },
@@ -262,7 +265,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Sidebar => sidebar::run(&Ctx::new(Store::find(&cwd)?)?)?,
-        Cmd::Pane { id, argv } => pane::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,
+        Cmd::Pane { id, other, argv } => pane::run(&Ctx::new(Store::find(&cwd)?)?, id, other, argv)?,
     }
     Ok(())
 }

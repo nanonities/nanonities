@@ -69,7 +69,7 @@ fn the_sidebar_drives_the_workspace() {
     let store = &ctx.store;
     let t = &ctx.tmux;
 
-    // The workspace: the sidebar, 30 columns wide, beside a blank main area;
+    // The workspace: the sidebar, 30 columns wide, beside the new prompt;
     // n8s's own settings, with the focus key and no prefix.
     let ws = run::workspace(ctx).unwrap();
     // The prompt box is across the top, over both.
@@ -87,33 +87,46 @@ fn the_sidebar_drives_the_workspace() {
     assert_eq!(tmux(&env, &["show-options", "-gv", "prefix"]), "None");
     assert_eq!(run::workspace(ctx).unwrap(), ws, "a second call joins the same workspace");
 
-    // First run: what the user types is the first chat, started at once and
+    // First run: the new prompt has the keyboard; what the user types is the first chat, started at once and
     // shown in the main area, its prompt in the box.
-    wait_for("the first input", || screen(&env, &ws.sidebar).contains("first prompt"));
-    t.type_line(&ws.sidebar, "First topic").unwrap();
+    let active = |p: &str| tmux(&env, &["display-message", "-p", "-t", p, "#{pane_active}"]) == "1";
+    let composing = || screen(&env, &main_pane(&env)).contains("New prompt ·");
+    wait_for("the new prompt", composing);
+    assert!(active(&ws.main));
+    t.type_line(&ws.main, "First topic").unwrap();
     wait_for("nitty 1 shown", || store.all().unwrap().len() == 1 && shown(&env, 1));
     wait_for("the fake of 1", || !args(store, 1).is_empty());
     assert!(args(store, 1).last().unwrap().ends_with("\n\nFirst topic"));
     assert_eq!(state(&env, 1), State::Open);
+    wait_for("the keyboard on 1", || active(&main_pane(&env)));
     wait_for("its prompt in the box", || screen(&env, &boxed(&env)).contains("First topic"));
     wait_for("where it went", || screen(&env, &ws.sidebar).contains("1 → # First topic"));
 
     // n: another chat takes the main area; the first keeps running.
+    t.select(&ws.sidebar).unwrap();
     t.keys(&ws.sidebar, &["n"]).unwrap();
-    t.type_line(&ws.sidebar, "Second topic").unwrap();
+    wait_for("the new prompt again", composing);
+    wait_for("the keyboard on it", || active(&main_pane(&env)));
+    t.type_line(&main_pane(&env), "Second topic").unwrap();
     wait_for("nitty 2 shown", || store.all().unwrap().len() == 2 && shown(&env, 2));
     assert_eq!(t.live().unwrap().keys().copied().collect::<Vec<_>>(), [1, 2]);
 
-    // Alt+Shift+n, as tmux forwards it; esc cancels.
+    // Alt+Shift+n, as tmux forwards it; esc goes back to the chat
+    // and keeps the draft.
     t.keys(&ws.sidebar, &["M-N"]).unwrap();
-    wait_for("the input", || screen(&env, &ws.sidebar).contains("New prompt"));
-    t.keys(&ws.sidebar, &["Escape"]).unwrap();
-    wait_for("no input", || !screen(&env, &ws.sidebar).contains("New prompt ·"));
+    wait_for("the input", composing);
+    t.keys(&main_pane(&env), &["d", "r", "a", "f", "t"]).unwrap();
+    wait_for("the draft", || screen(&env, &main_pane(&env)).contains("> draft"));
+    t.keys(&main_pane(&env), &["Escape"]).unwrap();
+    wait_for("2 back", || shown(&env, 2));
+    assert!(active(&main_pane(&env)));
+    t.keys(&ws.sidebar, &["n"]).unwrap();
+    wait_for("the draft again", || screen(&env, &main_pane(&env)).contains("> draft"));
+    t.keys(&main_pane(&env), &["C-u"]).unwrap();
 
     // A long prompt: the box grows to show all of it.
     let long = format!("A message {}and its end", "with many words ".repeat(30));
-    t.keys(&ws.sidebar, &["n"]).unwrap();
-    t.type_line(&ws.sidebar, &long).unwrap();
+    t.type_line(&main_pane(&env), &long).unwrap();
     wait_for("nitty 3 shown", || store.all().unwrap().len() == 3 && shown(&env, 3));
     assert_eq!(store.get(3).unwrap().parent(), None, "a new prompt is never a reply");
     wait_for("the fake of 3", || !args(store, 3).is_empty());
@@ -124,7 +137,6 @@ fn the_sidebar_drives_the_workspace() {
     t.select(&ws.sidebar).unwrap();
     select(&env, "First topic");
     wait_for("nitty 1 shown again", || shown(&env, 1));
-    let active = |p: &str| tmux(&env, &["display-message", "-p", "-t", p, "#{pane_active}"]) == "1";
     assert!(active(&ws.sidebar));
     wait_for("the sidebar shows it has the keyboard", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| l.contains('\u{258c}')));
     t.keys(&ws.sidebar, &["Right"]).unwrap();
@@ -208,10 +220,10 @@ fn the_sidebar_drives_the_workspace() {
     assert!(shown(&env, 2), "the main area is kept");
     wait_for("the new sidebar", || screen(&env, &again.sidebar).contains("First topic"));
 
-    // Alt+Shift+h opens the new-message input on claude, then Enter starts it.
+    // Alt+Shift+h opens the new prompt on claude, then Enter starts it.
     t.keys(&again.sidebar, &["M-H"]).unwrap();
-    wait_for("claude instead of pi", || screen(&env, &again.sidebar).contains("claude"));
-    t.type_line(&again.sidebar, "On claude").unwrap();
+    wait_for("claude instead of pi", || screen(&env, &main_pane(&env)).contains("New prompt · claude"));
+    t.type_line(&main_pane(&env), "On claude").unwrap();
     wait_for("nitty 5 on claude", || store.get(5).map(|n| n.meta.harness.as_deref() == Some("claude")).unwrap_or(false));
     assert_eq!(store.get(5).unwrap().parent(), None);
 }
