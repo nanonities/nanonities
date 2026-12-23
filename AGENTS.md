@@ -56,6 +56,14 @@ notice the new topic, ask for a handoff, clear, paste.
 
 ## Terms
 
+Decided (2026-12-23, nitties 41 and 43), the words the user sees:
+
+- **chat**: what the user starts with a prompt. "Nitty" stays the
+  internal name for it.
+- **reply**: a chat that came out of another one, shown indented under it.
+- **topic**: a group of similar chats, made by n8s, never created by hand
+  and never sent text. It replaces "channel".
+- **subject**: what one chat holds. "Topic shift" is now "subject shift".
 - **harness**: the agent CLI that nanonities launches (pi, claude, grok,
   cursor).
 - **llm**: the provider and model given to the harness.

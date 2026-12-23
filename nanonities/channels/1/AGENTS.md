@@ -117,6 +117,35 @@ Proposed (nitty 11, not confirmed point by point):
     switching, image paste. A fallback key opens the raw harness screen
     for anything not built yet.
 
+## Chats and topics (decided 2026-12-23, nitties 41 and 43)
+
+The words are in the root's Terms. These replace whatever below says
+otherwise.
+
+1. The left pane has two lists. **Recent chats** on top: flat, the last 7
+   (a starting value); a chat moves to the top only when the user writes
+   in it, never when an agent prints. Below a clear separation, **Chats by
+   topic**. A chat shows in both; both rows open the same session; the
+   open chat is bold in both.
+2. Position never depends on activity: topics in creation order, chats in
+   creation order with the newest at the bottom, replies under their chat.
+   Closed chats stay in place, greyed. Activity shows only as a mark:
+   running, waiting for you, or done.
+3. The full prompt of the selected chat is shown in a box across the top
+   of both panes (a third tmux pane). It follows the cursor and clicks,
+   grows up to a third of the height, then scrolls inside. If resizing the
+   session below flickers, the height becomes fixed. The right pane never
+   shows a cut prompt: the short title is for the left pane only.
+4. One key, `n`, new prompt. `N` (new channel) is removed. The user writes
+   the whole prompt; n8s puts it in the closest topic or opens a new one,
+   and the status line says where (`42 → # n8s`).
+5. No reply key: to go deeper the user writes in the chat's session, and
+   subject shift makes the reply when needed.
+6. A wrong guess is fixed with a key: one moves a chat to another topic,
+   one renames a topic.
+7. The old word goes: `n8s channel` becomes `n8s topic`, and
+   `nanonities/channels/` becomes `nanonities/topics/`.
+
 ## Topic shift
 
 Decided:
