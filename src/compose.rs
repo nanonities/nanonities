@@ -18,9 +18,12 @@ use ratatui::text::Line;
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// The prompt not sent yet, under `.nanonities/`.
 pub const DRAFT: &str = "draft";
+/// How long the pane waits for a key before it draws again.
+const REDRAW: Duration = Duration::from_millis(100);
 
 fn draft_path(store: &Store) -> PathBuf {
     store.dir().join(DRAFT)
@@ -196,6 +199,13 @@ pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
     let _ = execute!(std::io::stdout(), event::EnableFocusChange, event::EnableBracketedPaste);
     loop {
         terminal.draw(|f| draw(f, &ed))?;
+        // Never wait for a key without redrawing: this pane starts in a hidden
+        // window and moves to the smaller main area right away, and crossterm
+        // misses a resize that comes before its first poll. The first draw
+        // would stay garbled until the next key; a redraw checks the size.
+        if !event::poll(REDRAW)? {
+            continue;
+        }
         let before = ed.text();
         let action = match event::read()? {
             Event::Key(k) => ed.key(k),
