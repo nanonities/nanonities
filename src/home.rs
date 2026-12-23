@@ -11,6 +11,8 @@
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
 //! while it is written. What the harness asks is shown above the input and
 //! answered with Alt keys only, so that no typed line can allow anything.
+//! A permission is asked in plain words, with what would be done on one line;
+//! alt+v opens all of it in the timeline's place, over the answers.
 
 use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
@@ -23,11 +25,11 @@ use crate::timeline::{self, Chat, Doing, Reader, Turn, clean};
 use crate::topics::Topics;
 use anyhow::Result;
 use ratatui::Frame;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::crossterm::execute;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -38,9 +40,10 @@ use std::time::{Duration, Instant, SystemTime};
 const REFRESH: Duration = Duration::from_secs(1);
 const TICK: Duration = Duration::from_millis(100);
 const WHEEL: isize = 3;
-/// The most lines of what is asked shown above the input; all of it is in
-/// the timeline.
-const DETAIL: usize = 8;
+/// The most lines the model's description of a call gets.
+const ABOUT: usize = 2;
+/// The most lines of one of the model's questions.
+const QUESTION: usize = 8;
 /// An ask on screen for less than this takes no answer: the key was meant
 /// for the one before it. A starting value.
 const SEEN: Duration = Duration::from_millis(400);
@@ -55,6 +58,14 @@ enum Act {
     Aim(u32),
     /// The same; the keyboard stays where it is.
     Step(u32),
+}
+
+/// What a click on a line above the input does.
+#[derive(Debug, Clone, PartialEq)]
+enum Hit {
+    Answer(Answer),
+    /// Opens or closes the full text.
+    Full,
 }
 
 /// One chat as last read: the nitty, its transcript's turns, whether its
@@ -86,7 +97,76 @@ pub struct Home {
     answered: Option<String>,
     /// A line is being judged and sent.
     sending: bool,
-    ask_rows: Vec<(u16, Request)>,
+    ask_rows: Vec<(u16, Hit)>,
+    /// The ask whose full text is open, and its first line on screen.
+    full: Option<(String, usize)>,
+    /// The lines of the full text, and how many are on screen, as last drawn.
+    full_size: (usize, usize),
+}
+
+/// `text` with nothing hidden: a control or an invisible character, which a
+/// terminal would leave out, gets a sign. Line breaks stay.
+fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.trim_end().chars().flat_map(|c| {
+        let (c, times) = match c {
+            '\t' => (' ', 4),
+            '\n' => (c, 1),
+            '\0'..='\x1f' => (char::from_u32(0x2400 + c as u32).unwrap_or('�'), 1),
+            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => ('�', 1),
+            c if c.is_control() => ('�', 1),
+            c => (c, 1),
+        };
+        std::iter::repeat_n(c, times)
+    })
+}
+
+/// The columns a character takes.
+fn columns(c: char) -> usize {
+    if c.is_ascii() { 1 } else { Span::raw(c.to_string()).width() }
+}
+
+/// `text` on one line of at most `width` columns: whole if it fits, else cut
+/// and followed by `note`.
+fn one_line(text: &str, width: usize, note: &str) -> String {
+    let room = width.saturating_sub(note.chars().count() + 1);
+    // `kept`: the bytes that stay if it has to be cut.
+    let (mut out, mut used, mut kept) = (String::new(), 0, 0);
+    let marks = visible(text).flat_map(|c| if c == '\n' { " ⏎ ".chars().collect() } else { vec![c] });
+    for c in marks {
+        used += columns(c);
+        if used > width {
+            out.truncate(kept);
+            return format!("{}…{note}", out.trim_end());
+        }
+        out.push(c);
+        if used <= room {
+            kept = out.len();
+        }
+    }
+    out
+}
+
+/// `text` in lines of at most `width` columns, broken after a space where
+/// there is one. Nothing is left out.
+fn whole(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(2);
+    let (mut out, mut line, mut used) = (Vec::new(), String::new(), 0);
+    for c in visible(text) {
+        if c == '\n' {
+            out.push(std::mem::take(&mut line));
+            used = 0;
+            continue;
+        }
+        if used + columns(c) > width {
+            let rest = line.rfind(' ').map(|i| line.split_off(i + 1)).unwrap_or_default();
+            used = rest.chars().map(columns).sum();
+            out.push(std::mem::replace(&mut line, rest));
+        }
+        line.push(c);
+        used += columns(c);
+    }
+    out.push(line);
+    out
 }
 
 impl Known {
@@ -121,8 +201,12 @@ fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
         }
     }
     if let (Some(a), Some(last)) = (live.asks.first(), turns.last_mut()) {
-        let what = if a.questions.is_empty() { format!("{}\n", a.detail.trim_end()) } else { String::new() };
-        last.entries.push(Entry::Assistant(format!("{what}◆ waits for your answer: {}", a.title)));
+        let what = match (a.wants.as_str(), a.about.lines().next().unwrap_or_default()) {
+            ("", _) => a.title.clone(),
+            (wants, "") => wants.to_string(),
+            (wants, about) => format!("{wants} · {about}"),
+        };
+        last.entries.push(Entry::Assistant(format!("◆ waits for your answer: {what}")));
     }
     Rc::new(turns)
 }
@@ -150,6 +234,38 @@ impl Home {
     /// The target's ask, unless it was just answered.
     fn ask(&self) -> Option<&Ask> {
         self.live()?.asks.iter().find(|a| Some(&a.id) != self.answered.as_ref())
+    }
+
+    /// The permission on screen.
+    fn permission(&self) -> Option<&Ask> {
+        self.ask().filter(|a| a.questions.is_empty())
+    }
+
+    /// Whether the full text of the permission on screen is open. It closes
+    /// with its ask.
+    fn reading(&self) -> bool {
+        self.permission().is_some_and(|a| self.full.as_ref().is_some_and(|f| f.0 == a.id))
+    }
+
+    fn toggle_full(&mut self) {
+        let id = self.permission().filter(|a| !a.detail.trim().is_empty()).map(|a| a.id.clone());
+        self.full = if self.reading() { None } else { id.map(|id| (id, 0)) };
+    }
+
+    /// Scrolls what is above the input: the full text, or the timeline.
+    fn scroll(&mut self, by: isize) {
+        let reading = self.reading();
+        match &mut self.full {
+            Some((_, top)) if reading => {
+                let (lines, height) = self.full_size;
+                *top = top.saturating_add_signed(by).min(lines.saturating_sub(height));
+            }
+            _ => self.app.scroll(by),
+        }
+    }
+
+    fn page(&self) -> isize {
+        if self.reading() { self.full_size.1.saturating_sub(1).max(1) as isize } else { self.app.page() }
     }
 
     /// Reads the store, the transcripts and tmux.
@@ -295,11 +411,12 @@ impl Home {
             return Act::None;
         }
         let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let permission = self.ask().is_some_and(|a| a.questions.is_empty());
+        let permission = self.permission().is_some();
         match k.code {
             KeyCode::Char('y') if alt && permission => return self.answer(Answer::Allow, now),
             KeyCode::Char('a') if alt && self.ask().is_some_and(|a| a.always.is_some()) => return self.answer(Answer::Always, now),
             KeyCode::Char('n') if alt && self.ask().is_some() => return self.answer(Answer::Deny, now),
+            KeyCode::Char('v' | 'V') if alt && permission => self.toggle_full(),
             KeyCode::Char(c @ '1'..='9') if alt => {
                 let i = c as usize - '1' as usize;
                 let label = self.question().and_then(|q| q.options.get(i)).map(|o| o.0.clone());
@@ -308,10 +425,12 @@ impl Home {
             KeyCode::Up | KeyCode::Down if alt && k.modifiers.contains(KeyModifiers::SHIFT) => {
                 return self.step(if k.code == KeyCode::Up { -1 } else { 1 });
             }
-            KeyCode::Up => self.app.scroll(-1),
-            KeyCode::Down => self.app.scroll(1),
-            KeyCode::PageUp => self.app.scroll(-self.app.page()),
-            KeyCode::PageDown => self.app.scroll(self.app.page()),
+            KeyCode::Up => self.scroll(-1),
+            KeyCode::Down => self.scroll(1),
+            KeyCode::PageUp => self.scroll(-self.page()),
+            KeyCode::PageDown => self.scroll(self.page()),
+            // Meant for what is open, not for the turn.
+            KeyCode::Esc if self.reading() => self.full = None,
             KeyCode::Esc if self.busy() => {
                 let Target::Chat(id) = self.aim() else { return Act::None };
                 self.status = "interrupting…".into();
@@ -352,6 +471,25 @@ impl Home {
         Act::None
     }
 
+    fn mouse(&mut self, m: MouseEvent, now: Instant) -> Act {
+        match m.kind {
+            MouseEventKind::ScrollUp => self.scroll(-WHEEL),
+            MouseEventKind::ScrollDown => self.scroll(WHEEL),
+            MouseEventKind::Drag(MouseButton::Left) => drop(self.app.drag(m.row)),
+            MouseEventKind::Up(_) => self.app.release(),
+            MouseEventKind::Down(MouseButton::Left) => match self.ask_rows.iter().find(|(y, _)| *y == m.row).cloned() {
+                Some((_, Hit::Answer(answer))) => return self.answer(answer, now),
+                Some((_, Hit::Full)) => self.toggle_full(),
+                // The timeline is not on screen.
+                None if self.reading() => {}
+                None if self.app.press(m.column, m.row) => {}
+                None => return self.click(m.row),
+            },
+            _ => {}
+        }
+        Act::None
+    }
+
     fn click(&mut self, y: u16) -> Act {
         // An ask far up is answered where the input is. The text stays
         // where the click was.
@@ -387,21 +525,18 @@ impl Home {
     }
 
     /// The lines above the input: what is asked, and the answers there are.
-    fn ask_lines(&self, width: usize) -> Vec<(Line<'static>, Option<Answer>)> {
+    fn ask_lines(&self, width: usize) -> Vec<(Line<'static>, Option<Hit>)> {
         let Some(a) = self.ask() else { return Vec::new() };
         let Target::Chat(id) = self.aim() else { return Vec::new() };
         let mut out = Vec::new();
-        let mut text = |s: &str| {
-            let all = wrap(s.trim_end(), width);
-            let more = all.len().saturating_sub(DETAIL);
-            out.extend(all.into_iter().take(DETAIL).map(|l| (Line::from(l), None)));
-            if more > 0 {
-                out.push((Line::from(format!("… {more} more lines: all of it is in the timeline above")).yellow(), None));
-            }
-        };
         if let Some(q) = self.question() {
             let at = self.asked.as_ref().map_or(0, |a| a.2.len()) + 1;
-            text(&format!("◆ {id} asks ({at}/{}): {}", a.questions.len(), q.text));
+            let all = wrap(format!("◆ {id} asks ({at}/{}): {}", a.questions.len(), q.text).trim_end(), width);
+            let more = all.len().saturating_sub(QUESTION);
+            out.extend(all.into_iter().take(QUESTION).map(|l| (Line::from(l), None)));
+            if more > 0 {
+                out.push((Line::from(format!("… {more} more lines")).yellow(), None));
+            }
             for (i, (label, what)) in q.options.iter().take(9).enumerate() {
                 let line: String = format!("  alt+{}  {label}: {what}", i + 1).chars().take(width).collect();
                 out.push((Line::from(line).cyan(), None));
@@ -409,15 +544,48 @@ impl Home {
             out.push((Line::from("  or type an answer and ↵; alt+n no answer").dark_gray(), None));
             return out;
         }
-        text(&format!("◆ {id} asks: {}", a.title));
-        text(&a.detail);
-        out[0].0 = out[0].0.clone().yellow().bold();
-        out.push((Line::from("  alt+y  yes, this time").cyan(), Some(Answer::Allow)));
-        if let Some(what) = &a.always {
-            out.extend(wrap(&format!("  alt+a  always: {what}"), width).into_iter().map(|l| (Line::from(l).cyan(), Some(Answer::Always))));
+        // An ask of an older build, or of an extension, has only a title.
+        let (head, short) = match a.wants.as_str() {
+            "" => (format!("◆ {id} asks: {}", a.title), &a.detail),
+            wants => (format!("◆ {id} wants to {wants}. Allow it?"), &a.short),
+        };
+        out.extend(whole(&head, width).into_iter().map(|l| (Line::from(l).yellow().bold(), None)));
+        let inner = width.saturating_sub(2);
+        if !a.about.trim().is_empty() {
+            let mut about = whole(&a.about, inner);
+            if about.len() > ABOUT {
+                about.truncate(ABOUT);
+                about[ABOUT - 1] = one_line(&format!("{}{}", about[ABOUT - 1], "…".repeat(inner)), inner, "").trim_end_matches('…').trim_end().to_string() + "…";
+            }
+            out.extend(about.into_iter().map(|l| (Line::from(format!("  {l}")), None)));
         }
-        out.push((Line::from("  alt+n  no").cyan(), Some(Answer::Deny)));
+        if !short.trim().is_empty() {
+            let note = if self.reading() { " (alt+v closes)" } else { " (alt+v shows all)" };
+            out.push((Line::from(format!("  {}", one_line(short, inner, note))).dark_gray(), Some(Hit::Full)));
+        }
+        out.push((Line::from("  alt+y  yes, this time").cyan(), Some(Hit::Answer(Answer::Allow))));
+        if let Some(what) = &a.always {
+            out.extend(whole(&format!("  alt+a  always: {what}"), width).into_iter().map(|l| (Line::from(l).cyan(), Some(Hit::Answer(Answer::Always)))));
+        }
+        out.push((Line::from("  alt+n  no").cyan(), Some(Hit::Answer(Answer::Deny))));
         out
+    }
+
+    /// All that the permission on screen would do, in the timeline's place.
+    fn draw_full(&mut self, f: &mut Frame, area: Rect) {
+        let (Some(a), Target::Chat(id)) = (self.permission(), self.aim()) else { return };
+        let [head, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+        let lines = whole(&a.detail, usize::from(body.width));
+        let height = usize::from(body.height);
+        self.full_size = (lines.len(), height);
+        // The window may have grown since the last scroll.
+        self.scroll(0);
+        let top = self.full.as_ref().map_or(0, |f| f.1);
+        let mut title = format!("── all that {id} asks for · ↑↓ scroll · alt+v closes ");
+        title.push_str(&"─".repeat(usize::from(head.width).saturating_sub(title.chars().count())));
+        f.render_widget(Paragraph::new(Line::from(title).cyan().bold()), head);
+        let shown: Vec<Line> = lines.into_iter().skip(top).take(height).map(Line::from).collect();
+        f.render_widget(Paragraph::new(shown), body);
     }
 
     /// The line under the input: what just happened, else what waits.
@@ -454,15 +622,17 @@ impl Home {
         let ask_height = (asked.len() as u16).min(area.height.saturating_sub(height + 4));
         let [text, ask, input, foot] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(ask_height), Constraint::Length(height), Constraint::Length(1)]).areas(area);
-        self.app.draw_with_bar(f, text);
+        if self.reading() {
+            self.draw_full(f, text);
+        } else {
+            self.app.draw_with_bar(f, text);
+        }
         // The answers are never the part that is cut off.
         let skip = asked.len().saturating_sub(usize::from(ask_height));
         self.ask_rows.clear();
         let mut lines = Vec::new();
-        for (i, (line, answer)) in asked.into_iter().skip(skip).enumerate() {
-            if let (Some(answer), Some(a)) = (answer, self.ask()) {
-                self.ask_rows.push((ask.y + i as u16, Request::Answer { id: a.id.clone(), answer }));
-            }
+        for (i, (line, hit)) in asked.into_iter().skip(skip).enumerate() {
+            self.ask_rows.extend(hit.map(|h| (ask.y + i as u16, h)));
             lines.push(line);
         }
         f.render_widget(Paragraph::new(lines), ask);
@@ -480,7 +650,10 @@ impl Home {
         let block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title(title);
         f.render_widget(Paragraph::new(body).block(block), input);
 
-        let below = self.app.below();
+        let below = match &self.full {
+            Some((_, top)) if self.reading() => self.full_size.0.saturating_sub(top + self.full_size.1),
+            _ => self.app.below(),
+        };
         let more = if below > 0 { format!(" ↓ {below} more lines ") } else { String::new() };
         let wide = more.chars().count() as u16;
         let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(wide)]).areas(foot);
@@ -587,32 +760,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     home.editor.focused = false;
                     Act::None
                 }
-                Event::Mouse(m) => match m.kind {
-                    MouseEventKind::ScrollUp => {
-                        home.app.scroll(-WHEEL);
-                        Act::None
-                    }
-                    MouseEventKind::ScrollDown => {
-                        home.app.scroll(WHEEL);
-                        Act::None
-                    }
-                    MouseEventKind::Down(MouseButton::Left) if home.app.press(m.column, m.row) => Act::None,
-                    MouseEventKind::Drag(MouseButton::Left) => {
-                        home.app.drag(m.row);
-                        Act::None
-                    }
-                    MouseEventKind::Up(_) => {
-                        home.app.release();
-                        Act::None
-                    }
-                    MouseEventKind::Down(MouseButton::Left) => {
-                        match home.ask_rows.iter().find(|(y, _)| *y == m.row).cloned() {
-                            Some((_, Request::Answer { answer, .. })) => home.answer(answer, Instant::now()),
-                            _ => home.click(m.row),
-                        }
-                    }
-                    _ => Act::None,
-                },
+                Event::Mouse(m) => home.mouse(m, Instant::now()),
                 _ => Act::None,
             };
             let chosen = if let Act::Aim(id) | Act::Step(id) = act { Some(id) } else { None };
@@ -707,16 +855,109 @@ mod tests {
 
     #[test]
     fn a_permission_needs_an_alt_key_and_shows_all_it_would_do() {
-        let ask = Ask { id: "R".into(), title: "Bash: Clean".into(), detail: "rm -r build".into(), always: Some("Bash(rm:*)".into()), ..Ask::default() };
+        let ask = Ask { always: Some("Bash(rm:*)".into()), ..bash("rm -r build") };
         let (mut h, _d) = home(Live { busy: true, turn: turn(Vec::new()), asks: vec![ask], ..Live::default() });
         let s = screen(&mut h);
-        assert!(s.contains("◆ 1 asks: Bash: Clean") && s.contains("rm -r build") && s.contains("alt+a  always: Bash(rm:*)"), "{s}");
+        assert!(s.contains("◆ 1 wants to run a command. Allow it?\n  Clean\n  $ rm -r build\n  alt+y") && s.contains("alt+a  always: Bash(rm:*)"), "{s}");
         assert_eq!(press(&mut h, 'y', KeyModifiers::NONE), Act::None);
         assert_eq!(h.editor.text(), "y", "a typed letter is text");
         let soon = h.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), Instant::now());
         assert_eq!(soon, Act::None, "not read yet");
         assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), Act::Tell(1, Request::Answer { id: "R".into(), answer: Answer::Allow }));
         assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), Act::None, "answered once");
+    }
+
+    fn bash(command: &str) -> Ask {
+        Ask {
+            id: "R".into(),
+            title: "Bash: Clean".into(),
+            wants: "run a command".into(),
+            about: "Clean".into(),
+            short: format!("$ {command}"),
+            detail: command.into(),
+            ..Ask::default()
+        }
+    }
+
+    fn asking(ask: Ask) -> (Home, tempfile::TempDir) {
+        home(Live { busy: true, turn: turn(Vec::new()), asks: vec![ask], ..Live::default() })
+    }
+
+    fn mouse(h: &mut Home, kind: MouseEventKind, row: usize) -> Act {
+        h.mouse(MouseEvent { kind, column: 5, row: row as u16, modifiers: KeyModifiers::NONE }, Instant::now() + SEEN)
+    }
+
+    #[test]
+    fn a_long_command_is_cut_says_so_and_opens_with_alt_v() {
+        let command: String = (1..=60).map(|i| format!("echo step-{i}\n")).collect();
+        let (mut h, _d) = asking(bash(&command));
+        let s = screen(&mut h);
+        assert!(s.contains("  $ echo step-1 ⏎ echo step-2") && s.contains("… (alt+v shows all)\n  alt+y"), "{s}");
+        assert!(s.contains("◆ waits for your answer: run a command · Clean"), "{s}");
+        assert_eq!(s.matches("step-1 ").count(), 1, "not in the timeline: {s}");
+
+        assert_eq!(press(&mut h, 'v', KeyModifiers::ALT), Act::None);
+        let s = screen(&mut h);
+        assert!(s.contains("all that 1 asks for") && s.contains("\necho step-2\n") && s.contains("(alt+v closes)"), "{s}");
+        assert!(s.contains("alt+y  yes, this time") && s.contains("alt+n  no") && s.contains("more lines"), "{s}");
+        for _ in 0..60 {
+            h.key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE), Instant::now());
+        }
+        let s = screen(&mut h);
+        assert!(s.contains("\necho step-60\n") && !s.contains("more lines"), "{s}");
+        assert_eq!(h.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), Instant::now()), Act::None, "the guard holds while it is open");
+        press(&mut h, 'v', KeyModifiers::ALT);
+        assert!(screen(&mut h).contains("› about parsers"));
+
+        // The same with the mouse, and esc closes it before it cuts the turn.
+        let row = |s: &str, what: &str| s.lines().position(|l| l.contains(what)).unwrap();
+        let s = screen(&mut h);
+        mouse(&mut h, MouseEventKind::Down(MouseButton::Left), row(&s, "alt+v shows all"));
+        screen(&mut h);
+        mouse(&mut h, MouseEventKind::ScrollDown, 0);
+        let s = screen(&mut h);
+        assert!(s.contains("\necho step-4\n") && !s.contains("\necho step-3\n"), "{s}");
+        assert_eq!(h.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now()), Act::None);
+        assert!(screen(&mut h).contains("(alt+v shows all)"));
+        press(&mut h, 'v', KeyModifiers::ALT);
+        let s = screen(&mut h);
+        let act = mouse(&mut h, MouseEventKind::Down(MouseButton::Left), row(&s, "alt+n  no"));
+        assert_eq!(act, Act::Tell(1, Request::Answer { id: "R".into(), answer: Answer::Deny }));
+        assert!(!h.reading(), "closed with its ask");
+    }
+
+    #[test]
+    fn a_short_command_is_whole_and_an_edit_names_its_file() {
+        let (mut h, _d) = asking(bash("ls\nrm b"));
+        let s = screen(&mut h);
+        assert!(s.contains("  $ ls ⏎ rm b\n") && !s.contains("alt+v"), "{s}");
+        let edit = Ask { wants: "edit /a/b.rs".into(), about: String::new(), short: "- x\n+ z\n".into(), detail: "/a/b.rs\n- x\n+ z\n".into(), ..bash("") };
+        let (mut h, _d) = asking(edit);
+        let s = screen(&mut h);
+        assert!(s.contains("◆ 1 wants to edit /a/b.rs. Allow it?\n  - x ⏎ + z\n  alt+y"), "{s}");
+        assert!(s.contains("waits for your answer: edit /a/b.rs\n"), "{s}");
+    }
+
+    #[test]
+    fn an_ask_of_an_older_build_shows_its_title() {
+        let old: Ask = serde_json::from_str(r#"{"id":"R","title":"Bash: Clean","detail":"rm -r build"}"#).unwrap();
+        let (mut h, _d) = asking(old);
+        let s = screen(&mut h);
+        assert!(s.contains("◆ 1 asks: Bash: Clean\n  rm -r build\n  alt+y"), "{s}");
+    }
+
+    #[test]
+    fn what_would_be_done_hides_nothing() {
+        assert_eq!(one_line("12345", 5, "!"), "12345");
+        assert_eq!(one_line("123456", 5, "!"), "123…!");
+        assert_eq!(one_line("日本語", 5, "!"), "日…!", "by columns");
+        assert_eq!(one_line("a\r\u{202e}b", 9, ""), "a␍�b");
+        assert_eq!(whole("ab  cd\nabcdefgh", 5), ["ab  ", "cd", "abcde", "fgh"]);
+        assert_eq!(whole("日本語", 4), ["日本", "語"]);
+        let long = Ask { about: "word ".repeat(60), ..bash("ls") };
+        let (mut h, _d) = asking(long);
+        let s = screen(&mut h);
+        assert!(s.contains("word…\n  $ ls\n"), "{s}");
     }
 
     #[test]
@@ -790,13 +1031,13 @@ mod tests {
 
     #[test]
     fn a_folded_chat_says_that_it_waits_for_an_answer() {
-        let ask = Ask { id: "R".into(), title: "Bash: Clean".into(), detail: "rm -r build".into(), ..Ask::default() };
+        let ask = bash("rm -r build");
         let (mut h, _d) = three(Live { busy: true, turn: turn(Vec::new()), asks: vec![ask], ..Live::default() });
         let s = screen(&mut h);
         let y = s.lines().position(|l| l.starts_with("◆ 1 · about parsers") && l.trim_end().ends_with("waits for your answer")).expect(&s);
         assert_eq!(h.click(y as u16), Act::Aim(1));
         let s = screen(&mut h);
-        assert!(s.contains("◆ 1 asks: Bash: Clean") && s.contains("reply 3"), "open, with its answers under the timeline: {s}");
+        assert!(s.contains("◆ 1 wants to run a command") && s.contains("reply 3"), "open, with its answers under the timeline: {s}");
     }
 
     #[test]

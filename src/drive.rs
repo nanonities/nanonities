@@ -110,6 +110,17 @@ pub struct Ask {
     pub id: String,
     /// One line: `Bash: Run the tests`.
     pub title: String,
+    /// What the chat wants, in plain words: `run a command`, `edit /a/b`.
+    /// Empty when only the title says it.
+    #[serde(default)]
+    pub wants: String,
+    /// The model's own description, which nothing checks.
+    #[serde(default)]
+    pub about: String,
+    /// What `wants` leaves out of the call, to be shown on one line; it may
+    /// hold line breaks. Unused when `wants` is empty.
+    #[serde(default)]
+    pub short: String,
     /// All that would be done: the command, the edit, the plan.
     #[serde(default)]
     pub detail: String,

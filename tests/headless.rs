@@ -170,12 +170,13 @@ fn chats_run_headless_under_one_input() {
 
     // A permission: shown whole, marked as waiting, and a typed y is text.
     t.type_line(&home, "make a file").unwrap();
-    sees(&env, "◆ 1 asks: Bash: touch a.txt");
+    sees(&env, "◆ 1 wants to run a command. Allow it?");
+    sees(&env, "  $ touch a.txt");
     wait_for("the ◆ mark", || t.capture(&ws.sidebar).unwrap().lines().any(|l| l.contains("First subject") && l.contains('◆')));
     t.keys(&home, &["y"]).unwrap();
     sees(&env, "> y▏");
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(screen(&env).contains("◆ 1 asks"), "not answered by typing");
+    assert!(screen(&env).contains("◆ 1 wants to run a command. Allow it?"), "not answered by typing");
     t.keys(&home, &["C-u", "M-y"]).unwrap();
     sees(&env, "made it");
 
