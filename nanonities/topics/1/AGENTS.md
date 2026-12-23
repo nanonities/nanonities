@@ -139,6 +139,13 @@ otherwise.
 4. One key, `n`, new prompt. `N` (new channel) is removed. The user writes
    the whole prompt; n8s puts it in the closest topic or opens a new one,
    and the status line says where (`42 → # n8s`).
+   Decided (2026-12-23, nitty 44): the prompt is written in the right
+   pane, never in the sidebar. With no chat shown, the right pane is the
+   new prompt and has the keyboard, as when claude opens; `n` shows it
+   there and moves the keyboard to it. Built and merged
+   (`src/compose.rs`). Proposed (built this way, not
+   confirmed): esc goes back to the selected chat; the unsent text is
+   kept in `.nanonities/draft`; alt+enter is a new line.
 5. No reply key: to go deeper the user writes in the chat's session, and
    subject shift makes the reply when needed.
 6. A wrong guess is fixed with a key: one moves a chat to another topic,
@@ -491,7 +498,7 @@ Proposed:
   not been run through `n8s`.
 - Decided (2026-12-22): the default harness is the configured one, pi
   when unset. While a new nitty's message is being typed, `Alt+Shift+h`
-  toggles between pi and claude. With no input open it starts that input
+  toggles between pi and claude. When the new prompt is not shown it opens
   on the other harness, from either pane. Enter starts on the harness
   shown. It does not change a nitty that already has a session.
 - Decided (2026-12-22): a new nitty with a Claude model (`anthropic/...`,
