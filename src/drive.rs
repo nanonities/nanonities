@@ -201,6 +201,10 @@ pub struct LiveTurn {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     pub busy: bool,
+    /// When it became busy. Not the turn's own time: a harness may go on by
+    /// itself long after the line that began the turn.
+    #[serde(default)]
+    pub since: String,
     pub turn: Option<LiveTurn>,
     pub asks: Vec<Ask>,
     /// What it asks is answered with a yes until the turn ends.
@@ -282,7 +286,7 @@ impl Session {
                 continue;
             }
             self.live.note.clear();
-            self.live.busy = true;
+            self.begin();
             self.live.turn = Some(LiveTurn { at: crate::clock::now_ms(), prompt: line.clone(), entries: Vec::new() });
             self.writing = false;
             self.mark = Some(None);
@@ -316,6 +320,14 @@ impl Session {
         if !self.live.asks.is_empty() && self.approvals.refresh() { self.sweep() } else { Vec::new() }
     }
 
+    /// A turn runs. Said twice for one turn: the first time counts.
+    fn begin(&mut self) {
+        if !self.live.busy {
+            self.live.busy = true;
+            self.live.since = crate::clock::now_ms();
+        }
+    }
+
     /// The turn is over, however it ended.
     fn over(&mut self) {
         self.live.busy = false;
@@ -329,7 +341,7 @@ impl Session {
         match e {
             Event::Ready => self.ready = true,
             Event::Began => {
-                self.live.busy = true;
+                self.begin();
                 self.mark = Some(None);
             }
             Event::Rejected(why) => {

@@ -27,6 +27,7 @@ use crate::headless::{self, CONFIRM, Sent, Target, Told};
 use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
 use crate::prompt::wrap;
 use crate::run::{self, Ctx};
+use crate::thread::Entry;
 use crate::sidebar::HINT;
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
 use crate::topics::Topics;
@@ -55,6 +56,14 @@ const QUESTION: usize = 8;
 /// An ask on screen for less than this takes no answer: the key was meant
 /// for the one before it. A starting value.
 const SEEN: Duration = Duration::from_millis(400);
+
+/// The star of the progress line: it opens and closes, one shape per `TICK`.
+const STAR: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
+/// What a running turn is called, one word for the whole turn. They claim
+/// nothing about what the harness does at the moment.
+const WORDS: [&str; 10] = ["Weaving", "Brewing", "Pondering", "Tinkering", "Untangling", "Sketching", "Simmering", "Whittling", "Puzzling", "Kneading"];
+/// The columns between two passes of the light over the word.
+const DARK: usize = 8;
 
 /// What a key or a click asks for.
 #[derive(Debug, Clone, PartialEq)]
@@ -207,6 +216,30 @@ fn whole(text: &str, width: usize) -> Vec<String> {
     }
     out.push(line);
     out
+}
+
+/// `✻ Weaving… 1m 05s · 4 tool calls`: the star pulses and a light runs over
+/// the word. `frame` counts `TICK`s.
+fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
+    let word = format!("{word}…");
+    let mut out = vec![Span::raw(format!("{} ", STAR[frame % STAR.len()])).yellow().bold()];
+    // The light's middle: it comes in and goes out at the edges.
+    let at = frame % (word.chars().count() + DARK);
+    out.extend(word.chars().enumerate().map(|(i, c)| {
+        let c = Span::raw(c.to_string());
+        if (i + 1).abs_diff(at) <= 1 { c.light_yellow().bold() } else { c.yellow() }
+    }));
+    out.push(Span::raw(format!(" {note}")).dark_gray());
+    Line::from(out)
+}
+
+/// `45s`, `1m 05s`, `2h 03m`.
+fn lasted(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 impl Known {
@@ -505,7 +538,7 @@ impl Home {
     fn sent(&mut self) {
         self.sending = true;
         self.report = None;
-        self.status = "…".into();
+        self.status.clear();
         self.app.fold_all_but(if let Target::Chat(id) = self.aim() { Some(id) } else { None });
         self.app.follow = true;
     }
@@ -881,6 +914,28 @@ impl Home {
         if !own.is_empty() { format!("! waits for your answer in its own screen: {} (click its line)", own.join(", ")) } else { String::new() }
     }
 
+    /// The line above the input while the chat it names works, or while a
+    /// line is on its way. None when it stopped to ask.
+    fn working(&self, millis: u128) -> Option<Line<'static>> {
+        let frame = (millis / TICK.as_millis()) as usize;
+        if self.sending {
+            return Some(progress("Sending", "", frame));
+        }
+        let live = self.chat().filter(|k| k.doing() == Doing::Running)?.live.as_ref().filter(|l| l.busy)?;
+        let turn = live.turn.as_ref();
+        // A driver of an older build does not say since when.
+        let since = if live.since.is_empty() { turn.map_or("", |t| t.at.as_str()) } else { &live.since };
+        let since = crate::clock::parse(since);
+        let word = WORDS[since.unwrap_or(0) as usize % WORDS.len()];
+        let mut note: Vec<String> = since.map(|s| lasted(((millis / 1000) as u64).saturating_sub(s))).into_iter().collect();
+        match turn.map_or(0, |t| t.entries.iter().filter(|e| matches!(e, Entry::Tool(_))).count()) {
+            0 => {}
+            1 => note.push("1 tool call".into()),
+            n => note.push(format!("{n} tool calls")),
+        }
+        Some(progress(word, &note.join(" · "), frame))
+    }
+
     fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
         let area = f.area();
         let width = usize::from(area.width);
@@ -888,9 +943,16 @@ impl Home {
         let (typed, row) = self.editor.lines(width.saturating_sub(6));
         let most = (area.height / 3).max(3);
         let height = u16::try_from(typed.len() + 2).unwrap_or(most).min(most);
-        let ask_height = (asked.len() as u16).min(area.height.saturating_sub(height + 4));
-        let [text, ask, input, foot] =
-            Layout::vertical([Constraint::Min(1), Constraint::Length(ask_height), Constraint::Length(height), Constraint::Length(1)]).areas(area);
+        let millis = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        // In a very low window the text goes first.
+        let working = self.working(millis).filter(|_| area.height > height + 5);
+        let busy = u16::from(working.is_some());
+        let ask_height = (asked.len() as u16).min(area.height.saturating_sub(height + 4 + busy));
+        let [text, ask, work, input, foot] =
+            Layout::vertical([Constraint::Min(1), Constraint::Length(ask_height), Constraint::Length(busy), Constraint::Length(height), Constraint::Length(1)]).areas(area);
+        if let Some(line) = working {
+            f.render_widget(Paragraph::new(line), work);
+        }
         if self.list.is_some() {
             self.draw_list(f, text);
         } else if self.reading() {
@@ -1114,7 +1176,6 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::thread::Entry;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1164,6 +1225,33 @@ mod tests {
         assert_eq!(s.matches("› about parsers").count(), 1, "{s}");
         assert!(s.contains("→ 1 · Parsers · claude · running, esc interrupts"), "{s}");
         assert_eq!(h.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now()), tell(1, Request::Interrupt));
+    }
+
+    #[test]
+    fn a_running_turn_has_a_moving_line_above_the_input() {
+        let since = "2026-12-23T10:00:00Z";
+        let live = Live { busy: true, since: since.into(), turn: turn(vec![Entry::Tool("a".into()), Entry::Tool("b".into())]), ..Live::default() };
+        let (mut h, _d) = home(live);
+        let start = u128::from(crate::clock::parse(since).unwrap()) * 1000;
+        let at = |h: &Home, ms: u128| h.working(start + ms).unwrap();
+        let line = at(&h, 65_000).to_string();
+        assert!(line.ends_with("… 1m 05s · 2 tool calls"), "{line}");
+        // The star moves, the light too, the word stays.
+        let (a, b) = (at(&h, 65_000), at(&h, 65_100));
+        assert_ne!(a.spans[0], b.spans[0]);
+        assert_ne!(a.spans, at(&h, 66_000).spans, "same star, the light elsewhere");
+        assert_eq!(a.to_string().chars().skip(1).collect::<String>(), b.to_string().chars().skip(1).collect::<String>());
+        let s = screen(&mut h);
+        let rows: Vec<&str> = s.lines().collect();
+        let row = rows.iter().position(|l| l.contains("tool calls") && l.contains('…')).expect("the line");
+        assert!(rows[row + 1].starts_with('╭'), "{s}");
+
+        let k = h.known.get_mut(&1).unwrap().live.as_mut().unwrap();
+        k.busy = false;
+        assert_eq!(h.working(start), None);
+        h.sending = true;
+        assert!(h.working(start).unwrap().to_string().contains("Sending…"));
+        assert_eq!([lasted(9), lasted(60), lasted(7_380)], ["9s", "1m 00s", "2h 03m"]);
     }
 
     #[test]
