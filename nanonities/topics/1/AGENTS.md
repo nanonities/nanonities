@@ -44,14 +44,21 @@ holds the work is the cheap state.
    is locked (open point 13), then the memory cap.
    Built (nitty 20): the budget cut, for pi and claude. A line judged the
    same subject, sent while the context is at or over `[budget] cut`
-   (starting value 70% of the window; 0 turns it off), waits one second
+   (100k tokens; 0 turns it off), waits one second
    as a subject cut does (`Alt+Shift+s` stays, also while the handoff is
    written); then n8s types the handoff prompt (`harness::handoff_prompt`,
    never judged), keeps the line in `handoff-wait`, and once the session
    has written `handoff.md` a child of the same nitty opens, seeded with
    the handoff and the line. A subject cut wins over a budget cut. The
-   row's `%` turns yellow at `[budget] warn` (starting value 50%), red at
-   the cut. The memory cap is not built.
+   row's `%` turns yellow at `[budget] warn` (70k tokens), red at
+   the cut. Measured (nitty 62) on 442 claude transcripts: 58% of all
+   context sent was sent above 140k (70% of 200k). Simulated, a cut at
+   100k saves about 44% of it, at 140k 36%, at 200k 26%, at 300k 15%.
+   Decided (2026-12-23, nitty 62): the budget is in tokens, cut at 100k,
+   warning at 70k. As a percent it had a hole: past 200k n8s takes the
+   window as 1M, so 70% became 700k, which no session reached. When pi
+   reports only a percent, it is taken of 200k. A model whose window is
+   under 100k is never cut. The memory cap is built too: open point 6.
 
 ## The composer (decided 2026-12-22)
 
@@ -62,13 +69,26 @@ runs, headless; a harness of our own is a later option.
 
 Decided:
 
-1. The middle is a column of collapsed prompts, one per nitty.
-   Expanding one opens it in place, below its prompt: every prompt and
-   reply of its session in order, then an input at the end. Writing
-   there continues that session; the subject shift still applies. No
-   thread panel on the right.
-2. One thread is expanded at a time: expanding one collapses the others.
-3. The list stays flat, as in Slack. A nitty's children (the cuts made
+1. Decided (2026-12-23, nitty 49; it replaces the column of collapsed
+   prompts): the right pane is one timeline, a single scroll of all
+   chats, of every topic, in the order the user wrote. A cut never
+   replaces the screen: it draws a divider (id, title, "new chat",
+   topic) and the new chat goes on below it. The logic underneath
+   (subject shift, placement, a new session) does not change.
+   One block per chat (nitty 64, point 12): writing again in an older
+   chat moves it, whole, to the bottom, in the same session.
+   One input, always at the bottom, names its target (`→ 49`): the last
+   block's chat by default, another when one is selected in the timeline
+   or in the left pane. Subject shift still judges each line.
+   Why: with one session per screen, a cut made the conversation vanish,
+   and the user felt lost.
+2. Decided (2026-12-23, nitty 49; it replaces "one thread expanded at a
+   time"): several chats are visible at once. How they fold: point 12
+   (nitty 64). The
+   left pane is the index: a click scrolls the timeline to the chat (it
+   replaces UI point 5's swap once the timeline is built).
+3. (Rows and breadcrumb: `n8s view` as built; the timeline of point 1
+   replaces them in the right pane.) The list stays flat, as in Slack. A nitty's children (the cuts made
    from it) are new rows in the list, not rows nested in the expanded
    thread. The tree still records where each thought came from (model
    point 2). Decided (2026-12-22, nitties 13 and 15): collapsed rows show
@@ -87,12 +107,46 @@ Decided:
    order, one thread open at a time, flush left under its breadcrumb,
    tool calls folded to one line, claude transcripts only (a pi nitty
    shows its seed and return). The topics by embedding are built
-   (nitty 24, point 6). Not built: the headless drive.
+   (nitty 24, point 6). The headless drive is built: steps b and c below.
+   Decided (2026-12-23, nitty 49), the next steps: a) the timeline,
+   read-only, in the upper part of the right pane, above the real harness
+   (pi's transcripts need a parser), to test whether the user stops
+   feeling lost; b) claude headless with n8s's own input, and a key that
+   opens the raw harness screen; c) pi headless.
+   Step a is built (nitty 50, `src/timeline.rs`; merged into main in
+   nitty 56): a pane over the upper half of the right side, claude's and
+   pi's transcripts. Proposed (built this way, not confirmed): a click on
+   a divider gives that chat the keyboard; typing in the timeline goes to
+   the main area; Alt+Shift+PageUp scrolls it from anywhere; more than 3
+   tool calls in a row fold to a count and the last one.
+   Step b is built (nitty 58, `src/{home,headless,drive,drive_claude}.rs`),
+   behind `headless = true`, off by default: the right
+   side is one timeline with one input that names its target; claude runs
+   with `-p` and stream-json in a hidden pane; n8s judges each line before
+   claude has it; Alt+Shift+r opens claude's own screen and back, never
+   both at once. A harness without a driver keeps its own screen.
+   Permission prompts arrive only with `--permission-prompt-tool stdio`,
+   which `--help` does not list (claude 2.1.357). Risk: `-p` skips
+   claude's folder-trust dialog. Proposed: answers need Alt (alt+y once,
+   alt+a always, alt+n no, alt+1-9 for options); a line written during a
+   turn waits for its end; `/clear` is refused, since it would change the
+   session. Not built: image paste, Markdown styling.
+   Step c is built (nitty 58, `src/drive_pi.rs`), behind the same
+   setting: pi runs with `--mode rpc` (checked with 1.11.0).
+   Decided (2026-12-23, nitty 68; built, merged into main in nitty
+   84): a permission is asked
+   in plain words. First what the chat wants, after the action ("67 wants
+   to run a command. Allow it?", "wants to edit `<file>`"), then the
+   model's description, then the command on one grey line. alt+v or a
+   click opens the full text, scrollable, and closes it. The timeline
+   shows only the short line. The description is the model's and nothing
+   checks it: a short command is always shown whole, and a shortened one
+   says so.
 6. Decided (2026-12-22, nitty 25; built in nitty 24, `src/topics.rs`,
    stored then in `.nanonities/channels.toml`): groups stay still. A new
    top-level nitty joins the topic holding its most similar nitty when
-   the similarity reaches `[shift] join_above` (starting value 0.40, not
-   measured), or opens a new topic. Nothing regroups by itself. A
+   the similarity reaches `[shift] join_above` (0.40, measured in
+   nitty 62), or opens a new topic. Nothing regroups by itself. A
    topic takes its first nitty's title. Without the model, each
    top-level nitty gets its own topic. The sidebar and `n8s view` show
    a `# topic` heading with its nitties one step in; `n8s view`'s
@@ -116,6 +170,117 @@ Proposed (nitty 11, not confirmed point by point):
     line, streaming, permission prompts, `/` commands, esc, model
     switching, image paste. A fallback key opens the raw harness screen
     for anything not built yet.
+11. (Nitty 49) The timeline suggests a memory the new session does not
+    have ("do it as you said"). So the divider says "new chat" clearly,
+    and the seed also points to the last reply of the block just above,
+    not only to the parent.
+    Built (nitty 58): a subject cut saves the last reply of the chat the
+    line was typed in as `above.md` in the new chat's folder. The first
+    message's header points to it, to be read only if the line refers
+    back to it. It is not in the seed, so placement and titles do not
+    change. The budget cut keeps its handoff.
+
+Decided (2026-12-23, nitty 64; built and merged in nitty 66):
+
+12. The timeline is an accordion, in headless mode, which is turned on
+    for this project. tmux panes must fit the window, so stacked harness
+    screens cannot scroll as one plane; no minimum height is needed, since
+    an open chat takes the height of its text.
+    - Sending a new prompt folds every other chat to one line: mark, id,
+      prompt (cut with `…`), state. Open, a chat shows its whole prompt.
+    - A click on a folded line opens it and aims the input at it; other
+      open chats stay open.
+    - An automatic subject cut keeps the chat the line came from open
+      above the new one; it folds at the user's next line.
+    - One block per chat; writing in it moves it to the bottom.
+    - A scroll bar on the right edge whenever there is more than fits;
+      click and drag work.
+    - `Alt+Shift+↑/↓` go to the chat above or below in the timeline's
+      order, open it and aim the input at it. With a harness's own screen
+      in the main area they walk the sidebar's list, as before.
+13. A sidebar or timeline left running from an older build is restarted
+    when the workspace is opened or repaired. A sidebar older than the
+    timeline took the timeline's pane for the main area, so each new chat
+    split the right side once more (nitty 64).
+    Built (nitty 66, `Tmux::tidy`): a sidebar, timeline or home pane
+    carries `@n8s_build`, the size and time of the binary it was started
+    from; one that differs from the file there now, or has none, is
+    restarted. Never the pane that calls, nor a chat's. Timelines in
+    hidden windows end; extra chats in the workspace window go to hidden
+    windows, still running.
+
+Decided (2026-12-23, nitty 70; built in nitty 66):
+
+14. The accordion's details: a folded line shows the chat's first prompt;
+    after a restart only the chat the input writes to is open; a click on
+    an open chat's heading aims the input at it and does not fold it; the
+    keyboard stays where it is on `Alt+Shift+↑/↓`. The read-only pane
+    (`headless` off) has one block per chat too, but no folding and no bar.
+
+Decided (2026-12-23, nitties 67 and 71; built, merged into main in
+nitty 84):
+
+15. Closing, writing and shortcuts on the right side, in headless mode:
+    - Closing a chat folds it to its grey line, and the input becomes a
+      new prompt, so there is always somewhere to write. Writing in a
+      closed chat still goes on there (reopen).
+    - Both sides show the same hint: alt+shift: n new, x close,
+      c continue, h harness, s stay, r own screen, arrows. Plain `n`,
+      `x`, `c` stay in the sidebar. Renaming a topic moves from `r` to
+      `t`, so that `r` has one meaning.
+    - A clickable `✕` at the top right of the input box closes the chat
+      the box names; each open chat's heading in the timeline has one too.
+    - The line under the input reports the result ("66 closed", "a turn
+      is running: again to cut it and close"), whichever side or key asked.
+      On a closed chat, `x` or `✕` folds it and gives a new prompt.
+
+Decided (2026-12-23, nitties 73 and 82; built in nitty 83, merged
+into main in nitty 84):
+
+16. Permissions, in headless mode. The keys replace those in point 5.
+    - One queue for all chats: whichever chat the input names, what any
+      chat asks shows above the input, one at a time, with the count and
+      the chat's id. Answering shows the next; the target and the draft
+      do not change. The model's questions are in the queue too.
+    - Keys, always the same: alt+y yes, once; alt+a yes to everything in
+      that chat until its current turn ends; alt+shift+a the same for all
+      chats running now; alt+n no. No separate pane: it would be empty most
+      of the time. A key opens the full list when several wait.
+    - alt+g (nitty 82): yes to this kind of command (`cargo test …`) in
+      every chat, from now on; what already waits and matches is answered
+      too. The kind is shown before the key is pressed. n8s keeps these
+      approvals in one list, which can be viewed and deleted from. A
+      combined command passes only when every part is approved. It replaces
+      saving claude's suggested rule, often the exact command, which never
+      matches again.
+    - n8s gives the auto-yes itself and saves no rule in claude's settings.
+      It never answers a question. The chat shows `auto-yes`, and a key
+      turns it off.
+    - Always asked, even under auto-yes or alt+g: `git push`, `sudo`, `rm -r`
+      outside the project. It matches text: it catches accidents, it is
+      not a security barrier.
+    - A red `!` marks a chat blocked on an answer, in the sidebar and the
+      timeline, with a count at the top of the sidebar. `◆` only means
+      that the turn is over and it is the user's move.
+    - `permission_mode` in `config.toml` is passed to claude; not set by
+      default. claude's `auto` mode works headless (tried with 2.1.357), but
+      claude then decides alone and does not ask n8s: `git push` and
+      `rm -rf` outside the project ran without a question. The always-asked
+      list holds only for what claude asks.
+    - Back in a chat that asks (nitty 81): a click on "waits for your
+      answer" aims the input at that chat, the timeline shows the model's
+      question whole with its options, and going back to the chat scrolls
+      to the end of its turn.
+    - As built (nitty 83), details not discussed: alt+l opens the list, a
+      click there picks one; alt+o ends every auto-yes; going to a chat that
+      asks puts its ask first. Approvals are in `.nanonities/approvals.toml`;
+      `n8s approvals` lists them, `n8s approvals remove <kind>` deletes one.
+      Only shell commands have a kind, not edits or web fetches; a plan is
+      never answered by n8s, as a question is not. Not offered for good:
+      variables, substitutions, redirections to files, blocks, and programs
+      that run another one (`sh -c`, `xargs`, `env`, `find -exec`). A command
+      that starts with `sudo`, an unknown name or an unclear `rm -r` target is
+      asked.
 
 ## Chats and topics (decided 2026-12-23, nitties 41 and 43)
 
@@ -135,11 +300,12 @@ otherwise.
    traffic. While bytes flow, `●` is a cyan spinner; `◆` and `↩` keep
    their shape and turn cyan. Real bytes, not the turn: a still `●` may
    be a local tool or a silent model. Built and merged (`src/net.rs`).
-3. The full prompt of the selected chat is shown in a box across the top
-   of both panes (a third tmux pane). It follows the cursor and clicks,
-   grows up to a third of the height, then scrolls inside. If resizing the
-   session below flickers, the height becomes fixed. The right pane never
-   shows a cut prompt: the short title is for the left pane only.
+3. Decided (2026-12-23, nitty 63; it replaces the prompt box): no box
+   with the selected chat's prompt across the top. It repeated what the
+   right pane shows and moved everything below it at each selection.
+   Nothing takes its place. The right pane shows a cut prompt only on
+   the line of a folded chat (nitty 64, The composer, point 12); the short
+   title is for the left pane only.
 4. One key, `n`, new prompt. `N` (new channel) is removed. The user writes
    the whole prompt; n8s puts it in the closest topic or opens a new one,
    and the status line says where (`42 → # n8s`).
@@ -150,6 +316,11 @@ otherwise.
    (`src/compose.rs`). Proposed (built this way, not
    confirmed): esc goes back to the selected chat; the unsent text is
    kept in `.nanonities/draft`; alt+enter is a new line.
+   The new prompt waits at most 100 ms for a key, then draws again:
+   crossterm misses a resize that comes before its first poll, and the
+   prompt stayed garbled until the next key (nitty 58; it was the flaky
+   step of `tests/m2.rs`). Any full-screen pane needs such a timed
+   redraw.
 5. No reply key: to go deeper the user writes in the chat's session, and
    subject shift makes the reply when needed.
 6. A wrong guess is fixed with a key: one moves a chat to another topic,
@@ -159,13 +330,17 @@ otherwise.
 
 Built (nitty 43; merged into main): all of the above. Keys: `m` moves the
 selected chat (by topic name or number, empty for a new topic; a reply
-stays with its chat), `r` renames its topic. The box is `n8s prompt-box`
-(`src/promptbox.rs`), sized by the sidebar, which writes the selected id
+stays with its chat), `r` renames its topic (to become `t`: The composer,
+point 15). The sidebar writes the selected id
 to `.nanonities/selected`. "You wrote" is the file `wrote` in the nitty's
 folder; "waiting for you" is the mark `◆`, the file `waiting`, set by
-claude's `Stop` hook and pi's `agent_end`. A permission prompt inside a
-turn does not set it yet. Not checked by hand: flicker when the box
-changes height, the keys and the mouse in a real terminal, a real claude
+claude's `Stop` hook and pi's `agent_end`. A permission prompt or
+a question inside a turn, on claude's own screen, shows `◆` too (built in
+nitty 62): claude's `PermissionRequest`
+hook runs `n8s claude-ask`, which writes the file `asking`; no hook tells
+that it was answered, so the sidebar reads the pane until claude's input
+box is back. `asking` is not `waiting`: the turn still runs, so `x` still
+asks twice and idle never ends it. Checked with claude 2.1.357. Not checked by hand: the keys and the mouse in a real terminal, a real claude
 and pi.
 
 Proposed (built this way, not confirmed): `x` closes a top-level chat,
@@ -193,9 +368,22 @@ Decided:
    transcript, and not to tool output.
 6. Decided (2026-12-22): a short line is not classified. The minimum
    length is configuration. The word count and the scores are measured
-   on real transcripts before they are locked. Starting values, not a
-   measurement: 4 words, cosine 0.55 (`minishlab/blink-8M`), a window
-   of 8 user lines. Below 0.55 offers the cut.
+   on real transcripts before they are locked. Now: 4 words and a window
+   of 8 user lines (starting values), cosine 0.35 (`minishlab/blink-8M`;
+   0.55 until nitty 62). Below it offers the cut.
+   Measured (nitty 62) on 94 claude transcripts with 3 or more user
+   lines: 364 lines never scored (short, answers, closing), 614 scored.
+   A line against its own session is "cut"; against a random other
+   session it is wrongly "kept" (same project / another project):
+   0.55: 80% cut, 2% / 1% kept; 0.40: 68%, 6% / 3%; 0.35: 61%, 12% / 7%;
+   0.30: 53%, 21% / 13%. Real changes of subject inside a session count
+   as cuts here, so the first number is an upper limit. The model hardly
+   tells the two apart. Decided (2026-12-23, nitty 62): 0.35. Proposed,
+   not confirmed: then a larger model (point 3). Placement, against the 62 nitties: at `place_above`
+   0.40, 16% of lines from other projects still find a parent, 7% at
+   0.45, 2% at 0.50; of this project's lines 65%, 45%, 35%. Topics, at
+   `join_above` 0.40: 4% and 32%. Decided (2026-12-23, nitty 62):
+   `place_above` 0.45; `join_above` stays 0.40.
 7. Decided (2026-12-22): the first withhold is pi only. Claude submits
    are not blocked yet (open point 10). Built for claude the same day,
    as the seed of nitty 2 asked: see open point 10.
@@ -211,7 +399,7 @@ Decided:
    higher ancestor, or at the top when nothing is similar enough. Depth
    then follows meaning, not how long the user typed. Built (nitty 20,
    `shift::placement`): each nitty of the path is scored by its title and
-   seed; below `[shift] place_above` (starting value 0.40, not measured)
+   seed; below `[shift] place_above` (0.45, point 6)
    for all of them, the new nitty is a top-level chat. Without the model it stays
    under the current nitty.
    Decided (2026-12-22, nitty 28): placement is scored against the
@@ -236,8 +424,8 @@ Decided:
 11. Decided (2026-12-22, nitty 18): a closing request is never judged.
    It has no subject of its own: nitty 16's "done, write the return"
    (5 words) scored as a new subject and opened nitty 18. As built in
-   `classify::is_closing`, called by `shift::judge`: the closing prompt
-   n8s types (it starts with `harness::CLOSING_PREFIX`), or a line of at
+   `classify::is_closing`, called by `shift::judge`: the handoff prompt
+   n8s types, or a line of at
    most 8 words holding `return`, `close`, `closing` or `done`. The word
    list and the length are starting values, not a measurement. Built in
    nitty 24: a line holding both `write` and `return` is a closing
@@ -248,13 +436,29 @@ Decided:
    paragraphs), never inside a sentence. Each new part's seed holds the
    whole line with its own part marked. The parts wait one second;
    `Alt+Shift+s` refuses the split and sends the whole line to the
-   current session. Not built.
+   current session.
+   Built (nitty 58, `src/split.rs`, `shift::commit_split`): the parts
+   are the numbered points (1, 2, 3 in order) or else the paragraphs; a
+   paste, an answer to the last reply, a closing request and a first
+   line are never split; a short part joins its neighbour. Proposed: a
+   part is new only under `[shift] split_below` (starting value 0.30; 0
+   turns the split off) for the session's subject and for every part
+   that stays; new parts alike share a chat; the parts that stay are
+   typed into the session, which stays shown; without any, the first new
+   chat is shown; a split wins over the budget cut. Replayed on 940
+   lines: 15 had several parts, none split at 0.30, 2 at 0.40, both
+   doubtful; of 124 made-up pairs of unrelated lines 48 split.
+   A new prompt is split too (built in nitty 62; `shift::new_prompt`,
+   from the new prompt and from the headless input): each subject opens a top-level chat, the first is shown. It
+   waits its second in `.nanonities/new-split`; `Alt+Shift+s` keeps one
+   chat. "A first line is never split" now holds only for a seed, when
+   its session gets it.
 13. Decided (2026-12-22, nitties 29 and 30): the line is also compared
    to the session's last reply (only the last one; point 5 still
    excludes the rest of the transcript and tool output). A line whose
    numbers match the numbered points of the last reply is an answer and
    is never cut. Evidence: nitties 29 and 30 were both cut from lines
-   that answered the previous reply's questions. Built (nitty 36,
+   that answered the previous reply's questions. The numbers are built (nitty 36,
    `classify::is_answer`; merged into main in nitty 37): the reply's points are the
    lines that start an ordered item (`4.`, `4)`, also bold, heading or
    bullet); the line answers when one of its standalone whole numbers
@@ -262,13 +466,32 @@ Decided:
    score; the budget cut still applies. claude reads the reply from the
    transcript, pi's hook sends it as `reply`. Replayed: the line of
    nitty 29 ("4. … 8. your thoughts?") now stays; nitty 30's ("yes to
-   automatic split, …") is still cut, since it answered by words, with
+   automatic split, …") was still cut, since it answered by words, with
    no number.
+   Answers in words: built in nitty 54 (merged into main in nitty
+   55). A line also stays when it opens with a yes or no (`y`, `yes`,
+   `no`, `I agree`, `I confirm`; not `ok`, which often only acknowledges)
+   and the reply asked a question (`classify::is_yes_no`), or when its
+   best score against one line of the reply reaches `[shift]
+   answer_above` (0.45; `classify::reply_score`). Line by line, since a
+   whole reply blurs the match. Measured on this project's chats: of 41
+   real cuts, 11 more now stay (26 with numbers and closing requests);
+   2% of lines paired with an unrelated reply reach 0.45, 5.4% reach
+   0.40. Still cut: "build it here in a worktree" (0.33) and "is this
+   built or not?" (0.11), too few shared words.
 14. Decided (2026-12-22, nitties 29 and 30): placement has no toggles.
    With whole-tree placement (point 8), child and sibling are only two
    possible parents; the one key means stay or not, never where. A
    wrong place is fixed later by a move command, as `n8s topic move`
    does for topics; a move changes no session.
+   Built (nitty 58, `src/moves.rs`): `n8s move <id> [<parent>]`, with
+   its replies; without a parent it becomes a top-level chat in the
+   topic it was in. In the sidebar, `m` then `>42` puts a chat or reply
+   under chat 42; empty takes a reply to the top level. The folder is
+   renamed and a link stays at its old path, since a session was told
+   absolute paths: what it writes there still arrives. The store skips
+   links. Proposed: links are never cleaned up; the next line's notice
+   carries the new parent's `AGENTS.md`.
 
 Rejected (2026-12-22, nitty 28):
 
@@ -301,15 +524,15 @@ point 2 reopens this (open point 8).
 | Inside a session (LLM) | Outside (deterministic, nanonities) |
 |---|---|
 | judging that the work is done | the tree, the nitty files, their states |
-| writing the return, while the context is still cached | starting, resuming, ending harness processes |
+| writing a return, only when asked or before a build (Closing 10-13) | writing every other return, from the transcript; starting, resuming, ending harness processes |
 | optional: proposing nitties it notices (off by default) | hooks: reading the input, writing files |
 | | the subject-shift check (embedding, or an LLM: open point 8) |
 | | the context meter, read from the transcript's usage |
 | | the fixed instructions given to every session |
 | | editing a seed by hand, creating a nitty by hand, export |
 
-- The return is written by the session itself, while its context is
-  still cached.
+- Decided (2026-12-23, nitty 48): closing calls no model; n8s collects
+  the return (Closing point 10).
 
 ## Closing
 
@@ -322,33 +545,50 @@ Decided:
    a closed nitty reopens it. Writing in an open one continues the
    current slice, not the same session for as long as you type (The
    slice, 2026-12-22).
-3. Keys follow what claude users already know: x sends the closing
-   prompt into the session, which writes its return as a normal turn;
-   esc interrupts that turn, as it interrupts any turn, and the nitty
-   stays open.
-
-4. x pressed twice closes without a return, as ctrl+c pressed twice
-   exits claude. Safe, since nothing is deleted.
+3. (Replaced by points 10 and 11: x used to send a closing prompt, and
+   the session wrote its return as a turn.)
+4. (Replaced by point 11: x twice used to close without a return.)
 
 Proposed:
-5. If the session already wrote its return (it judged the work done),
-   x closes at once.
+5. (Replaced by point 11.)
 6. x is a sidebar key; inside the terminal, keys belong to the harness.
    A slash command (`/close`) can do the same from inside.
 7. Behind every trigger, one deterministic step, `n8s close <id>`: store
    the return, set `closed`, end the process through the adapter
    (graceful first, then SIGTERM), release the lock. Only the user's key
-   ends a process; a session never ends itself.
-8. Decided (2026-12-21): the session writes its return to the nitty's
-   `return.md` with its
-   normal write tool: no shell needed. A session cannot read an
+   ends a process; a session never ends itself. Changed by point 12: the
+   user's yes to a build counts as that key.
+8. Decided (2026-12-21): when the session writes a return (point 10), it
+   writes it to the nitty's `return.md` with its normal write tool: no shell needed. A session cannot read an
    environment variable without a shell, and the fixed instructions are
    the same for every nitty, so the path is given in the header of the
-   first message (open point 14), and again in the closing prompt.
+   first message (open point 14).
    `N8S_NITTY` and `N8S_RETURN` are still set, for hooks.
 9. When a nitty's process has ended (idle, reboot, closed), its pane
    still shows the last screen and a prompt; writing there resumes the
    session with the message (UI point 2 above).
+
+Decided (2026-12-23, nitties 48, 52 and 56):
+
+10. Closing calls no model. n8s writes `return.md` from the session's
+    transcript (`src/closing.rs`): the title and first prompt, the files
+    written or edited, the last reply word for word, the transcript's
+    path. A return the session wrote is kept instead; it writes one only
+    when the user asks ("write the return") or for point 12. Limits:
+    files changed by shell commands are not listed, and a chat whose
+    transcript cannot be found gets only its title and prompt.
+11. x closes at once. If a turn is running, x asks for a second press,
+    since closing cuts the turn. It also closes a chat whose process has
+    ended.
+12. A brainstorm that settled something ends with one question that names
+    what will be built ("Shall I build it: ...?"), never "may I close?".
+    On the user's yes the session writes its return with a last section,
+    `## Next`, the seed of the build. When that turn ends, n8s closes the
+    chat and starts the build in a reply under it, with no key. An answer
+    that changes something just goes on with the brainstorm.
+13. A small edit is built in the same chat after the same question. With
+    nothing left to build, the agent says it is finished and asks
+    nothing; the chat stays open until x.
 
 ## UI
 
@@ -431,8 +671,9 @@ Decided (2026-12-22), the status bar:
     `getContextUsage()`.
 18. The global stats on the bar: live processes against open nitties
     (`● 3 live / 7 open`), context tokens held by live sessions, and
-    cache-read tokens today. Later: waiting for you (a turn-end hook),
-    the memory of live processes (open point 6).
+    cache-read tokens today, and the live sessions' memory (PSS,
+    nitty 58). Chats waiting for you (`◆ 2 waiting`, left out when none;
+    built in nitty 62).
 19. The sidebar (left pane) also shows global averages over all
     nitties, for example the average session length, and perhaps
     graphs. Proposed: length as turns and as peak context tokens;
@@ -446,7 +687,7 @@ Decided (2026-12-22), the status bar:
     window, percent, turns, model, curve) to the nitty's `usage` file.
 
 Proposed: no dollar cost (prices differ by model and change); the
-budget cut stays open point 13.
+budget cut is settled in open point 13.
 
 ## Architecture
 
@@ -556,6 +797,8 @@ Decided (as built, 2026-12-21):
   nitty is closed (the sidebar shows it). Reopening removes it, so while
   a nitty is open, a `return.md` means the session has written a new
   return (Closing point 5).
+- A link named by an id is where a moved chat was; it is not a chat
+  (Subject shift point 14).
 - Continue makes a child seeded with the return, at any depth (decided
   2026-12-22, nitty 15; built in nitty 17).
 
@@ -569,7 +812,7 @@ AGENTS.md                 root of the tree: the whole project
         9/                a reply to 4
 ```
 
-## State of the code (not committed)
+## State of the code
 
 Revised to the decided model on 2026-12-21, then M1 and M2 built the
 same day. On 2026-12-22 the subject shift was built for pi, then for
@@ -584,9 +827,24 @@ Nitty 36 built the answer rule of subject shift (point 13,
 `classify::is_answer`); merged into main in nitty 37. Nitty 38 built
 whole-tree placement (point 8, `shift::placement`); merged into main in
 nitty 39. Nitty 43 built Chats and topics, the rename of channels to
-topics included, and fixed the global stats line on tmux 3.8. `cargo test`
-passes (68 unit tests, `tests/m1.rs`, `tests/m2.rs`, `tests/shift.rs`; two tests
+topics included, and fixed the global stats line on tmux 3.8. Nitties 48
+and 56 built Closing points 10 to 13 (`src/closing.rs`); merged into
+main in nitty 57. `cargo test`
+passes (151 unit tests, and `tests/*.rs`; five tests
 that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
+
+Nitty 58, one subagent per piece: `src/{split,moves,search,lock,idle,note}.rs`, `above.md`, own edits kept out of the notice, chat files
+written through a rename, pi headless (`src/drive_pi.rs`). Nitty 59:
+prompts starting with `<agent-message` or `<task-notification` are not
+the user's lines, so they are not judged. Both merged into main in nitty
+60; tested with the fake harness, not tried by hand. Nitty 62,
+merged into main: the waiting mark for questions, the waiting count,
+the split of new prompts, the measured thresholds. New tests:
+`tests/{above,moves,search,lock,idle,headless,headless_pi}.rs`. Nitty 66:
+The composer, points 12 and 13; tested with the fake harness and through a
+real tmux client, not with a real claude; `tests/outdated.rs`. Nitty 83:
+The composer, points 5, 15 and 16, merged into main in nitty 84;
+tested with the fake harness, and with two real claude chats.
 
 - `src/lib.rs` holds the modules; `src/main.rs` is the `n8s` binary:
   alone, the workspace; `init`, `new <title> [--under <id>] [--seed
@@ -605,7 +863,12 @@ that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
 - `src/pane.rs`: `n8s pane`: the harness as a child, the card, the
   prompt (in raw mode, so ctrl+c cannot end the pane), the blank main
   area.
-- `src/promptbox.rs`: the prompt box. `src/topics.rs`: the topics.
+- `src/prompt.rs`: a chat's prompt, and the selected id. `src/topics.rs`: the topics.
+- `src/timeline.rs`: the timeline (The composer, point 5, step a), its
+  accordion and scroll bar (point 12), which `src/home.rs` draws.
+- `src/closing.rs`: the return collected from the transcript; a return's
+  `## Next` starts the build when its turn ends (Closing 10 and 12). The
+  sidebar's loop does it, so it needs the workspace open.
 - `src/sidebar.rs`: the pure model (order, marks, keys to actions), the
   ratatui rendering (indent of at most 3 steps, then `↳N`), the event
   loop.
@@ -614,6 +877,8 @@ that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
   `proposed`/`open`/`closed`, `create`, `start`, `close`, `reopen`,
   `continue_from`, the append-only log, the first message.
 - `src/clock.rs`: UTC dates and times without a date crate.
+- `src/approve.rs`: which permissions n8s answers
+  itself: the kinds of command, the always-asked list, the approvals file.
 - `src/config.rs`: the layers and their merging; `focus_key`;
   `N8S_CONFIG` names the global file.
 - `src/classify.rs`: the verdict, the window, the cosine of
@@ -659,10 +924,9 @@ Decided (2026-12-21):
      session per project; a live window is focused, never started twice.
    - Liveness comes from tmux (`list-windows`), not from pid files: it
      is derived, never stored (open point 5).
-   - `n8s close <id>`: types the closing prompt into the pane with
-     `tmux send-keys`, which works for any harness without hooks;
-     `n8s close --now <id>` closes without a return; the window is ended
-     after the state is saved.
+   - `n8s close <id>`: see Closing points 10 and 11 (2026-12-23);
+     `--now` closes in the middle of a turn. The window is ended after
+     the state is saved.
    - `n8s continue <id>`.
    - The pi adapter only; claude next.
    - Left out: the sidebar, subject shift, hooks and notices, worktrees,
@@ -670,7 +934,7 @@ Decided (2026-12-21):
 2. **M2, the sidebar**: `n8s` alone opens the workspace (UI points
    12-14); the ratatui list in a left tmux pane: topics, messages,
    threads, states; Enter shows the nitty's pane in the main area; n,
-   x (twice: without a return) and continue as keys. Plan, decided
+   x and continue as keys. Plan, decided
    2026-12-21 (point B in that brainstorm):
    - `n8s` with no arguments creates or joins the project's session and
      attaches to its `workspace` window: the sidebar on the left (30
@@ -694,9 +958,10 @@ Decided (2026-12-21):
      main area, the focus staying in the sidebar; Enter or `→` shows it
      and focuses it; `n` a new chat from a typed prompt (title: its
      first line, seed: all of it), started at once, as on first run;
-     `m` moves the chat to another topic, `r` renames its topic; `x` the
-     closing prompt, or closes at once if the return is written, twice
-     within 1 s closes without a return; `c` continue; `q` detaches.
+     `m` moves the chat to another topic, `r` renames its topic (to
+     become `t`: The composer, point 15); `/`
+     searches (open point 4); `x` closes, asking for a second press within 3 s while a turn runs;
+     `c` continue; `q` detaches.
    - `Alt+s`, bound in tmux without a prefix, moves the focus between
      the sidebar and the main area (pi does not bind it; configurable);
      a mouse click does the same.
@@ -716,7 +981,7 @@ Decided (2026-12-21):
    - `n8s open <id>` from the command line also shows the nitty in the
      main area: one place per nitty (UI point 3).
    - Left out: the "waiting for you" mark (needs M3's hooks), renaming,
-     search, the context meter, subject shift (the last two built after
+     the context meter, subject shift (the last two built after
      M2, on 2026-12-22).
    - Tests: the sidebar's model (tree order, key to action) is pure and
      unit-tested; rendering through ratatui's `TestBackend`;
@@ -745,10 +1010,9 @@ Decided (2026-12-21; built in M1, revised for M2):
 5. `n8s open` on a closed nitty reopens it (resumes the same session); on
    an open nitty whose process ended, it resumes; on a live one, it
    shows it in the main area and attaches to the workspace.
-6. `n8s close` with no return written types the closing prompt; run
-   again once `return.md` exists, it closes. `--now` stands for x pressed
-   twice; the sidebar times the double press. A written return is kept
-   even with `--now`.
+6. `n8s close` collects the return and closes (Closing point 10); while a
+   turn runs it does nothing, unless `--now` is given, which stands for x
+   pressed twice. A return the session wrote is kept.
 7. The process is ended with `tmux kill-pane` (SIGHUP); a graceful exit
    per adapter is still open point 7.
 8. `--harness` that differs from a started nitty's harness is refused
@@ -776,25 +1040,37 @@ Project points (20, 21) are in the root `AGENTS.md`.
    replies; closing never touches the children or their processes. A
    topic is a group, not a nitty, and has no `x`.
 4. **The archive.** Settled: no separate archive; closed nitties move
-   back in the same list (Closing point 1). Still open: search over
-   titles, seeds and returns, and later transcripts.
+   back in the same list (Closing point 1).
+   Built (nitty 58, `src/search.rs`): search over titles, seeds and
+   returns. `n8s search <words>` prints one line per hit; `/` in the
+   sidebar filters while typing, up/down choose, Enter shows the chat at
+   its place, esc returns to the lists as they were. All words must
+   match, ignoring case; titles before seeds before returns, then newest
+   first. Closed chats and proposals are found too. Still open:
+   transcripts.
 5. **Closing everything and reopening.** Slack keeps everything. Proposed:
    the files in `.nanonities/` are the only truth and the UI is a view of
    them; quitting the UI closes no nitty; one tmux session per project,
    and `n8s` joins it if it exists; after a reboot, a nitty without a
    live process shows as interrupted; "interrupted" and "asleep" are
    derived, never stored; processes start lazily, when the user writes.
-6. **Idle processes.** Each harness process holds memory. Proposed: end
-   the process after N minutes idle (its turn ended, no keystroke), plus
-   a cap on live processes; never end one waiting on a permission
-   prompt. Once the provider's cache has expired, resuming costs no
-   extra tokens, only startup time. To measure first: the memory of an
-   idle pi and claude process, and whether resume restores the model and
-   the permission mode.
+6. **Idle processes.** Built (nitty 58, `src/idle.rs`):
+   the sidebar ends (SIGTERM) the harness of a chat idle for `[idle]
+   after` minutes (60), and over `[idle] cap` live processes (12) the
+   longest idle first, once quiet for `[idle] quiet` minutes (5); 0
+   turns `after` or `cap` off. Proposed starting values; an idle claude
+   holds about 75 MB. The chat stays open and writing in it resumes the
+   session. Kept: a chat that is shown, in a turn, with traffic, with a
+   cut, handoff or build pending, with a child process, or whose input
+   box is not seen empty (a draft, a menu, a permission prompt).
+   claude's resume restores the model and permission mode (`auto` not
+   checked), but a model pinned by n8s overrides a later `/model`.
+   Limits: a stdio MCP server counts as a child process and keeps its
+   harness; a timer inside claude (`/loop`) is not seen, and is lost.
 7. **What "close" means.** Mostly settled: see Closing. Still open: the
    exact sentences, and how each adapter ends its process. Decided
-   (2026-12-22): the closing prompt and the budget prompt are different.
-   Closing asks for decisions, files, and what is left. The budget
+   (2026-12-22): a return and a budget handoff are different. A return
+   holds decisions, files, and what is left. The budget
    prompt asks for a handoff: files changed, what failed, what to do
    next. A "done" return is not a handoff.
 
@@ -840,8 +1116,8 @@ Project points (20, 21) are in the root `AGENTS.md`.
 13. The context meter. Decided (2026-12-22): shown on the nitty's row
     in the sidebar, not in the harness status line. Two marks, a warning
     and the budget cut at a higher fraction. pi reports the fraction
-    when a turn ends. The first build shows it and does not cut. The
-    fractions are measured before they are locked. Claude's number is
+    when a turn ends. The first build shows it and does not cut. Settled
+    (2026-12-23, nitty 62): in tokens, 70k and 100k. Claude's number is
     settled (2026-12-22): the transcript's `usage` (UI point 17).
 
 ### Sessions and harness
@@ -875,8 +1151,15 @@ Project points (20, 21) are in the root `AGENTS.md`.
       then serialises the builds);
     - nanonities does not own locks by default: a project with shared
       infrastructure locks in its own scripts;
-    - optionally `n8s lock <name> -- <command>`, so the sidebar can show
-      "waiting for lock `<name>`";
+    - built (nitty 58, `src/lock.rs`): `n8s lock <name> -- <command>`
+      runs a command under a named lock of the project,
+      `.nanonities/locks/<name>.lock`, the same from every git worktree.
+      The kernel frees it when n8s dies, and background children do not
+      keep it. A second run says who holds it and waits; the sidebar
+      shows `<id>: waiting for lock <name>`. Nothing is locked by
+      default, and the fixed instructions do not mention it: a project
+      that needs it says so in its own `AGENTS.md` or scripts. Taking a
+      lock inside itself waits forever;
     - enforcing locks through hooks (claude's `PreToolUse`, pi's tool
       events) is possible but not needed at first.
 

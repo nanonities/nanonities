@@ -119,8 +119,11 @@ Decided (2026-12-22, nitty 25; built in nitty 24, `src/notice.rs`):
    sections and asks the session to reread them.
 4. The same note on reopen or resume, added to the message sent, so it
    covers the time the nitty was closed or ended.
-   Open: a nitty that edits an `AGENTS.md` it watches gets its own edit
-   back as a notice (open point 1).
+   Built (nitty 58): a chat's own edit of
+   a watched file does not come back as a notice; what others changed in
+   it still does. An edit that cannot be placed for certain is noted, as
+   are edits through shell commands and by subagents. Reopened or
+   resumed without a message, the notice waits for the next line.
 5. Decided: hierarchical summaries: `AGENTS.md` is the root
    of the tree, and each nitty folder holds its own `AGENTS.md`, a
    summary for everything below it. A nitty reads the files of its
@@ -132,8 +135,11 @@ Decided (2026-12-22, nitty 25; built in nitty 24, `src/notice.rs`):
    matters only inside one topic goes into that topic's file and
    stays there, in its history, when the topic closes. Nothing is
    moved up later, so no promoter is needed.
-6. Optional, later: `n8s note <nitty> <text>`, a message queued for one
-   nitty and delivered by the same hook.
+6. Built (nitty 58, `src/note.rs`):
+   `n8s note <chat> <text>` queues a message for one chat. The hook adds
+   it once after the chat's next line, marked `[n8s note]`, after the
+   notice and in the order queued. Nothing is sent while the user is not
+   writing.
 
 Decided (2026-12-22, nitties 30 and 31):
 
@@ -204,11 +210,8 @@ Numbers are kept stable; a settled point says where it went.
 ### Fundamental
 
 1. **How isolated nitties evolve together.** Partly settled: see Shared
-   knowledge. Still open: whether a nitty's own edit of an `AGENTS.md`
-   it watches should come back to it as a notice, or be filtered out
-   (Shared knowledge point 4); the hierarchical summaries (point 5
-   there): how long each level's `AGENTS.md` may
-   grow. Ideas: a shrinker that
+   knowledge. Still open: how long each level's `AGENTS.md` may grow
+   (point 5 there). Ideas: a shrinker that
    periodically condenses an `AGENTS.md`; a promoter that moves a
    level's knowledge up to the root (see open point 22).
 

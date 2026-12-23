@@ -13,4 +13,40 @@ nitties = [42]
 
 [[topic]]
 id = 4
-nitties = [44]
+nitties = [44, 47, 53, 63, 64, 67, 74, 85]
+
+[[topic]]
+id = 5
+nitties = [46]
+
+[[topic]]
+id = 6
+nitties = [48]
+
+[[topic]]
+id = 7
+nitties = [49, 73, 78, 80]
+
+[[topic]]
+id = 8
+nitties = [58]
+
+[[topic]]
+id = 9
+nitties = [61]
+
+[[topic]]
+id = 10
+nitties = [68]
+
+[[topic]]
+id = 11
+nitties = [70]
+
+[[topic]]
+id = 12
+nitties = [76]
+
+[[topic]]
+id = 13
+nitties = [86]
