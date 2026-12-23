@@ -272,6 +272,9 @@ pub enum Sent {
     Cut,
     /// Over budget: the chat writes a handoff first.
     Budget,
+    /// A new prompt with several subjects: it waits a second, then opens a
+    /// chat for each.
+    Split,
     /// It opened this chat.
     New(u32),
     /// The chat's harness has its own screen, with the line typed in it.
@@ -289,10 +292,7 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
                 (true, "claude") => Some("pi".to_string()),
                 (true, _) => Some("claude".to_string()),
             };
-            let n = ctx.store.create(None, &shift::title_of(text), text)?;
-            run::open(ctx, n.id, Layer { harness, ..Layer::default() })?;
-            run::show(ctx, n.id, true)?;
-            return Ok(Sent::New(n.id));
+            return Ok(shift::new_prompt(ctx, text, harness, || {})?.map_or(Sent::Split, Sent::New));
         }
     };
     let n = ctx.store.get(id)?;

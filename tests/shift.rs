@@ -7,7 +7,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::config::Layer;
-use nanonities::nitty::{RETURN, WAITING, WROTE};
+use nanonities::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::{run, shift};
 use std::fs;
 use std::io::Write;
@@ -174,7 +174,8 @@ fn a_claude_nitty_over_budget_hands_off() {
     run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
     wait_for("the fake of 1", || !args(store, 1).is_empty());
 
-    // The transcript claude would write: 150k of a 200k window, 75%.
+    // The transcript claude would write: past 200k the window is taken as
+    // 1M, so this is 21% of it and still over the budget.
     let session = store.get(1).unwrap().meta.session.unwrap();
     let path = nanonities::usage::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
     let path = env.dir.path().join("claude").join(path.strip_prefix(path.ancestors().nth(3).unwrap()).unwrap());
@@ -182,7 +183,7 @@ fn a_claude_nitty_over_budget_hands_off() {
     let t = [
         serde_json::json!({"type":"user","message":{"role":"user","content":"how does the parser handle errors"}}),
         serde_json::json!({"type":"assistant","message":{"id":"m","model":"claude-opus-5-5","usage":{
-            "input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 150_000}}}),
+            "input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 210_000}}}),
     ]
     .map(|v| v.to_string())
     .join("\n");
@@ -417,4 +418,104 @@ fn the_claude_hook_splits_a_line_of_several_subjects() {
     for m in [format!("{parser}\n\n```\n{dinner}\n```"), format!("{parser}, and {dinner}")] {
         assert!(!hook(&env, n.id, &m, &done).contains("several subjects"), "{m}");
     }
+}
+
+/// A new prompt with several subjects: each opens a top-level chat, on the
+/// harness asked for, and the first is shown; Alt+Shift+s, also with no chat
+/// yet, keeps one.
+#[test]
+fn a_new_prompt_opens_a_chat_per_subject() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let ws = run::workspace(ctx).unwrap();
+    wait_for("the sidebar", || ctx.tmux.capture(&ws.sidebar).unwrap().contains("project"));
+    let text = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. make the parser smaller";
+    let plan: nanonities::split::Plan = "|0,2|1".parse().unwrap();
+    let main = |id: u32| {
+        ctx.tmux.pane_of(id).unwrap().is_some_and(|p| ctx.tmux.workspace().unwrap().is_some_and(|w| w.main == p.id))
+    };
+
+    shift::offer_new(store, text, None, &plan).unwrap();
+    assert!(shift::new_prompt(ctx, "another", None, || {}).is_err(), "one waits at a time");
+    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    wait_for("the one chat", || !(store.get(1).is_err() || args(store, 1).is_empty()));
+    assert_eq!(store.get(1).unwrap().seed, text);
+    wait_for("it is shown", || main(1));
+    assert!(!shift::new_waits(store) && store.get(2).is_err());
+
+    shift::offer_new(store, text, Some("claude"), &plan).unwrap();
+    let parts = [(2, "make the parser faster", "1. make the parser faster\n3. make the parser smaller"), (3, "plan the holiday trip", "2. plan the holiday trip")];
+    for (id, title, part) in parts {
+        wait_for("a subject's chat", || !(store.get(id).is_err() || args(store, id).is_empty()));
+        let n = store.get(id).unwrap();
+        assert_eq!((n.meta.title.as_str(), n.parent()), (title, None));
+        assert_eq!(n.meta.harness.as_deref(), Some("claude"));
+        assert_eq!(nanonities::split::own(&n.seed).as_deref(), Some(part));
+        assert!(nanonities::promptbox::prompt_of(&n).starts_with("Today:"));
+    }
+    wait_for("the first is shown", || main(2));
+    assert!(!shift::new_waits(store) && store.get(4).is_err());
+}
+
+/// Needs `minishlab/blink-8M`.
+#[test]
+#[ignore]
+fn a_new_prompt_is_split_only_when_its_subjects_differ() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let parser = "make the parser recover from a missing semicolon in match arms";
+    let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
+    let new = |text: &str| shift::new_prompt(ctx, text, None, || {}).unwrap();
+    assert_eq!(new(&format!("1. {parser}\n2. add parser tests for a missing semicolon")), Some(1));
+    assert_eq!(new(&format!("{parser}, and {dinner}")), Some(2));
+    assert_eq!(new(&format!("1. {parser}\n2. {dinner}")), None);
+    assert!(shift::new_waits(store) && store.get(3).is_err());
+}
+
+/// claude's own screen asks something in the middle of a turn: the chat
+/// waits for the user until its input is back, and the turn still runs.
+#[test]
+fn a_question_on_claudes_screen_waits_for_the_user() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let n = store.create(None, "Claude topic", "about parsers").unwrap();
+    run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
+    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    let n = store.get(1).unwrap();
+    let ask = |driven: bool| {
+        let mut c = Command::new(env!("CARGO_BIN_EXE_n8s"));
+        c.arg("claude-ask").env("N8S_RETURN", n.file(RETURN)).stdin(Stdio::null());
+        if driven {
+            c.env(nanonities::drive::DRIVEN, "1");
+        }
+        let out = c.output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty(), "the decision stays the user's");
+    };
+    let row = || nanonities::sidebar::gather(ctx).unwrap().remove(0);
+    ask(true);
+    assert!(!n.file(ASKING).exists(), "a driver has its own questions");
+    assert_eq!(row().mark(), "●");
+    ask(false);
+    assert_eq!(row().mark(), "◆");
+    assert!(row().stats.waiting);
+    assert_eq!(run::close(ctx, 1, false).unwrap(), run::Closed::Busy, "the turn runs");
+
+    let pane = ctx.tmux.pane_of(1).unwrap().unwrap().id;
+    for l in ["────────", "❯ x", "────────"] {
+        ctx.tmux.type_line(&pane, l).unwrap();
+    }
+    wait_for("claude's input", || row().mark() == "●");
+    // Not at once: the hook runs before the question is drawn.
+    assert!(n.file(ASKING).exists());
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
+    fs::File::options().write(true).open(n.file(ASKING)).unwrap().set_modified(old).unwrap();
+    assert_eq!(row().mark(), "●");
+    assert!(!n.file(ASKING).exists());
+
+    ask(false);
+    shift::through(store, 1, "go on").unwrap();
+    assert!(!n.file(ASKING).exists());
 }

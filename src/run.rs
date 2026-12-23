@@ -8,7 +8,7 @@
 use crate::config::{self, CONFIG_ENV, Layer, Settings};
 use crate::harness::{self, Harness, Launch, Spec};
 use crate::shift;
-use crate::nitty::{Nitty, RESUMED, RETURN, State, Store, WAITING};
+use crate::nitty::{ASKING, Nitty, RESUMED, RETURN, State, Store, WAITING};
 use crate::tmux::{self, ID, ROLE, STATE, Tmux, Workspace};
 use anyhow::{Result, bail};
 use std::fs;
@@ -154,6 +154,8 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
             (true, n.meta.session.clone().unwrap_or_default(), first)
         }
     };
+    // A question of the last process went with it.
+    let _ = fs::remove_file(n.file(ASKING));
     if message.is_some() {
         ctx.store.wrote(&n)?;
     } else if resume {

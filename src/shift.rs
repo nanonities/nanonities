@@ -13,10 +13,14 @@
 //! A line holding several subjects waits the same way, whole, with its
 //! plan (`split.rs`): then each new part opens a chat, and the parts of the
 //! current subject are typed into the session.
+//!
+//! A new prompt with several subjects waits too, in `.nanonities/new-split`,
+//! since it has no nitty yet: then each subject opens a chat, or, with
+//! Alt+Shift+s, the whole prompt opens one.
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
-use crate::nitty::{ABOVE, AGENTS, NITTY, Nitty, Store, WAITING};
+use crate::nitty::{ABOVE, AGENTS, ASKING, NITTY, Nitty, Store, WAITING};
 use crate::notice;
 use crate::run::{self, Ctx};
 use crate::split::{self, Plan};
@@ -49,7 +53,7 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 
 /// The claude hook's settings, given with `--settings`: `n8s
 /// claude-submit` on every prompt, `n8s claude-stop` at the end of every
-/// turn, `n8s edited` after every file edit. Written at each launch, since the path
+/// turn, `n8s claude-ask` when it asks the user, `n8s edited` after every file edit. Written at each launch, since the path
 /// of the binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
@@ -58,7 +62,7 @@ pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let mut edited = hook("edited");
     edited[0]["matcher"] = "Edit|Write".into();
     let json = serde_json::json!({
-        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PostToolUse": edited }
+        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PostToolUse": edited }
     });
     fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
@@ -150,10 +154,9 @@ fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Resu
 }
 
 /// Whether the nitty's context, as its harness last reported it, has
-/// reached `cut` percent of its window. A cut of 0 is off.
-pub fn over_budget(ctx: &Ctx, n: &crate::nitty::Nitty, cut: u8) -> bool {
-    cut > 0
-        && crate::usage::of(&ctx.store.root, n).and_then(|u| u.percent()).is_some_and(|p| p >= cut)
+/// reached `cut` tokens. A cut of 0 is off.
+pub fn over_budget(ctx: &Ctx, n: &crate::nitty::Nitty, cut: u64) -> bool {
+    cut > 0 && crate::usage::of(&ctx.store.root, n).is_some_and(|u| u.held() >= cut)
 }
 
 /// Takes the `shift-pass` marker: true once after Alt+Shift+s.
@@ -171,9 +174,10 @@ fn take_pass(store: &Store, id: u32) -> Result<bool> {
 /// The prompts n8s types itself and agents' messages do not.
 pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
     let n = store.get(id)?;
-    let waiting = n.file(WAITING);
-    if waiting.exists() {
-        fs::remove_file(waiting)?;
+    for f in [WAITING, ASKING].map(|f| n.file(f)) {
+        if f.exists() {
+            fs::remove_file(f)?;
+        }
     }
     let line = line.trim_start();
     let typed = ["[nanonities]", crate::harness::HANDOFF_PREFIX];
@@ -574,6 +578,114 @@ fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
     run::open(ctx, child, layer).map(drop)
 }
 
+/// A new prompt waiting to be split, under `.nanonities/`: when it was sent,
+/// the harness asked for (`-` for the configured one) and the plan; then the
+/// prompt.
+const NEW_SPLIT: &str = "new-split";
+
+/// Where the subjects of a new prompt go, or none when it is about one. No
+/// session holds any of them yet, so parts are only compared to each other.
+fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
+    let s = ctx.launch_settings()?;
+    let parts = split::parts(text, s.min_words);
+    if s.split_below <= 0.0 || parts.is_empty() {
+        return Ok(None);
+    }
+    let texts: Vec<String> = parts.iter().map(|r| split::unnumbered(&text[r.clone()]).to_string()).collect();
+    let alike = texts.iter().map(|t| classify::scores(t, &texts)).collect::<Result<Vec<_>>>()?;
+    let plan = split::plan(&vec![false; texts.len()], |i, j| alike[i][j] >= s.split_below);
+    Ok((plan.new.len() > 1).then_some(plan))
+}
+
+/// A prompt for a new chat: opens and shows it, or, when it holds several
+/// subjects, lets it wait as a cut does and returns none. `kept` runs once
+/// the store has the text, before the chat is shown: that may end the pane
+/// this runs in.
+pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<Option<u32>> {
+    anyhow::ensure!(!new_waits(&ctx.store), "the prompt before this one still waits for its chats");
+    // Without the model it is one chat.
+    if let Ok(Some(plan)) = new_plan(ctx, text) {
+        offer_new(&ctx.store, text, harness.as_deref(), &plan)?;
+        kept();
+        return Ok(None);
+    }
+    open_new(ctx, text, harness, kept).map(Some)
+}
+
+/// Holds a new prompt for [`WAIT`], then opens a chat for each of its subjects.
+pub fn offer_new(store: &Store, text: &str, harness: Option<&str>, plan: &Plan) -> Result<()> {
+    let held = format!("{} {} {plan}\n{text}", now_ms(), harness.unwrap_or("-"));
+    crate::nitty::replace(&store.dir().join(NEW_SPLIT), &held)
+}
+
+/// Whether a new prompt waits to be split.
+pub fn new_waits(store: &Store) -> bool {
+    store.dir().join(NEW_SPLIT).is_file()
+}
+
+struct Held {
+    at: u128,
+    harness: Option<String>,
+    plan: Result<Plan>,
+    text: String,
+}
+
+fn held_new(store: &Store) -> Result<Option<Held>> {
+    let path = store.dir().join(NEW_SPLIT);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let all = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let (head, text) = all.split_once('\n').context("the waiting prompt has no text")?;
+    let mut head = head.splitn(3, ' ');
+    let at = head.next().and_then(|t| t.parse().ok()).unwrap_or(0);
+    let harness = head.next().filter(|h| *h != "-").map(String::from);
+    Ok(Some(Held { at, harness, plan: head.next().unwrap_or_default().parse(), text: text.to_string() }))
+}
+
+fn open_new(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<u32> {
+    let n = ctx.store.create(None, &title_of(text), text)?;
+    // From here the chat holds the text.
+    kept();
+    let _ = fs::remove_file(ctx.store.dir().join(NEW_SPLIT));
+    run::open(ctx, n.id, crate::config::Layer { harness, ..crate::config::Layer::default() })?;
+    run::show(ctx, n.id, true)?;
+    Ok(n.id)
+}
+
+/// Alt+Shift+s on a new prompt that waits: one chat has all of it.
+pub fn keep_new(ctx: &Ctx) -> Result<Option<u32>> {
+    let Some(h) = held_new(&ctx.store)? else { return Ok(None) };
+    open_new(ctx, &h.text, h.harness, || {}).map(Some)
+}
+
+/// Opens the chats of a new prompt that has waited long enough: top-level
+/// ones, each seeded with the whole prompt and its own part marked. The
+/// first is shown.
+pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
+    let Some(h) = held_new(&ctx.store)? else { return Ok(None) };
+    if now_ms().saturating_sub(h.at) < WAIT.as_millis() {
+        return Ok(None);
+    }
+    let parts = split::parts(&h.text, ctx.launch_settings()?.min_words);
+    let Some(plan) = h.plan.ok().filter(|p| p.new.iter().flatten().all(|&i| i < parts.len())) else {
+        // The plan does not match the prompt: nothing is lost in one chat.
+        return open_new(ctx, &h.text, h.harness, || {}).map(|id| Some(vec![id]));
+    };
+    let mut ids = Vec::new();
+    for group in &plan.new {
+        let own = split::text(&h.text, &parts, group);
+        let seed = format!("{}\n\n{}", split::NOTE, split::marked(&h.text, &parts, group));
+        ids.push(ctx.store.create(None, &title_of(split::unnumbered(&own)), &seed)?.id);
+    }
+    fs::remove_file(ctx.store.dir().join(NEW_SPLIT))?;
+    for &id in &ids {
+        run::open(ctx, id, crate::config::Layer { harness: h.harness.clone(), ..crate::config::Layer::default() })?;
+    }
+    run::show(ctx, ids[0], true)?;
+    Ok(Some(ids))
+}
+
 /// Creates the nitty of a new subject: titled and placed by `about`, seeded
 /// with a pointer to `n`, a `note` if any, and `line`.
 fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<u32> {
@@ -682,6 +794,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
         let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
         assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
+        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' claude-ask"#);
         assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
         assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' edited"#);
     }

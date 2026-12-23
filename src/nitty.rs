@@ -31,6 +31,9 @@ pub const WROTE: &str = "wrote";
 /// a turn ended; [`RESUMED`] when a session was resumed with nothing to do.
 pub const WAITING: &str = "waiting";
 pub const RESUMED: &str = "resumed";
+/// Written when claude, in its own screen, asks the user in the middle of a
+/// turn: a permission, or a question. Its screen tells when that is over.
+pub const ASKING: &str = "asking";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
