@@ -3,7 +3,7 @@
 //! n8s only sends tmux commands. The `workspace` window holds the sidebar
 //! on the left and the main area on the right, under the timeline; every other nitty's pane
 //! waits in a hidden window of its own. A pane carries its nitty's id in
-//! the pane option `@n8s`, its role in `@n8s_role` (sidebar, prompt,
+//! the pane option `@n8s`, its role in `@n8s_role` (sidebar,
 //! timeline, home (`headless.rs`), nitty, or blank: the new prompt)
 //! and, for a nitty, `@n8s_state` (running, ended, card). Which nitties are
 //! live is read from tmux each time, never stored.
@@ -65,14 +65,12 @@ pub struct Pane {
     pub pid: Option<u32>,
 }
 
-/// The workspace window: the sidebar, the pane in the main area, and the
-/// prompt box across the top of both.
+/// The workspace window: the sidebar and the pane in the main area.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Workspace {
     pub window: String,
     pub sidebar: String,
     pub main: String,
-    pub prompt: Option<String>,
     /// The timeline, above the main area.
     pub timeline: Option<String>,
 }
@@ -175,31 +173,19 @@ impl Tmux {
         let panes = self.panes()?;
         let Some(sidebar) = panes.iter().find(|p| p.role == "sidebar") else { return Ok(None) };
         let here = || panes.iter().filter(|p| p.window == sidebar.window && p.id != sidebar.id);
+        // "prompt": the prompt box of an older n8s, until the workspace is opened again.
         let Some(main) = here().find(|p| p.role != "prompt" && p.role != "timeline") else {
             return Ok(None);
         };
-        let with = |role: &str| here().find(|p| p.role == role).map(|p| p.id.clone());
-        let (prompt, timeline) = (with("prompt"), with("timeline"));
-        Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone(), prompt, timeline }))
-    }
-
-    /// The window's width and height, and the pane's height.
-    pub fn sizes(&self, pane: &str) -> Result<(u16, u16, u16)> {
-        let out = self.run(&["display-message", "-p", "-t", pane, "#{window_width} #{window_height} #{pane_height}"])?;
-        let mut n = out.split_whitespace().map(|s| s.parse::<u16>().unwrap_or(0));
-        let mut next = || n.next().unwrap_or(0);
-        Ok((next(), next(), next()))
-    }
-
-    pub fn resize_height(&self, pane: &str, height: u16) -> Result<()> {
-        self.run(&["resize-pane", "-t", pane, "-y", &height.to_string()]).map(drop)
+        let timeline = here().find(|p| p.role == "timeline").map(|p| p.id.clone());
+        Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone(), timeline }))
     }
 
     /// Creates the session and its workspace window, or repairs them: a
-    /// missing or dead sidebar, a missing main area, prompt box or timeline. Sources
-    /// `conf` each time, written to `conf_path`. The timeline is only there if
-    /// `above`.
-    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, prompt, timeline]: [&[String]; 4], env: &[(String, String)], conf: (&Path, &str), above: bool) -> Result<Workspace> {
+    /// missing or dead sidebar, a missing main area or timeline. Removes an
+    /// older n8s's prompt box. Sources `conf` each time, written to
+    /// `conf_path`. The timeline is only there if `above`.
+    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, timeline]: [&[String]; 3], env: &[(String, String)], conf: (&Path, &str), above: bool) -> Result<Workspace> {
         let cwd = cwd.display().to_string();
         let with = |mut args: Vec<String>, argv: &[String]| {
             for (k, v) in env {
@@ -217,6 +203,9 @@ impl Tmux {
         std::fs::write(conf.0, conf.1).with_context(|| format!("writing {}", conf.0.display()))?;
         self.run(&["source-file", &conf.0.display().to_string()])?;
         let window = format!("{}:{WORKSPACE}", self.target());
+        for p in self.panes()?.iter().filter(|p| p.role == "prompt") {
+            self.run(&["kill-pane", "-t", &p.id])?;
+        }
         let panes = self.panes()?;
         let sidebar_pane = match panes.iter().find(|p| p.role == "sidebar") {
             Some(p) if p.dead => {
@@ -240,12 +229,6 @@ impl Tmux {
             let args = vec!["split-window", way, "-d", "-t", at, "-c", &cwd, "-P", "-F", "#{pane_id}"];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), blank))?;
             self.set(&pane, ROLE, "blank")?;
-        }
-        if self.workspace()?.is_some_and(|w| w.prompt.is_none()) {
-            // Across the whole window, above the sidebar and the main area.
-            let args = vec!["split-window", "-v", "-b", "-f", "-d", "-l", "3", "-t", &sidebar_pane, "-c", &cwd, "-P", "-F", "#{pane_id}"];
-            let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), prompt))?;
-            self.set(&pane, ROLE, "prompt")?;
         }
         if let Some(w) = self.workspace()?.filter(|w| above && w.timeline.is_none()) {
             let args = vec!["split-window", "-v", "-b", "-d", "-l", TIMELINE_HEIGHT, "-t", &w.main, "-c", &cwd, "-P", "-F", "#{pane_id}"];

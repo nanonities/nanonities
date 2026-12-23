@@ -452,7 +452,7 @@ fn a_new_prompt_opens_a_chat_per_subject() {
         assert_eq!((n.meta.title.as_str(), n.parent()), (title, None));
         assert_eq!(n.meta.harness.as_deref(), Some("claude"));
         assert_eq!(nanonities::split::own(&n.seed).as_deref(), Some(part));
-        assert!(nanonities::promptbox::prompt_of(&n).starts_with("Today:"));
+        assert!(nanonities::prompt::prompt_of(&n).starts_with("Today:"));
     }
     wait_for("the first is shown", || main(2));
     assert!(!shift::new_waits(store) && store.get(4).is_err());

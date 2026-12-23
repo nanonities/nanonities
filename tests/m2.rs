@@ -61,10 +61,6 @@ fn select(env: &Env, title: &str) {
     wait_for(&format!("the cursor on {title}"), || places().is_some_and(|(at, to)| at == to));
 }
 
-fn boxed(env: &Env) -> String {
-    env.ctx.tmux.workspace().unwrap().unwrap().prompt.expect("a prompt box")
-}
-
 fn state(env: &Env, id: u32) -> State {
     env.ctx.store.get(id).unwrap().meta.state
 }
@@ -79,10 +75,8 @@ fn the_sidebar_drives_the_workspace() {
     // The workspace: the sidebar, 30 columns wide, beside the new prompt;
     // n8s's own settings, with the focus key and no prefix.
     let ws = run::workspace(ctx).unwrap();
-    // The prompt box is across the top, over both.
-    let width = |p: &str| tmux(&env, &["display-message", "-p", "-t", p, "#{pane_width} #{pane_top}"]);
-    assert_eq!(width(&boxed(&env)), "200 0");
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", &ws.sidebar, "#{pane_width}"]), "30");
+    // Nothing is above the sidebar.
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", &ws.sidebar, "#{pane_width} #{pane_top}"]), "30 0");
     let keys = tmux(&env, &["list-keys", "-T", "root"]);
     for k in ["M-s", "M-S-Left", "M-S-Right", "M-S-Up", "M-S-Down", "M-N", "M-X", "M-C", "M-H", "M-S", "M-S-PPage"] {
         assert!(keys.contains(&format!(" {k} ")), "{k} in {keys}");
@@ -93,9 +87,14 @@ fn the_sidebar_drives_the_workspace() {
     assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{bottom-right}", "#{pane_id}"]), ws.main);
     assert_eq!(tmux(&env, &["show-options", "-gv", "prefix"]), "None");
     assert_eq!(run::workspace(ctx).unwrap(), ws, "a second call joins the same workspace");
+    // The prompt box an older n8s left across the top goes.
+    let old = tmux(&env, &["split-window", "-v", "-b", "-f", "-d", "-l", "3", "-t", &ws.sidebar, "-P", "-F", "#{pane_id}", "--", "sleep", "60"]);
+    t.set(&old, "@n8s_role", "prompt").unwrap();
+    assert_eq!(run::workspace(ctx).unwrap(), ws);
+    assert!(t.panes().unwrap().iter().all(|p| p.id != old));
 
     // First run: the new prompt has the keyboard; what the user types is the first chat, started at once and
-    // shown in the main area, its prompt in the box.
+    // shown in the main area.
     let active = |p: &str| tmux(&env, &["display-message", "-p", "-t", p, "#{pane_active}"]) == "1";
     let composing = || screen(&env, &main_pane(&env)).contains("New prompt ·");
     wait_for("the new prompt", composing);
@@ -106,7 +105,6 @@ fn the_sidebar_drives_the_workspace() {
     assert!(args(store, 1).last().unwrap().ends_with("\n\nFirst topic"));
     assert_eq!(state(&env, 1), State::Open);
     wait_for("the keyboard on 1", || active(&main_pane(&env)));
-    wait_for("its prompt in the box", || screen(&env, &boxed(&env)).contains("First topic"));
     wait_for("where it went", || screen(&env, &ws.sidebar).contains("1 → # First topic"));
 
     // n: another chat takes the main area; the first keeps running.
@@ -143,7 +141,7 @@ fn the_sidebar_drives_the_workspace() {
     t.keys(&main_pane(&env), &["Enter"]).unwrap();
     wait_for("the line in 1", || common::lines(store, 1).last().map(String::as_str) == Some("a;-"));
     run::show(ctx, 2, true).unwrap();
-    wait_for("the sidebar on 2", || std::fs::read_to_string(nanonities::promptbox::selected_path(store)).unwrap() == "2");
+    wait_for("the sidebar on 2", || std::fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap() == "2");
 
     // Alt+Shift+n, as tmux forwards it; esc goes back to the chat
     // and keeps the draft.
@@ -158,13 +156,13 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("the draft again", || screen(&env, &main_pane(&env)).contains("> draft"));
     t.keys(&main_pane(&env), &["C-u"]).unwrap();
 
-    // A long prompt: the box grows to show all of it.
+    // A long prompt: the timeline shows all of it.
     let long = format!("A message {}and its end", "with many words ".repeat(30));
     t.type_line(&main_pane(&env), &long).unwrap();
     wait_for("nitty 3 shown", || store.all().unwrap().len() == 3 && shown(&env, 3));
     assert_eq!(store.get(3).unwrap().parent(), None, "a new prompt is never a reply");
     wait_for("the fake of 3", || !args(store, 3).is_empty());
-    wait_for("the whole prompt", || screen(&env, &boxed(&env)).contains("and its end"));
+    wait_for("the whole prompt", || screen(&env, &timeline).replace("\n› ", " ").contains("and its end"));
 
     // Moving the cursor shows the nitty; the keyboard stays in the sidebar.
     // Enter (or →) gives it the keyboard. The others stay where they were.

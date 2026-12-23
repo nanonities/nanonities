@@ -11,7 +11,7 @@ use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
 use crate::headless::{self, Sent, Target};
 use crate::nitty::{Nitty, State, Store, WAITING};
-use crate::promptbox::wrap;
+use crate::prompt::wrap;
 use crate::run::{self, Ctx};
 use crate::thread::Entry;
 use crate::timeline::{self, Chat, Reader, Turn, clean};
