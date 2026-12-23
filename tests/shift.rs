@@ -499,8 +499,8 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
     assert!(!n.file(ASKING).exists(), "a driver has its own questions");
     assert_eq!(row().mark(), "●");
     ask(false);
-    assert_eq!(row().mark(), "◆");
-    assert!(row().stats.waiting);
+    assert_eq!(row().mark(), "!");
+    assert!(row().waiting && !row().stats.waiting, "blocked, not its user's turn to write");
     assert_eq!(run::close(ctx, 1, false).unwrap(), run::Closed::Busy, "the turn runs");
 
     let pane = ctx.tmux.pane_of(1).unwrap().unwrap().id;

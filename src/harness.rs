@@ -75,6 +75,8 @@ pub struct Launch<'a> {
     /// Given to the session as `N8S_RETURN`, for hooks.
     pub return_path: &'a Path,
     pub llm: Option<&'a str>,
+    /// claude's `--permission-mode`; pi has none.
+    pub permission_mode: Option<&'a str>,
     /// The first user message: on start, the header and the seed; on
     /// resume, what the user wrote at the pane's prompt, if anything.
     pub first: Option<&'a str>,
@@ -108,6 +110,9 @@ pub fn command(harness: Harness, l: &Launch) -> Result<Spec> {
     if let Some(llm) = l.llm {
         add(&["--model", &harness.model(llm)?]);
     }
+    if let (Harness::Claude, Some(mode)) = (harness, l.permission_mode) {
+        add(&["--permission-mode", mode]);
+    }
     if let Some(first) = l.first {
         add(&["--", first]);
     }
@@ -137,6 +142,7 @@ mod tests {
             nitty: 7,
             return_path: Path::new("/r.md"),
             llm,
+            permission_mode: None,
             first: if resume { None } else { Some("hi") },
         }
     }
@@ -172,6 +178,14 @@ mod tests {
         );
         let resume = command(Harness::Claude, &launch(true, None)).unwrap();
         assert_eq!(args(&resume), ["--resume", "S", "--append-system-prompt", "P"]);
+    }
+
+    #[test]
+    fn the_permission_mode_goes_to_claude_only() {
+        let with = |h, resume| args(&command(h, &Launch { permission_mode: Some("auto"), ..launch(resume, None) }).unwrap());
+        assert_eq!(with(Harness::Claude, false)[6..], ["--permission-mode", "auto", "--", "hi"]);
+        assert_eq!(with(Harness::Claude, true)[4..], ["--permission-mode", "auto"]);
+        assert!(!with(Harness::Pi, false).contains(&"auto".to_string()));
     }
 
     #[test]

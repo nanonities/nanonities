@@ -1,5 +1,6 @@
 //! nanonities: a tree of short LLM agent sessions, one subject each.
 
+pub mod approve;
 pub mod topics;
 pub mod classify;
 pub mod clock;

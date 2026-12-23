@@ -179,6 +179,7 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
             nitty: n.id,
             return_path: &return_path,
             llm: settings.llm.as_deref(),
+            permission_mode: settings.permission_mode.as_deref(),
             first: first.as_deref(),
         },
     )?;

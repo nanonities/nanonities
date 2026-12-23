@@ -6,7 +6,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::nitty::{State, WAITING};
-use nanonities::{drive, headless, run, shift, thread};
+use nanonities::{approve, drive, headless, run, shift, thread};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -170,13 +170,13 @@ fn chats_run_headless_under_one_input() {
 
     // A permission: shown whole, marked as waiting, and a typed y is text.
     t.type_line(&home, "make a file").unwrap();
-    sees(&env, "◆ 1 wants to run a command. Allow it?");
+    sees(&env, "! 1 wants to run a command. Allow it?");
     sees(&env, "  $ touch a.txt");
-    wait_for("the ◆ mark", || t.capture(&ws.sidebar).unwrap().lines().any(|l| l.contains("First subject") && l.contains('◆')));
+    wait_for("the ! mark", || t.capture(&ws.sidebar).unwrap().lines().any(|l| l.contains("First subject") && l.contains('!')));
     t.keys(&home, &["y"]).unwrap();
     sees(&env, "> y▏");
     std::thread::sleep(std::time::Duration::from_millis(500));
-    assert!(screen(&env).contains("◆ 1 wants to run a command. Allow it?"), "not answered by typing");
+    assert!(screen(&env).contains("! 1 wants to run a command. Allow it?"), "not answered by typing");
     t.keys(&home, &["C-u", "M-y"]).unwrap();
     sees(&env, "made it");
 
@@ -357,6 +357,42 @@ fn chats_run_headless_under_one_input() {
     headless::send(ctx, split.id, "still here").unwrap();
     wait_for("the resume", || lines(store, split.id).iter().any(|l| l.contains("still here")));
     one_at_a_time(&env, split.id);
+
+    // A kind approved for good, in chat 4: the drivers answer the next ones
+    // themselves, and the one another chat was waiting with.
+    run::show(ctx, 4, true).unwrap();
+    sees(&env, "→ 4 · Build the thing");
+    let allowed = |id: u32| lines(store, id).iter().filter(|l| l.contains(r#""behavior":"allow""#)).count();
+    let make = || {
+        wait_for("the turn's end", || waiting(4));
+        t.type_line(&home, "make a file").unwrap();
+    };
+    let press = |key: &str| {
+        sees(&env, "! 4 wants to run a command. Allow it?");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        t.keys(&home, &[key]).unwrap();
+    };
+    run::show(ctx, 4, true).unwrap();
+    make();
+    sees(&env, "2 wait for an answer");
+    // Its own is not the oldest: picked from the list by going there.
+    run::show(ctx, 1, true).unwrap();
+    sees(&env, "→ 1 ·");
+    run::show(ctx, 4, true).unwrap();
+    sees(&env, "alt+g  yes to `touch …` in every chat, from now on");
+    press("M-g");
+    wait_for("both answers", || allowed(4) == 1 && allowed(asking) == 1);
+    assert_eq!(approve::list(store).unwrap().into_iter().collect::<Vec<_>>(), ["touch"]);
+    make();
+    wait_for("an answer without asking", || allowed(4) == 2);
+    // Taken out of the list, it is asked again; auto-yes ends with the turn.
+    approve::remove(store, "touch …").unwrap();
+    for n in [3, 4] {
+        make();
+        press("M-a");
+        wait_for("the answer", || allowed(4) == n);
+    }
+    assert!(!lines(store, 4).iter().any(|l| l.contains("updatedPermissions")), "no rule in claude's settings");
 
     // Everything the user wrote is in the transcripts once.
     let all: Vec<String> = [1, 2]

@@ -9,7 +9,11 @@
 //! (`drive.json`) and reads what the user asks for (`drive.in`), both in the
 //! nitty's folder. It holds a lock on `drive.lock` for as long as it runs:
 //! that is how the others know that the chat is driven.
+//!
+//! It answers an ask itself, without showing it, when the chat's auto-yes or
+//! a lasting approval covers it (`approve.rs`).
 
+use crate::approve::Approvals;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, RESUMED, WAITING};
 use crate::run::Ctx;
@@ -76,6 +80,8 @@ pub fn driver(h: Harness) -> Option<Box<dyn Driver>> {
     }
 }
 
+// Few at a time, and never kept.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// It takes lines now.
@@ -124,9 +130,26 @@ pub struct Ask {
     /// All that would be done: the command, the edit, the plan.
     #[serde(default)]
     pub detail: String,
-    /// What [`Answer::Always`] allows from now on; it is not offered without.
+    /// The shell command it would run, if it is one.
     #[serde(default)]
-    pub always: Option<String>,
+    pub command: Option<String>,
+    /// The command may be approved for good, if its text allows it.
+    #[serde(default)]
+    pub lasting: bool,
+    /// A choice of the user's own, as a question is (a plan): never answered
+    /// for them.
+    #[serde(default)]
+    pub personal: bool,
+    /// The kinds of command a lasting approval would cover; it is not
+    /// offered without. This and the next are for `Approvals::mark`.
+    #[serde(default)]
+    pub kinds: Vec<String>,
+    /// Why it is asked whatever was approved: `git push`.
+    #[serde(default)]
+    pub always_asked: Option<String>,
+    /// When it came: the oldest is shown first.
+    #[serde(default)]
+    pub at: String,
     /// The model's questions. Empty for a permission.
     #[serde(default)]
     pub questions: Vec<Question>,
@@ -148,7 +171,6 @@ pub struct Question {
 pub enum Answer {
     /// This time only.
     Allow,
-    Always,
     Deny,
     /// One reply for each question.
     Replies(Vec<String>),
@@ -160,6 +182,8 @@ pub enum Request {
     Line(String),
     Answer { id: String, answer: Answer },
     Interrupt,
+    /// Yes to all that this chat asks until its turn ends, or no longer.
+    Auto(bool),
     /// Ends the harness, and this process.
     Stop,
 }
@@ -179,6 +203,9 @@ pub struct Live {
     pub busy: bool,
     pub turn: Option<LiveTurn>,
     pub asks: Vec<Ask>,
+    /// What it asks is answered with a yes until the turn ends.
+    #[serde(default)]
+    pub auto: bool,
     /// Lines written and not sent yet; the next process sends them when this
     /// one ended before it could.
     pub queue: VecDeque<String>,
@@ -228,6 +255,7 @@ pub fn request(dir: &Path, r: &Request) -> Result<()> {
 /// What the process does with events and requests, without its I/O.
 struct Session {
     driver: Box<dyn Driver>,
+    approvals: Approvals,
     live: Live,
     ready: bool,
     /// A line was rejected: nothing goes before the user writes again.
@@ -241,8 +269,8 @@ struct Session {
 }
 
 impl Session {
-    fn new(driver: Box<dyn Driver>) -> Session {
-        Session { driver, live: Live::default(), ready: false, held: false, unseen: None, writing: false, mark: None }
+    fn new(driver: Box<dyn Driver>, approvals: Approvals) -> Session {
+        Session { driver, approvals, live: Live::default(), ready: false, held: false, unseen: None, writing: false, mark: None }
     }
 
     /// Sends the next queued line, when no turn runs.
@@ -274,7 +302,29 @@ impl Session {
         self.writing = writing;
     }
 
-    fn event(&mut self, e: Event) {
+    /// Answers what waits and is covered now; what to send for it.
+    fn sweep(&mut self) -> Vec<String> {
+        let asks = std::mem::take(&mut self.live.asks);
+        let (yes, wait) = asks.into_iter().partition(|a| self.approvals.allows(a, self.live.auto));
+        self.live.asks = wait;
+        let yes: Vec<Ask> = yes;
+        yes.iter().flat_map(|a| self.driver.answer(a, &Answer::Allow)).collect()
+    }
+
+    /// The lasting approvals may have changed, by any chat.
+    fn approved(&mut self) -> Vec<String> {
+        if !self.live.asks.is_empty() && self.approvals.refresh() { self.sweep() } else { Vec::new() }
+    }
+
+    /// The turn is over, however it ended.
+    fn over(&mut self) {
+        self.live.busy = false;
+        self.live.auto = false;
+        self.live.asks.clear();
+    }
+
+    /// What happened; what to send back for it.
+    fn event(&mut self, e: Event) -> Vec<String> {
         self.unseen = self.unseen.take().filter(|_| matches!(e, Event::Ready));
         match e {
             Event::Ready => self.ready = true,
@@ -283,8 +333,7 @@ impl Session {
                 self.mark = Some(None);
             }
             Event::Rejected(why) => {
-                self.live.busy = false;
-                self.live.asks.clear();
+                self.over();
                 self.held = true;
                 if let Some(t) = self.live.turn.take() {
                     self.live.queue.push_front(t.prompt);
@@ -304,11 +353,16 @@ impl Session {
             }
             Event::Said(t) => self.entry(Entry::Assistant(t), false),
             Event::Tool(t) => self.entry(Entry::Tool(t), false),
-            Event::Ask(a) => self.live.asks.push(a),
+            Event::Ask(mut a) => {
+                a.at = crate::clock::now_ms();
+                self.approvals.refresh();
+                self.approvals.mark(&mut a);
+                self.live.asks.push(a);
+                return self.sweep();
+            }
             Event::Unasked(id) => self.live.asks.retain(|a| a.id != id),
             Event::Ended { cut, error } => {
-                self.live.busy = false;
-                self.live.asks.clear();
+                self.over();
                 self.writing = false;
                 if let Some(e) = error {
                     self.live.note = e;
@@ -317,12 +371,15 @@ impl Session {
                 self.mark = Some(Some(if cut { RESUMED } else { "" }));
             }
         }
+        Vec::new()
     }
 
     /// A line on the harness's stdout; what to send back.
     fn read(&mut self, line: &str) -> Vec<String> {
-        let (events, out) = self.driver.read(line);
-        events.into_iter().for_each(|e| self.event(e));
+        let (events, mut out) = self.driver.read(line);
+        for e in events {
+            out.extend(self.event(e));
+        }
         out
     }
 
@@ -339,6 +396,11 @@ impl Session {
                 }
             }
             Request::Interrupt if self.live.busy => return self.driver.interrupt(),
+            // It holds for a turn: without one there is nothing to hold for.
+            Request::Auto(on) => {
+                self.live.auto = on && self.live.busy;
+                return self.sweep();
+            }
             Request::Interrupt | Request::Stop => {}
         }
         Vec::new()
@@ -346,8 +408,7 @@ impl Session {
 
     /// The harness ended: what it never got waits for the next process.
     fn ended(&mut self, why: Option<String>) {
-        self.live.busy = false;
-        self.live.asks.clear();
+        self.over();
         if let Some(l) = self.unseen.take() {
             self.live.queue.push_front(l);
         }
@@ -438,7 +499,7 @@ pub fn run(ctx: &Ctx, id: u32, argv: Vec<String>) -> Result<()> {
     let n = ctx.store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
     let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
-    let mut s = Session::new(driver(harness).with_context(|| format!("no headless driver for chat {id}"))?);
+    let mut s = Session::new(driver(harness).with_context(|| format!("no headless driver for chat {id}"))?, Approvals::new(&ctx.store));
     println!("chat {id} runs headless: its conversation is in the timeline.");
     let mut child = match spawn(&argv) {
         Ok(c) => c,
@@ -486,6 +547,8 @@ pub fn run(ctx: &Ctx, id: u32, argv: Vec<String>) -> Result<()> {
         if stopped {
             break 'run;
         }
+        let back = s.approved();
+        send(&mut to, back);
         let next = s.next();
         // Before the line is sent: a quick turn may end before the next write.
         match s.mark.take() {
@@ -526,6 +589,7 @@ fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nitty::Store;
 
     /// Says what it is told, one event per line: `ready`, `said x`, `end`.
     #[derive(Default)]
@@ -558,7 +622,12 @@ mod tests {
                 ("text", t) => Event::Text(t.into()),
                 ("said", t) => Event::Said(t.into()),
                 ("tool", t) => Event::Tool(t.into()),
-                ("ask", id) => Event::Ask(Ask { id: id.into(), ..Ask::default() }),
+                // `ask 7 cargo test`; without a command, a question.
+                ("ask", what) => {
+                    let (id, command) = what.split_once(' ').map_or((what, None), |(id, c)| (id, Some(c.to_string())));
+                    let questions = if command.is_none() { vec![Question::default()] } else { Vec::new() };
+                    Event::Ask(Ask { id: id.into(), wants: "run".into(), command, lasting: true, questions, ..Ask::default() })
+                }
                 (_, cut) => Event::Ended { cut: !cut.is_empty(), error: None },
             };
             (vec![e], Vec::new())
@@ -566,7 +635,66 @@ mod tests {
     }
 
     fn session() -> Session {
-        Session::new(Box::new(Echo))
+        session_in(&store()).0
+    }
+
+    fn store() -> Store {
+        Store::init(&tempfile::tempdir().unwrap().keep()).unwrap()
+    }
+
+    fn session_in(store: &Store) -> (Session, &Store) {
+        (Session::new(Box::new(Echo), Approvals::new(store)), store)
+    }
+
+    fn waits(s: &Session) -> Vec<&str> {
+        s.live.asks.iter().map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn auto_yes_answers_what_waits_and_what_comes_until_the_turn_ends() {
+        let mut s = session();
+        assert!(s.request(Request::Auto(true)).is_empty() && !s.live.auto, "no turn runs");
+        for l in ["began", "ask 1 ls", "ask 2", "ask 3 git push", "ask 4 make"] {
+            assert!(s.read(l).is_empty());
+        }
+        assert_eq!(s.request(Request::Auto(true)), ["1 Allow", "4 Allow"]);
+        assert_eq!(waits(&s), ["2", "3"], "a question and a push stay");
+        assert_eq!(s.read("ask 5 rm a"), ["5 Allow"]);
+        assert!(s.read("ask 6 rm -fr /x").is_empty() && s.read("ask 7 cd x && git -C y push").is_empty());
+        s.request(Request::Auto(false));
+        assert!(s.read("ask 8 ls").is_empty(), "turned off");
+        s.request(Request::Auto(true));
+        s.read("end");
+        assert!(!s.live.auto && s.live.asks.is_empty());
+        s.read("began");
+        assert!(s.read("ask 9 ls").is_empty(), "the next turn asks again");
+        s.request(Request::Auto(true));
+        s.ended(None);
+        assert!(!s.live.auto);
+    }
+
+    #[test]
+    fn a_lasting_approval_answers_what_waits_in_every_chat() {
+        let store = store();
+        let ((mut a, _), (mut b, _)) = (session_in(&store), session_in(&store));
+        for s in [&mut a, &mut b] {
+            s.read("began");
+            for l in ["ask 1 cargo test x", "ask 2 cargo test && git push", "ask 3 cargo run", "ask 4"] {
+                assert!(s.read(l).is_empty() && s.approved().is_empty());
+            }
+            assert!(s.live.asks.iter().all(|a| !a.at.is_empty()));
+        }
+        crate::approve::add(&store, &["cargo test".to_string()]).unwrap();
+        for s in [&mut a, &mut b] {
+            assert_eq!(s.approved(), ["1 Allow"]);
+            assert_eq!(waits(s), ["2", "3", "4"]);
+            assert_eq!(s.read("ask 5 cargo test y 2>&1"), ["5 Allow"], "from now on");
+            s.read("end");
+            s.read("began");
+            assert_eq!(s.read("ask 6 cargo test"), ["6 Allow"], "also in the next turn");
+        }
+        crate::approve::remove(&store, "cargo test").unwrap();
+        assert!(a.read("ask 7 cargo test").is_empty());
     }
 
     #[test]

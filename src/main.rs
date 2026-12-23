@@ -72,6 +72,11 @@ enum Cmd {
         #[arg(required = true)]
         text: Vec<String>,
     },
+    /// The kinds of command that no chat asks about any more (alt+g).
+    Approvals {
+        #[command(subcommand)]
+        cmd: Option<ApprovalsCmd>,
+    },
     /// The conversations, read-only: one row per nitty; Enter opens its
     /// thread from its transcript.
     View,
@@ -149,6 +154,17 @@ enum Cmd {
         other: bool,
         #[arg(last = true)]
         argv: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ApprovalsCmd {
+    /// Each kind, as `cargo test …`; also without a subcommand.
+    List,
+    /// Takes one out, as it is listed: the chats ask about it again.
+    Remove {
+        #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+        kind: Vec<String>,
     },
 }
 
@@ -254,6 +270,19 @@ fn main() -> Result<()> {
         Cmd::Note { id, text } => {
             nanonities::note::queue(&Store::find(&cwd)?.get(id)?, &text.join(" "))?;
             println!("chat {id}: the note goes with the next line written there");
+        }
+        Cmd::Approvals { cmd } => {
+            let store = Store::find(&cwd)?;
+            match cmd.unwrap_or(ApprovalsCmd::List) {
+                ApprovalsCmd::List => {
+                    let all = nanonities::approve::list(&store)?;
+                    if all.is_empty() {
+                        eprintln!("no kind of command is approved");
+                    }
+                    all.iter().for_each(|k| println!("{k} …"));
+                }
+                ApprovalsCmd::Remove { kind } => nanonities::approve::remove(&store, &kind.join(" "))?,
+            }
         }
         Cmd::Classify { id } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;

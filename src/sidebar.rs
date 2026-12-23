@@ -66,6 +66,8 @@ pub struct Item {
     pub wrote: u64,
     /// It waits for the user: its turn ended, or it asks something.
     pub waiting: bool,
+    /// It stopped in the middle of a turn: it cannot go on without an answer.
+    pub asks: bool,
     /// In the main area.
     pub shown: bool,
     /// Context fraction, 0–100: a claude transcript's, or a pi turn's.
@@ -82,6 +84,7 @@ impl Item {
     pub fn mark(&self) -> &'static str {
         match (self.state, self.run) {
             (State::Proposed, _) => "○",
+            (State::Open, Run::Running) if self.asks => "!",
             _ if self.has_return => "↩",
             (State::Open, Run::Running) if self.waiting => "◆",
             (State::Open, Run::Running) => "●",
@@ -171,6 +174,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 _ => Run::None,
             };
             let usage = crate::usage::of(&ctx.store.root, &n);
+            let asks = crate::headless::asks(n) || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id));
             let mut item = Item {
                 id: n.id,
                 parent: n.parent(),
@@ -181,9 +185,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
                 wrote: n.last_write(),
-                waiting: n.file(WAITING).exists()
-                    || crate::headless::asks(n)
-                    || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id)),
+                waiting: asks || n.file(WAITING).exists(),
+                asks,
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
                 usage: usage.as_ref().and_then(|u| u.percent()),
                 held: usage.as_ref().map_or(0, |u| u.held()),
@@ -648,7 +651,14 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     }
     let bar = if app.focused { Style::default().bold().reversed() } else { Style::default().dim() };
     let mark = if app.focused { "\u{258c} " } else { "  " };
-    f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), head);
+    // How many chats cannot go on: first of all, whatever is scrolled.
+    let blocked = match rows.iter().filter(|r| r.mark() == "!").count() {
+        0 => String::new(),
+        n => format!(" ! {n} "),
+    };
+    let [name, count] = Layout::horizontal([Constraint::Min(0), Constraint::Length(blocked.len() as u16)]).areas(head);
+    f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), name);
+    f.render_widget(Paragraph::new(blocked).style(Style::default().red().bold().reversed()), count);
     if app.searching() && app.input.as_ref().is_some_and(|i| !i.text.trim().is_empty()) {
         draw_hits(f, app, rows, list);
     } else {
@@ -805,6 +815,7 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             // Traffic turns the running mark; the others say something of
             // their own, so they keep their shape and only take the color.
             let (mark, tint) = match r.mark() {
+                "!" => ("!", style.red().bold()),
                 "●" if app.moving.contains(&r.id) => (MOVING[app.frame % MOVING.len()], style.cyan()),
                 m if app.moving.contains(&r.id) => (m, style.cyan()),
                 m => (m, style),
@@ -1149,6 +1160,7 @@ mod tests {
             has_return: false,
             wrote,
             waiting: false,
+            asks: false,
             shown: false,
             usage: None,
             held: 0,
@@ -1218,6 +1230,11 @@ mod tests {
         assert_eq!(i.mark(), "●");
         i.waiting = true;
         assert_eq!(i.mark(), "◆");
+        i.asks = true;
+        assert_eq!(i.mark(), "!");
+        i.has_return = true;
+        assert_eq!(i.mark(), "!", "it still cannot go on");
+        i.has_return = false;
         i.run = Run::Ended;
         assert_eq!(i.mark(), "◌");
         i.has_return = true;
@@ -1238,6 +1255,26 @@ mod tests {
         assert_eq!(marks(&mut app), [MOVING[0], "◆", "●"]);
         app.frame = 11;
         assert_eq!(marks(&mut app), [MOVING[1], "◆", "●"]);
+    }
+
+    #[test]
+    fn a_blocked_chat_is_red_and_counted_on_top() {
+        let mut rows: Vec<Item> = (1..=3).map(|i| item(i, None, 1, State::Open, 0)).collect();
+        let mut app = App::default();
+        assert_eq!(screen(&mut app, &rows, 20)[0].trim_end(), "  proj");
+        (rows[0].waiting, rows[0].asks) = (true, true);
+        (rows[2].waiting, rows[2].asks) = (true, true);
+        rows[1].waiting = true;
+        let mut term = Terminal::new(TestBackend::new(30, 20)).unwrap();
+        term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
+        let b = term.backend().buffer();
+        let line = |y: u16| (0..30).map(|x| b[(x, y)].symbol()).collect::<String>();
+        assert!(line(0).ends_with(" ! 2 "), "{:?}", line(0));
+        let last = |y: u16| (0..30).rev().map(|x| &b[(x, y)]).find(|c| c.symbol() != " ").map(|c| (c.symbol().to_string(), c.fg)).unwrap();
+        let marks: Vec<_> = (2..=4).map(last).collect();
+        let red = ratatui::style::Color::Red;
+        assert_eq!(marks.iter().filter(|m| **m == ("!".to_string(), red)).count(), 2, "{marks:?}");
+        assert!(marks.iter().any(|m| m.0 == "◆" && m.1 != red));
     }
 
     #[test]
