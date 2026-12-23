@@ -205,7 +205,7 @@ impl Store {
 
     pub fn save(&self, n: &Nitty) -> Result<()> {
         let path = n.file(NITTY);
-        fs::write(&path, n.render()?).with_context(|| format!("writing {}", path.display()))
+        replace(&path, &n.render()?)
     }
 
     /// A new nitty in state `proposed`: a top chat without a parent, else a
@@ -351,6 +351,15 @@ impl Store {
         out.push_str(&n.seed);
         out
     }
+}
+
+/// Writes a file whole, through a rename: the sidebar and the hooks read it
+/// at any time, and must never see half of it.
+pub(crate) fn replace(path: &Path, text: &str) -> Result<()> {
+    let new = path.with_extension(format!("new-{}", std::process::id()));
+    fs::write(&new, text)
+        .and_then(|()| fs::rename(&new, path))
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// Collects the nitties in `dir` and below; `ancestors` are the ids above it.

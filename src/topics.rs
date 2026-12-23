@@ -99,7 +99,7 @@ impl Topics {
     pub fn save(&self, store: &Store) -> Result<()> {
         let path = path(store);
         fs::create_dir_all(path.parent().expect("has a parent"))?;
-        fs::write(&path, toml::to_string(self)?).with_context(|| format!("writing {}", path.display()))
+        crate::nitty::replace(&path, &toml::to_string(self)?)
     }
 
     /// The topic a top-level nitty belongs to.
