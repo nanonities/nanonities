@@ -1,15 +1,19 @@
 //! `n8s sidebar`: the list on the left of the workspace.
 //!
-//! Channels, their messages, their threads; within a parent, open nitties
-//! first and closed ones below, greyed; latest activity first. It rereads
-//! the store and tmux every second and holds no state of its own beyond the
-//! cursor, whether it has the keyboard, an input being typed and a pending
-//! x. The title bar and the selected row light up only while this pane has
-//! the keyboard: otherwise moving here changes nothing visible.
+//! Two lists: the chats the user wrote in last, flat, and every chat under
+//! its topic. In the second one nothing moves: topics and chats are in
+//! creation order, replies under their chat; activity is only a mark. It
+//! rereads the store and tmux every second and holds no state of its own
+//! beyond the cursor, whether it has the keyboard, an input being typed and
+//! a pending x. It also sizes the prompt box above and tells it which chat
+//! is selected. The title bar and the selected row light up only while this
+//! pane has the keyboard: otherwise moving here changes nothing visible.
 
 use crate::config::Layer;
-use crate::nitty::{LOG, RETURN, State};
+use crate::nitty::{RETURN, State, WAITING};
+use crate::promptbox;
 use crate::run::{self, Closed, Ctx};
+use crate::topics::Topics;
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -19,14 +23,13 @@ use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::{Frame, crossterm::execute};
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 /// x pressed twice within this closes without a return.
 pub const DOUBLE_PRESS: Duration = Duration::from_secs(1);
 const REFRESH: Duration = Duration::from_secs(1);
-/// The rows keep their order this long after the cursor moved: showing a
-/// nitty makes it print, which would move it up under the cursor.
-pub const BROWSING: Duration = Duration::from_secs(5);
+/// How many chats "Recent chats" holds. A starting value.
+pub const RECENT: usize = 7;
 const INDENT_STEPS: usize = 3;
 
 /// Whether a nitty's harness runs.
@@ -49,16 +52,18 @@ pub struct Item {
     pub state: State,
     pub run: Run,
     pub has_return: bool,
-    /// Seconds since the epoch.
-    pub activity: u64,
+    /// When the user last wrote in it, in milliseconds since the epoch.
+    pub wrote: u64,
+    /// Its turn ended and it waits for the user.
+    pub waiting: bool,
     /// In the main area.
     pub shown: bool,
     /// Context fraction, 0–100: a claude transcript's, or a pi turn's.
     pub usage: Option<u8>,
     /// The numbers for the status bar and the sidebar's foot.
     pub stats: crate::stats::Row,
-    /// The channel its top-level nitty is in: its id and title.
-    pub channel: Option<(u32, String)>,
+    /// The topic its top-level nitty is in: its id and title.
+    pub topic: Option<(u32, String)>,
 }
 
 impl Item {
@@ -66,6 +71,7 @@ impl Item {
         match (self.state, self.run) {
             (State::Proposed, _) => "○",
             _ if self.has_return => "↩",
+            (State::Open, Run::Running) if self.waiting => "◆",
             (State::Open, Run::Running) => "●",
             (State::Open, _) => "◌",
             (State::Closed, _) => " ",
@@ -73,44 +79,43 @@ impl Item {
     }
 }
 
-/// Tree order: each nitty under its parent; among siblings, open before
-/// closed, then the latest activity first. Top-level nitties are grouped
-/// by channel; a channel comes where its first nitty would.
+/// Tree order: topics in creation order, chats in creation order (the
+/// newest at the bottom), each reply under its chat. Nothing here depends
+/// on activity.
 pub fn order(mut items: Vec<Item>) -> Vec<Item> {
-    items.sort_by_key(|i| (i.state == State::Closed, Reverse(i.activity), Reverse(i.id)));
-    let mut out = Vec::with_capacity(items.len());
-    fn place(parent: Option<u32>, items: &[Item], out: &mut Vec<Item>) {
-        for i in items.iter().filter(|i| i.parent == parent) {
+    items.sort_by_key(|i| i.id);
+    let group = |i: &Item| i.topic.as_ref().map_or((1, i.id), |(c, _)| (0, *c));
+    fn place(parent: u32, items: &[Item], out: &mut Vec<Item>) {
+        for i in items.iter().filter(|i| i.parent == Some(parent)) {
             out.push(i.clone());
-            place(Some(i.id), items, out);
+            place(i.id, items, out);
         }
     }
-    let group = |i: &Item| i.channel.as_ref().map_or((1, i.id), |(c, _)| (0, *c));
-    let mut groups: Vec<(u32, u32)> = Vec::new();
-    for i in items.iter().filter(|i| i.parent.is_none()) {
-        if !groups.contains(&group(i)) {
-            groups.push(group(i));
-        }
-    }
-    for g in groups {
-        for top in items.iter().filter(|i| i.parent.is_none() && group(i) == g) {
-            out.push(top.clone());
-            place(Some(top.id), &items, &mut out);
-        }
+    let mut tops: Vec<&Item> = items.iter().filter(|i| i.parent.is_none()).collect();
+    tops.sort_by_key(|i| (group(i), i.id));
+    let mut out = Vec::with_capacity(items.len());
+    for top in tops {
+        out.push(top.clone());
+        place(top.id, &items, &mut out);
     }
     out
 }
 
-/// `fresh` in `old`'s order, for the rows `old` holds; the others below
-/// their siblings. Activity still sorts nothing while the user browses.
-pub fn keep_order(old: &[Item], mut fresh: Vec<Item>) -> Vec<Item> {
-    let at: BTreeMap<u32, usize> = old.iter().enumerate().map(|(i, r)| (r.id, i)).collect();
-    for i in &mut fresh {
-        if let Some(&k) = at.get(&i.id) {
-            i.activity = u64::MAX - k as u64;
-        }
-    }
-    order(fresh)
+/// The rows of "Recent chats": the ones the user wrote in last, newest
+/// first.
+pub fn recent(rows: &[Item]) -> Vec<usize> {
+    let mut at: Vec<usize> = (0..rows.len()).collect();
+    at.sort_by_key(|&k| Reverse((rows[k].wrote, rows[k].id)));
+    at.truncate(RECENT);
+    at
+}
+
+/// A selectable line: whether it is under "Recent chats", and its row.
+type Pos = (bool, usize);
+
+/// Every selectable line, top to bottom.
+fn positions(rows: &[Item]) -> Vec<Pos> {
+    recent(rows).into_iter().map(|k| (true, k)).chain((0..rows.len()).map(|k| (false, k))).collect()
 }
 
 /// Reads the store and tmux.
@@ -119,10 +124,10 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     let by_id: BTreeMap<u32, _> = panes.iter().filter(|p| p.role == "nitty").filter_map(|p| Some((p.nitty?, p))).collect();
     let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
-    let (all, channels) = crate::channels::load_synced(&ctx.store, above)?;
-    let channel_of = |n: &crate::nitty::Nitty| {
+    let (all, topics) = crate::topics::load_synced(&ctx.store, above)?;
+    let topic_of = |n: &crate::nitty::Nitty| {
         let top = n.ancestors.first().copied().unwrap_or(n.id);
-        channels.of(top).map(|c| (c.id, crate::channels::Channels::title(c, &all)))
+        topics.of(top).map(|c| (c.id, crate::topics::Topics::title(c, &all)))
     };
     let items = all
         .iter()
@@ -134,11 +139,6 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 State::Open => Run::Ended,
                 _ => Run::None,
             };
-            let logged = std::fs::metadata(n.file(LOG))
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
             let usage = crate::usage::of(&ctx.store.root, &n);
             Item {
                 id: n.id,
@@ -148,7 +148,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 state: n.meta.state,
                 run,
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
-                activity: pane.map_or(logged, |p| p.activity.max(logged)),
+                wrote: n.last_write(),
+                waiting: n.file(WAITING).exists(),
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()),
                 usage: usage.as_ref().and_then(|u| u.percent()),
                 stats: crate::stats::Row {
@@ -158,7 +159,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                     llm: n.meta.llm.clone(),
                     usage,
                 },
-                channel: channel_of(n),
+                topic: topic_of(n),
             }
         })
         .collect();
@@ -209,10 +210,12 @@ pub enum Action {
     Show(u32),
     /// Shows the nitty in the main area; the keyboard stays where it is.
     Preview(u32),
-    /// A new nitty from a typed message: a channel without a parent.
-    /// `harness` is set when the user toggled it; otherwise the configured
-    /// default is used.
-    New { parent: Option<u32>, text: String, harness: Option<String> },
+    /// A new chat from a typed prompt. `harness` is set when the user
+    /// toggled it; otherwise the configured default is used.
+    New { text: String, harness: Option<String> },
+    /// Moves a chat to the topic named; empty for a new one.
+    Move { id: u32, to: String },
+    Rename { topic: u32, title: String },
     /// The closing prompt, or closes at once if the return is written.
     Close(u32),
     /// Closes without a return.
@@ -223,10 +226,17 @@ pub enum Action {
     Stay(u32),
 }
 
+/// What the input being typed is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Prompt,
+    Move(u32),
+    Rename(u32),
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Input {
-    /// None: a new channel.
-    pub parent: Option<u32>,
+    pub kind: Kind,
     pub label: String,
     pub text: String,
     /// None: the configured default. Set when Alt+Shift+h toggled it.
@@ -236,10 +246,12 @@ pub struct Input {
 #[derive(Debug)]
 pub struct App {
     pub cursor: Option<u32>,
+    /// The cursor is under "Recent chats".
+    pub in_recent: bool,
+    /// The nitty in the main area at the last reread.
+    last_shown: Option<u32>,
     pub input: Option<Input>,
     pending_x: Option<(u32, Instant)>,
-    /// When the cursor last moved.
-    moved: Option<Instant>,
     pub status: String,
     /// This pane has the keyboard. The title bar and the selected row
     /// light up only then.
@@ -247,9 +259,9 @@ pub struct App {
     /// The first row shown, and where the rows start on screen.
     offset: usize,
     list_top: u16,
-    /// The nitty on each line of the list as last drawn; none on a
-    /// channel's heading.
-    lines: Vec<Option<u32>>,
+    /// What each line of the list as last drawn selects: whether it is a
+    /// recent one, and the nitty; none on a heading.
+    lines: Vec<Option<(bool, u32)>>,
     /// The harness a new nitty starts on, until Alt+Shift+h toggles it.
     pub default_harness: String,
     /// Averages and cache reads per day, when any nitty has numbers.
@@ -263,9 +275,10 @@ impl Default for App {
     fn default() -> Self {
         App {
             cursor: None,
+            in_recent: false,
+            last_shown: None,
             input: None,
             pending_x: None,
-            moved: None,
             status: String::new(),
             focused: false,
             offset: 0,
@@ -288,13 +301,25 @@ impl App {
         self.index(rows).map(|i| &rows[i])
     }
 
-    /// Keeps the cursor on a row: the shown nitty, else the first.
+    /// The cursor's line among `all`: in its own list, else in the other
+    /// (a chat that left "Recent chats").
+    fn position(&self, rows: &[Item], all: &[Pos]) -> Option<usize> {
+        let k = self.index(rows)?;
+        all.iter().position(|p| *p == (self.in_recent, k)).or_else(|| all.iter().position(|p| p.1 == k))
+    }
+
+    /// Keeps the cursor on a row, and moves it to the nitty in the main
+    /// area when that changed by itself (a cut opened a reply).
     pub fn settle(&mut self, rows: &[Item]) {
-        if self.index(rows).is_none() {
-            self.cursor = rows.iter().find(|r| r.shown).or(rows.first()).map(|r| r.id);
+        let shown = rows.iter().find(|r| r.shown).map(|r| r.id);
+        let moved = shown != self.last_shown && shown.is_some() && shown != self.cursor;
+        self.last_shown = shown;
+        if moved || self.index(rows).is_none() {
+            self.cursor = shown.or_else(|| rows.first().map(|r| r.id));
+            self.in_recent = self.index(rows).is_some_and(|k| recent(rows).contains(&k));
         }
         if rows.is_empty() && self.input.is_none() {
-            self.input = Some(self.fresh(None, "Start a channel: write its first message"));
+            self.input = Some(self.fresh(Kind::Prompt, "Write your first prompt"));
         }
     }
 
@@ -310,10 +335,15 @@ impl App {
         if let Some(input) = &mut self.input {
             match key.code {
                 KeyCode::Esc => self.input = None,
-                KeyCode::Enter if input.text.trim().is_empty() => {}
+                // An empty move is a new topic, an empty rename the first title.
+                KeyCode::Enter if input.kind == Kind::Prompt && input.text.trim().is_empty() => {}
                 KeyCode::Enter => {
                     let input = self.input.take().expect("input");
-                    return Action::New { parent: input.parent, text: input.text, harness: input.harness };
+                    return match input.kind {
+                        Kind::Prompt => Action::New { text: input.text, harness: input.harness },
+                        Kind::Move(id) => Action::Move { id, to: input.text.trim().to_string() },
+                        Kind::Rename(topic) => Action::Rename { topic, title: input.text.trim().to_string() },
+                    };
                 }
                 KeyCode::Backspace => drop(input.text.pop()),
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => input.text.clear(),
@@ -328,14 +358,21 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => return self.step(rows, 1),
             KeyCode::Up | KeyCode::Char('k') => return self.step(rows, -1),
             KeyCode::Enter | KeyCode::Right => return sel.map_or(Action::None, |s| Action::Show(s.id)),
-            KeyCode::Char('N') => self.input = Some(self.fresh(None, "New channel")),
-            KeyCode::Char('n') => match sel {
-                None => self.input = Some(self.fresh(None, "New channel")),
-                Some(s) => {
-                    let what = if s.level == 1 { "New message in" } else { "New reply under" };
-                    self.input = Some(self.fresh(Some(s.id), &format!("{what} {}", s.title)));
+            KeyCode::Char('n') => self.input = Some(self.fresh(Kind::Prompt, "New prompt")),
+            KeyCode::Char('m') => match sel {
+                Some(s) if s.parent.is_none() => {
+                    self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} to topic (empty: new)", s.id)));
                 }
+                Some(s) => self.status = format!("{} is a reply: it stays under its chat.", s.id),
+                None => {}
             },
+            KeyCode::Char('r') => {
+                if let Some((topic, title)) = sel.and_then(|s| s.topic) {
+                    let mut input = self.fresh(Kind::Rename(topic), "Rename topic");
+                    input.text = title;
+                    self.input = Some(input);
+                }
+            }
             KeyCode::Char('x') => return self.press_x(sel.as_ref(), now),
             KeyCode::Char('c') => match sel {
                 Some(s) if s.state == State::Closed && s.has_return => return Action::Continue(s.id),
@@ -349,8 +386,15 @@ impl App {
         Action::None
     }
 
-    fn fresh(&self, parent: Option<u32>, label: &str) -> Input {
-        Input { parent, label: label.to_string(), text: String::new(), harness: None }
+    /// Pasted text goes into the input as it is, newlines and all.
+    pub fn paste(&mut self, text: &str) {
+        if let Some(input) = &mut self.input {
+            input.text.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
+        }
+    }
+
+    fn fresh(&self, kind: Kind, label: &str) -> Input {
+        Input { kind, label: label.to_string(), text: String::new(), harness: None }
     }
 
     /// The harness Enter will start, and the other one Alt+Shift+h switches to.
@@ -361,16 +405,14 @@ impl App {
     }
 
     fn toggle_harness(&mut self) {
-        let Some(input) = &mut self.input else { return };
+        let Some(input) = self.input.as_mut().filter(|i| i.kind == Kind::Prompt) else { return };
         let (_, other) = Self::shown_harness(&self.default_harness, input.harness.as_deref());
         input.harness = (other != self.default_harness).then(|| other.to_string());
     }
 
-    /// Alt+Shift+n, x, c, h, which tmux sends here from either pane.
-    /// Alt+Shift+n again, before anything is typed, turns a new message
-    /// into a new channel. Alt+Shift+h toggles the new nitty's harness
-    /// between pi and claude; with no input open it starts that input on
-    /// the other harness.
+    /// Alt+Shift+n, x, c, h, s, which tmux sends here from either pane.
+    /// Alt+Shift+h toggles the new chat's harness between pi and claude;
+    /// with no input open it starts that input on the other harness.
     fn global(&mut self, c: char, rows: &[Item], now: Instant) -> Action {
         if c == 's' {
             let id = rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor);
@@ -383,14 +425,7 @@ impl App {
             self.toggle_harness();
             return Action::None;
         }
-        if let Some(input) = &mut self.input {
-            if c == 'n' && input.parent.is_some() && input.text.is_empty() {
-                input.parent = None;
-                input.label = "New channel".into();
-            }
-            return Action::None;
-        }
-        if !matches!(c, 'n' | 'x' | 'c') {
+        if self.input.is_some() || !matches!(c, 'n' | 'x' | 'c') {
             return Action::None;
         }
         if let Some(shown) = rows.iter().find(|r| r.shown) {
@@ -401,10 +436,6 @@ impl App {
 
     fn press_x(&mut self, sel: Option<&Item>, now: Instant) -> Action {
         let Some(s) = sel else { return Action::None };
-        if s.level == 1 {
-            self.status = "A channel is not closed with x.".into();
-            return Action::None;
-        }
         if s.state != State::Open {
             self.status = format!("{} is not open.", s.id);
             return Action::None;
@@ -437,27 +468,24 @@ impl App {
     }
 
     /// Moves the cursor and shows the nitty it lands on.
-    fn step(&mut self, rows: &[Item], by: isize) -> Action {
-        let Some(i) = self.index(rows) else { return Action::None };
-        let j = (i as isize + by).clamp(0, rows.len() as isize - 1) as usize;
-        self.cursor = Some(rows[j].id);
-        self.moved = Some(Instant::now());
-        if j == i || rows[j].shown { Action::None } else { Action::Preview(rows[j].id) }
-    }
-
-    /// Whether the cursor moved recently: the rows then keep their order.
-    pub fn browsing(&self, now: Instant) -> bool {
-        self.moved.is_some_and(|t| now.duration_since(t) < BROWSING)
+    pub fn step(&mut self, rows: &[Item], by: isize) -> Action {
+        let all = positions(rows);
+        let Some(i) = self.position(rows, &all) else { return Action::None };
+        let j = (i as isize + by).clamp(0, all.len() as isize - 1) as usize;
+        let (in_recent, k) = all[j];
+        self.in_recent = in_recent;
+        self.cursor = Some(rows[k].id);
+        if j == i || rows[k].shown || all[i].1 == k { Action::None } else { Action::Preview(rows[k].id) }
     }
 
     /// A click on a row: select it and show it.
     pub fn click(&mut self, row: u16, rows: &[Item]) -> Action {
         let Some(i) = row.checked_sub(self.list_top).map(|r| r as usize) else { return Action::None };
-        let id = self.lines.get(i).copied().flatten();
-        match id.and_then(|id| rows.iter().find(|r| r.id == id)) {
-            Some(r) if self.input.is_none() => {
-                self.cursor = Some(r.id);
-                Action::Show(r.id)
+        match self.lines.get(i).copied().flatten() {
+            Some((in_recent, id)) if self.input.is_none() && rows.iter().any(|r| r.id == id) => {
+                self.cursor = Some(id);
+                self.in_recent = in_recent;
+                Action::Show(id)
             }
             _ => Action::None,
         }
@@ -478,7 +506,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let area = f.area();
     let input_height = app.input.as_ref().map_or(0, |i| {
         let width = area.width.max(1) as usize;
-        2 + (i.text.chars().count() + 1).div_ceil(width) as u16
+        2 + promptbox::wrap(&format!("{}▏", i.text), width).len().min(area.height as usize / 2) as u16
     });
     let foot_height = if app.foot.is_some() && app.input.is_none() { 3 } else { 0 };
     let [head, list, input, status, foot, keys] = Layout::vertical([
@@ -487,7 +515,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         Constraint::Length(input_height),
         Constraint::Length(if app.status.is_empty() { 0 } else { 2 }),
         Constraint::Length(foot_height),
-        Constraint::Length(3),
+        Constraint::Length(4),
     ])
     .areas(area);
     if let Some(ft) = app.foot.as_ref().filter(|_| foot_height > 0) {
@@ -503,102 +531,115 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), head);
     draw_rows(f, app, rows, list);
     if let Some(i) = &app.input {
-        let text = vec![
-            Line::from(""),
-            Line::from(format!("{} · {}", i.label, App::shown_harness(&app.default_harness, i.harness.as_deref()).0).bold()),
-            Line::from(vec![Span::raw(i.text.clone()), Span::raw("▏")]),
-        ];
-        f.render_widget(Paragraph::new(text).wrap(Wrap { trim: false }), input);
+        let harness = App::shown_harness(&app.default_harness, i.harness.as_deref()).0;
+        let label = if i.kind == Kind::Prompt { format!("{} · {harness}", i.label) } else { i.label.clone() };
+        let mut text = vec![Line::from(""), Line::from(label.bold())];
+        let typed = promptbox::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
+        // The end of a long prompt stays in view.
+        let skip = typed.len().saturating_sub(input.height.saturating_sub(2) as usize);
+        text.extend(typed.into_iter().skip(skip).map(Line::from));
+        f.render_widget(Paragraph::new(text), input);
     }
     if !app.status.is_empty() {
         f.render_widget(Paragraph::new(app.status.clone()).wrap(Wrap { trim: true }).yellow(), status);
     }
     let help = if let Some(i) = &app.input {
-        let (current, other) = App::shown_harness(&app.default_harness, i.harness.as_deref());
-        let mut help = vec![Line::from(format!("↵ start {current}   esc cancel"))];
-        help.push(Line::from(format!("alt+shift+h: {other} instead")));
-        if i.parent.is_some() {
-            help.push(Line::from("alt+shift+n: a channel instead"));
+        if i.kind == Kind::Prompt {
+            let (current, other) = App::shown_harness(&app.default_harness, i.harness.as_deref());
+            vec![Line::from(format!("↵ start {current}   esc cancel")), Line::from(format!("alt+shift+h: {other} instead"))]
+        } else {
+            vec![Line::from("↵ ok   esc cancel")]
         }
-        help
     } else {
         vec![
-            Line::from("↵/→ show  N channel  n new"),
+            Line::from("↵/→ show  n new prompt"),
             Line::from("x close  c continue  q quit"),
-            Line::from("anywhere: alt+shift ←→↑↓ n x c h s"),
+            Line::from("m move   r rename topic"),
+            Line::from("alt+shift: ←→↑↓ n x c h s"),
         ]
     };
     let hint = if app.focused { Style::default().dim() } else { Style::default().dark_gray() };
     f.render_widget(Paragraph::new(help).style(hint), keys);
 }
 
-/// A row's indent: at most `INDENT_STEPS` steps under a channel's `#`;
-/// deeper rows also carry `↳N`, N the depth. A nitty in a channel sits
-/// one step under the channel's heading.
-pub fn row_indent(r: &Item) -> String {
-    if r.channel.is_some() {
-        let l = r.level + 1;
-        if l <= INDENT_STEPS + 1 { "  ".repeat(l - 1) } else { format!("{}↳{} ", "  ".repeat(INDENT_STEPS), r.level) }
-    } else {
-        indent(r.level)
-    }
+/// A row's indent under its topic's heading: at most `INDENT_STEPS` steps;
+/// deeper rows also carry `↳N`, N the depth.
+pub fn indent(level: usize) -> String {
+    if level <= INDENT_STEPS { "  ".repeat(level) } else { format!("{}↳{level} ", "  ".repeat(INDENT_STEPS)) }
 }
 
-pub fn indent(level: usize) -> String {
-    match level {
-        1 => "# ".to_string(),
-        l if l <= INDENT_STEPS + 1 => "  ".repeat(l - 1),
-        l => format!("{}↳{l} ", "  ".repeat(INDENT_STEPS)),
-    }
+enum Drawn<'a> {
+    Title(&'a str),
+    Separator,
+    Topic(&'a str),
+    Row(Pos),
 }
 
 fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
-    // Each row, with its channel's heading before the first row of a channel.
-    let mut all: Vec<(Option<usize>, Option<&str>)> = Vec::new();
+    let mut all: Vec<Drawn> = Vec::new();
+    if !rows.is_empty() {
+        all.push(Drawn::Title("Recent chats"));
+        all.extend(recent(rows).into_iter().map(|k| Drawn::Row((true, k))));
+        all.push(Drawn::Separator);
+        all.push(Drawn::Title("Chats by topic"));
+    }
     let mut last: Option<u32> = None;
     for (k, r) in rows.iter().enumerate() {
         if r.parent.is_none()
-            && let Some((c, title)) = &r.channel
+            && let Some((c, title)) = &r.topic
             && last != Some(*c)
         {
-            all.push((None, Some(title)));
+            all.push(Drawn::Topic(title));
             last = Some(*c);
         }
-        all.push((Some(k), None));
+        all.push(Drawn::Row((false, k)));
     }
     let height = area.height as usize;
-    let at = app.index(rows).and_then(|i| all.iter().position(|(k, _)| *k == Some(i))).unwrap_or(0);
-    // Keep the heading above the cursor's first row in view.
-    let at_top = if at > 0 && all[at - 1].0.is_none() { at - 1 } else { at };
+    let selectable = positions(rows);
+    let cursor = app.position(rows, &selectable).map(|i| selectable[i]);
+    let at = cursor.and_then(|c| all.iter().position(|d| matches!(d, Drawn::Row(p) if *p == c))).unwrap_or(0);
+    // Keep the headings above the cursor's row in view.
+    let mut at_top = at;
+    while at_top > 0 && !matches!(all[at_top - 1], Drawn::Row(_) | Drawn::Separator) {
+        at_top -= 1;
+    }
     if at_top < app.offset {
         app.offset = at_top;
     } else if height > 0 && at >= app.offset + height {
         app.offset = at + 1 - height;
     }
+    app.offset = app.offset.min(all.len().saturating_sub(height));
     app.list_top = area.y;
     let width = area.width as usize;
-    let shown: Vec<_> = all.iter().skip(app.offset).take(height).collect();
-    app.lines = shown.iter().map(|(k, _)| k.map(|k| rows[k].id)).collect();
+    let shown: Vec<&Drawn> = all.iter().skip(app.offset).take(height).collect();
+    app.lines = shown.iter().map(|d| if let Drawn::Row((r, k)) = d { Some((*r, rows[*k].id)) } else { None }).collect();
+    let cut = |s: String| s.chars().take(width).collect::<String>();
     let lines: Vec<Line> = shown
         .into_iter()
-        .map(|(k, heading)| {
-            let Some(k) = k else {
-                let title: String = format!(" # {}", heading.unwrap_or("")).chars().take(width).collect();
-                return Line::from(Span::styled(title, Style::default().bold()));
+        .map(|d| {
+            let pos = match d {
+                Drawn::Title(t) => return Line::from(Span::styled(cut(t.to_uppercase()), Style::default().bold())),
+                Drawn::Separator => return Line::from(Span::styled("─".repeat(width), Style::default().dark_gray())),
+                Drawn::Topic(t) => return Line::from(Span::styled(cut(format!(" # {t}")), Style::default().bold())),
+                Drawn::Row(pos) => *pos,
             };
-            let r = &rows[*k];
-            let selected = Some(r.id) == app.cursor;
+            let r = &rows[pos.1];
+            let selected = Some(pos) == cursor;
             let lead = if selected { "›" } else { " " };
-            let indent = row_indent(r);
+            let indent = if pos.0 { "  ".to_string() } else { indent(r.level) };
             let usage = r.usage.map(|p| format!(" {p}%")).unwrap_or_default();
             let room = width.saturating_sub(lead.chars().count() + indent.chars().count() + usage.chars().count() + 2);
             let mut title: String = r.title.chars().take(room).collect();
+            if r.title.chars().count() > room && room > 0 {
+                title = title.chars().take(room - 1).chain(['…']).collect();
+            }
             let pad = room.saturating_sub(title.chars().count());
             title.push_str(&" ".repeat(pad));
             let mut style = Style::default();
             if r.state == State::Closed {
                 style = style.dark_gray();
             }
+            // Bold in both lists.
             if r.shown {
                 style = style.add_modifier(Modifier::BOLD);
             }
@@ -623,17 +664,70 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     f.render_widget(Paragraph::new(lines), area);
 }
 
+/// Where a chat went, on one line of the sidebar.
+fn went(id: u32, topic: &str) -> String {
+    let mut short: String = topic.chars().take(20).collect();
+    if short.len() < topic.len() {
+        short.push('…');
+    }
+    format!("{id} → # {short}")
+}
+
+fn load_topics(ctx: &Ctx) -> Result<(Vec<crate::nitty::Nitty>, Topics)> {
+    let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
+    crate::topics::load_synced(&ctx.store, above)
+}
+
+/// The topic typed: its number, else the first whose title holds the text,
+/// ignoring case.
+pub fn find_topic(topics: &Topics, all: &[crate::nitty::Nitty], text: &str) -> Option<u32> {
+    if let Some(c) = text.parse().ok().and_then(|id| topics.get(id)) {
+        return Some(c.id);
+    }
+    let text = text.to_lowercase();
+    let holds = |c: &&crate::topics::Topic| Topics::title(c, all).to_lowercase();
+    let exact = topics.list.iter().find(|c| holds(c) == text);
+    exact.or_else(|| topics.list.iter().find(|c| holds(c).contains(&text))).map(|c| c.id)
+}
+
 /// Does what a key asked for.
 fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
     match action {
         Action::None => {}
         Action::Show(id) => drop(run::show(ctx, id, true)?),
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
-        Action::New { parent, text, harness } => {
-            let n = ctx.store.create(parent, &title_of(&text), &text)?;
+        Action::New { text, harness } => {
+            let n = ctx.store.create(None, &title_of(&text), &text)?;
             app.cursor = Some(n.id);
+            app.in_recent = true;
             run::open(ctx, n.id, Layer { harness, ..Layer::default() })?;
             run::show(ctx, n.id, true)?;
+            let (all, topics) = load_topics(ctx)?;
+            if let Some(c) = topics.of(n.id) {
+                app.status = went(n.id, &Topics::title(c, &all));
+            }
+        }
+        Action::Move { id, to } => {
+            let (all, mut topics) = load_topics(ctx)?;
+            let named = if to.is_empty() {
+                None
+            } else {
+                let Some(c) = find_topic(&topics, &all, &to) else {
+                    app.status = format!("no topic like \"{to}\"");
+                    return Ok(());
+                };
+                Some(c)
+            };
+            let now = topics.move_to(id, named)?;
+            topics.save(&ctx.store)?;
+            if let Some(c) = topics.get(now) {
+                app.status = went(id, &Topics::title(c, &all));
+            }
+        }
+        Action::Rename { topic, title } => {
+            let (_, mut topics) = load_topics(ctx)?;
+            topics.rename(topic, &title)?;
+            topics.save(&ctx.store)?;
         }
         Action::Close(id) => {
             app.status = match run::close(ctx, id, false)? {
@@ -663,9 +757,9 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
 
 pub fn run(ctx: &Ctx) -> Result<()> {
     let mut terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableFocusChange);
+    let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableFocusChange, event::EnableBracketedPaste);
     let result = event_loop(ctx, &mut terminal);
-    let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableFocusChange);
+    let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableFocusChange, event::DisableBracketedPaste);
     ratatui::restore();
     result
 }
@@ -680,10 +774,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut rows = Vec::new();
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
+    let mut boxed = promptbox::Shown::default();
     loop {
         if loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
             match gather(ctx) {
-                Ok(r) if app.browsing(Instant::now()) => rows = keep_order(&rows, r),
                 Ok(r) => rows = r,
                 Err(e) => app.status = format!("{e:#}"),
             }
@@ -696,6 +790,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
             loaded = Some(Instant::now());
             app.settle(&rows);
+            // The window may have been resized.
+            boxed.stale();
             if app.status.is_empty()
                 && let Ok(ids) = crate::shift::waiting_ids(&ctx.store)
                 && let Some((id, budget)) = ids.first()
@@ -708,11 +804,20 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
+        if let Err(e) = boxed.update(ctx, app.cursor) {
+            app.status = format!("{e:#}");
+        }
         let mut action = Action::None;
         if event::poll(Duration::from_millis(100))? {
             match event::read()? {
                 Event::Key(k) => action = app.key(k, &rows, Instant::now()),
-                Event::Mouse(m) if m.kind == MouseEventKind::Down(MouseButton::Left) => action = app.click(m.row, &rows),
+                Event::Mouse(m) => match m.kind {
+                    MouseEventKind::Down(MouseButton::Left) => action = app.click(m.row, &rows),
+                    MouseEventKind::ScrollDown if app.input.is_none() => action = app.step(&rows, 1),
+                    MouseEventKind::ScrollUp if app.input.is_none() => action = app.step(&rows, -1),
+                    _ => {}
+                },
+                Event::Paste(s) => app.paste(&s),
                 Event::FocusGained => app.focused = true,
                 Event::FocusLost => app.focused = false,
                 _ => {}
@@ -759,7 +864,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
 
-    fn item(id: u32, parent: Option<u32>, level: usize, state: State, activity: u64) -> Item {
+    fn item(id: u32, parent: Option<u32>, level: usize, state: State, wrote: u64) -> Item {
         Item {
             id,
             parent,
@@ -768,11 +873,12 @@ mod tests {
             state,
             run: if state == State::Open { Run::Running } else { Run::None },
             has_return: false,
-            activity,
+            wrote,
+            waiting: false,
             shown: false,
             usage: None,
             stats: crate::stats::Row::default(),
-            channel: None,
+            topic: None,
         }
     }
 
@@ -780,46 +886,50 @@ mod tests {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
     }
 
+    fn enter() -> KeyEvent {
+        KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+    }
+
+    fn alt(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT | KeyModifiers::SHIFT)
+    }
+
     fn ids(rows: &[Item]) -> Vec<u32> {
         rows.iter().map(|r| r.id).collect()
     }
 
-    #[test]
-    fn open_before_closed_then_latest_activity_under_each_parent() {
-        let rows = order(vec![
-            item(1, None, 1, State::Open, 10),
-            item(2, None, 1, State::Open, 20),
-            item(3, Some(1), 2, State::Closed, 99),
-            item(4, Some(1), 2, State::Open, 5),
-            item(5, Some(4), 3, State::Proposed, 1),
-            item(6, Some(1), 2, State::Open, 7),
-        ]);
-        assert_eq!(ids(&rows), [2, 1, 6, 4, 5, 3]);
+    fn screen(app: &mut App, rows: &[Item], height: u16) -> Vec<String> {
+        let mut term = Terminal::new(TestBackend::new(30, height)).unwrap();
+        term.draw(|f| draw(f, app, rows, "proj")).unwrap();
+        (0..height).map(|y| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect()).collect()
     }
 
     #[test]
-    fn browsing_keeps_the_order_new_rows_go_below_their_siblings() {
-        let old = order(vec![item(1, None, 1, State::Open, 20), item(2, None, 1, State::Open, 10)]);
-        let fresh = vec![
-            item(1, None, 1, State::Open, 20),
+    fn topics_keep_creation_order_recent_follows_the_users_writing() {
+        let mut items = vec![
+            item(1, None, 1, State::Closed, 10),
             item(2, None, 1, State::Open, 99),
-            item(3, Some(2), 2, State::Open, 99),
-            item(4, None, 1, State::Open, 99),
+            item(3, None, 1, State::Open, 20),
+            item(4, Some(1), 2, State::Open, 50),
+            item(5, Some(1), 2, State::Open, 1),
         ];
-        assert_eq!(ids(&order(fresh.clone())), [4, 2, 3, 1]);
-        assert_eq!(ids(&keep_order(&old, fresh)), [1, 2, 3, 4]);
-        let mut app = App { cursor: Some(1), ..App::default() };
-        let t = Instant::now();
-        assert!(!app.browsing(t));
-        app.key(key('j'), &old, t);
-        assert!(app.browsing(Instant::now()));
-        assert!(!app.browsing(Instant::now() + BROWSING));
+        items[0].topic = Some((1, "rust".into()));
+        items[1].topic = Some((2, "cooking".into()));
+        items[2].topic = Some((1, "rust".into()));
+        let rows = order(items);
+        assert_eq!(ids(&rows), [1, 4, 5, 3, 2], "closed rows stay in place; activity sorts nothing");
+        let recent: Vec<u32> = recent(&rows).into_iter().map(|k| rows[k].id).collect();
+        assert_eq!(recent, [2, 4, 3, 1, 5]);
+        let many: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        assert_eq!(super::recent(&many).len(), RECENT);
     }
 
     #[test]
     fn marks() {
         let mut i = item(1, None, 1, State::Open, 0);
         assert_eq!(i.mark(), "●");
+        i.waiting = true;
+        assert_eq!(i.mark(), "◆");
         i.run = Run::Ended;
         assert_eq!(i.mark(), "◌");
         i.has_return = true;
@@ -829,93 +939,101 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_project_asks_for_the_first_channel() {
+    fn an_empty_project_asks_for_the_first_prompt() {
         let mut app = App::default();
         app.settle(&[]);
-        assert_eq!(app.input.as_ref().map(|i| i.parent), Some(None));
+        assert_eq!(app.input.as_ref().map(|i| i.kind), Some(Kind::Prompt));
         for c in "hello".chars() {
             assert_eq!(app.key(key(c), &[], Instant::now()), Action::None);
         }
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(app.key(enter, &[], Instant::now()), Action::New { parent: None, text: "hello".into(), harness: None });
+        app.paste(" there\r\nfriend");
+        assert_eq!(app.key(enter(), &[], Instant::now()), Action::New { text: "hello there\nfriend".into(), harness: None });
     }
 
     #[test]
-    fn n_makes_a_child_at_any_depth() {
-        let rows = order(vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0), item(3, Some(2), 3, State::Open, 0)]);
+    fn n_is_a_new_prompt_wherever_the_cursor_is() {
+        let rows = order(vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)]);
+        let t = Instant::now();
+        let mut app = App { cursor: Some(2), ..App::default() };
+        app.key(key('n'), &rows, t);
+        assert_eq!(app.input.take().unwrap().kind, Kind::Prompt);
+        app.key(key('N'), &rows, t);
+        assert!(app.input.is_none(), "there is no new topic by hand");
+    }
+
+    #[test]
+    fn m_moves_a_chat_and_r_renames_its_topic() {
+        let mut rows = order(vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)]);
+        rows[0].topic = Some((3, "rust".into()));
+        let t = Instant::now();
         let mut app = App { cursor: Some(1), ..App::default() };
-        app.key(key('n'), &rows, Instant::now());
-        assert_eq!(app.input.take().unwrap().parent, Some(1));
-        app.cursor = Some(3);
-        app.key(key('n'), &rows, Instant::now());
-        assert_eq!(app.input.take().unwrap().parent, Some(3));
-        app.key(key('N'), &rows, Instant::now());
-        assert_eq!(app.input.take().unwrap().parent, None);
+        app.key(key('m'), &rows, t);
+        assert_eq!(app.key(enter(), &rows, t), Action::Move { id: 1, to: String::new() });
+        app.key(key('r'), &rows, t);
+        assert_eq!(app.input.as_ref().unwrap().text, "rust");
+        app.key(key('y'), &rows, t);
+        assert_eq!(app.key(enter(), &rows, t), Action::Rename { topic: 3, title: "rusty".into() });
+        app.cursor = Some(2);
+        app.key(key('m'), &rows, t);
+        assert!(app.input.is_none() && app.status.contains("reply"));
     }
 
     #[test]
     fn x_once_prompts_after_the_double_press_window_x_twice_closes_now() {
-        let rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
+        let rows = vec![item(1, None, 1, State::Open, 0)];
         let t = Instant::now();
         let mut app = App { cursor: Some(1), ..App::default() };
         assert_eq!(app.key(key('x'), &rows, t), Action::None);
-        assert!(app.status.contains("channel"));
-
-        app.cursor = Some(2);
-        assert_eq!(app.key(key('x'), &rows, t), Action::None);
         assert_eq!(app.tick(t + Duration::from_millis(500)), Action::None);
-        assert_eq!(app.tick(t + DOUBLE_PRESS), Action::Close(2));
+        assert_eq!(app.tick(t + DOUBLE_PRESS), Action::Close(1));
 
         assert_eq!(app.key(key('x'), &rows, t), Action::None);
-        assert_eq!(app.key(key('x'), &rows, t + Duration::from_millis(300)), Action::CloseNow(2));
+        assert_eq!(app.key(key('x'), &rows, t + Duration::from_millis(300)), Action::CloseNow(1));
         assert_eq!(app.tick(t + DOUBLE_PRESS * 2), Action::None);
 
         let mut written = rows.clone();
-        written[1].has_return = true;
-        assert_eq!(app.key(key('x'), &written, t), Action::Close(2));
+        written[0].has_return = true;
+        assert_eq!(app.key(key('x'), &written, t), Action::Close(1));
     }
 
     #[test]
-    fn moving_and_continuing() {
-        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Closed, 0)];
+    fn the_cursor_walks_both_lists_and_follows_a_new_shown_nitty() {
+        let mut rows = vec![item(1, None, 1, State::Open, 1), item(2, Some(1), 2, State::Closed, 2)];
+        let t = Instant::now();
         let mut app = App::default();
         app.settle(&rows);
-        assert_eq!(app.cursor, Some(1));
-        assert_eq!(app.key(key('k'), &rows, Instant::now()), Action::None);
-        assert_eq!(app.cursor, Some(1));
-        assert_eq!(app.key(key('j'), &rows, Instant::now()), Action::Preview(2), "moving shows, the focus stays");
-        assert_eq!(app.key(key('j'), &rows, Instant::now()), Action::None, "at the end");
-        assert_eq!(app.cursor, Some(2));
-        rows[1].shown = true;
-        assert_eq!(app.key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE), &rows, Instant::now()), Action::Preview(1));
-        assert_eq!(app.key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE), &rows, Instant::now()), Action::None);
-        assert_eq!(app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE), &rows, Instant::now()), Action::Show(2));
-        assert_eq!(app.key(key('c'), &rows, Instant::now()), Action::None);
+        // Recent: 2, 1. Then by topic: 1, 2.
+        assert_eq!((app.cursor, app.in_recent), (Some(1), true));
+        assert_eq!(app.key(key('k'), &rows, t), Action::Preview(2));
+        assert_eq!(app.key(key('k'), &rows, t), Action::None, "at the top");
+        app.key(key('j'), &rows, t);
+        assert_eq!(app.key(key('j'), &rows, t), Action::None, "the same nitty, in the other list");
+        assert_eq!((app.cursor, app.in_recent), (Some(1), false));
+        assert_eq!(app.key(key('j'), &rows, t), Action::Preview(2));
+        assert_eq!(app.key(key('c'), &rows, t), Action::None);
         rows[1].has_return = true;
-        assert_eq!(app.key(key('c'), &rows, Instant::now()), Action::Continue(2));
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(app.key(enter, &rows, Instant::now()), Action::Show(2));
-    }
+        assert_eq!(app.key(key('c'), &rows, t), Action::Continue(2));
+        assert_eq!(app.key(enter(), &rows, t), Action::Show(2));
 
-    fn alt(c: char) -> KeyEvent {
-        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT | KeyModifiers::SHIFT)
+        rows.push(item(3, Some(1), 2, State::Open, 3));
+        rows[2].shown = true;
+        app.settle(&rows);
+        assert_eq!((app.cursor, app.in_recent), (Some(3), true), "a cut's reply takes the cursor");
+        app.key(key('j'), &rows, t);
+        app.settle(&rows);
+        assert_eq!(app.cursor, Some(2), "and it stays where the user moves it");
     }
 
     #[test]
     fn alt_shift_keys_act_on_the_shown_nitty() {
-        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0), item(3, None, 1, State::Open, 0)];
+        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
         rows[1].shown = true;
         let t = Instant::now();
-        let mut app = App { cursor: Some(3), ..App::default() };
+        let mut app = App { cursor: Some(1), ..App::default() };
 
-        // n: a message under the shown nitty; again, before typing, a channel.
         assert_eq!(app.key(alt('N'), &rows, t), Action::None);
-        assert_eq!(app.cursor, Some(2));
-        assert_eq!(app.input.as_ref().unwrap().parent, Some(2));
-        app.key(alt('N'), &rows, t);
-        assert_eq!(app.input.as_ref().unwrap().parent, None);
-        assert_eq!(app.input.as_ref().unwrap().label, "New channel");
-        // Once typing started, it does nothing; alt never types.
+        assert_eq!(app.input.as_ref().unwrap().kind, Kind::Prompt);
+        // Once typing started, alt never types.
         app.key(key('h'), &rows, t);
         app.key(alt('N'), &rows, t);
         app.key(alt('X'), &rows, t);
@@ -924,61 +1042,46 @@ mod tests {
         // h: the other harness, toggled back to the default before typing.
         assert_eq!(app.key(alt('H'), &rows, t), Action::None);
         assert_eq!(app.input.as_ref().unwrap().harness.as_deref(), Some("claude"));
-        assert_eq!(app.input.as_ref().unwrap().parent, Some(2));
         app.key(alt('H'), &rows, t);
         assert_eq!(app.input.as_ref().unwrap().harness, None);
         app.input = None;
         app.default_harness = "claude".into();
         app.key(alt('H'), &rows, t);
-        assert_eq!(app.input.as_ref().unwrap().harness.as_deref(), Some("pi"));
         app.input.as_mut().unwrap().text.push('x');
-        let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(
-            app.key(enter, &rows, t),
-            Action::New { parent: Some(2), text: "x".into(), harness: Some("pi".into()) }
-        );
+        assert_eq!(app.key(enter(), &rows, t), Action::New { text: "x".into(), harness: Some("pi".into()) });
 
         // x twice, from anywhere, on the shown nitty.
-        app.cursor = Some(3);
+        app.cursor = Some(1);
         assert_eq!(app.key(alt('X'), &rows, t), Action::None);
         assert_eq!(app.key(alt('X'), &rows, t), Action::CloseNow(2));
 
-        // c on the shown nitty.
         rows[1].state = State::Closed;
         rows[1].has_return = true;
         app.cursor = Some(1);
         assert_eq!(app.key(alt('C'), &rows, t), Action::Continue(2));
-        // Other alt keys do nothing.
         assert_eq!(app.key(alt('Q'), &rows, t), Action::None);
     }
 
     #[test]
     fn the_indent_stops_at_three_steps_then_shows_the_depth() {
-        assert_eq!(indent(1), "# ");
-        assert_eq!(indent(2), "  ");
-        assert_eq!(indent(3), "    ");
-        assert_eq!(indent(4), "      ");
+        assert_eq!(indent(1), "  ");
+        assert_eq!(indent(3), "      ");
         assert_eq!(indent(5), "      ↳5 ");
         assert_eq!(indent(17), "      ↳17 ");
-        let rows: Vec<Item> = (1..=5).map(|i| item(i, (i > 1).then(|| i - 1), i as usize, State::Open, 0)).collect();
-        let mut app = App::default();
-        let mut term = Terminal::new(TestBackend::new(30, 10)).unwrap();
-        term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
-        let line: String = (0..30).map(|x| term.backend().buffer()[(x, 5)].symbol().to_string()).collect();
-        assert!(line.starts_with("       ↳5 t5") && line.ends_with('\u{25cf}'), "{line:?}");
     }
 
     #[test]
     fn the_meter_warns_then_marks_the_cut() {
-        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, None, 1, State::Open, 0), item(3, None, 1, State::Open, 0)];
+        let mut rows = vec![item(1, None, 1, State::Open, 3), item(2, None, 1, State::Open, 2), item(3, None, 1, State::Open, 1)];
         rows[0].usage = Some(10);
         rows[1].usage = Some(55);
         rows[2].usage = Some(80);
         let mut app = App { budget: (50, 70), ..App::default() };
-        let mut term = Terminal::new(TestBackend::new(30, 10)).unwrap();
+        let mut term = Terminal::new(TestBackend::new(30, 16)).unwrap();
         term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
         let color = |y: u16| term.backend().buffer()[(26, y)].style().fg;
-        assert_eq!((color(1), color(2), color(3)), (Some(ratatui::style::Color::Reset), Some(ratatui::style::Color::Yellow), Some(ratatui::style::Color::Red)));
+        use ratatui::style::Color::{Red, Reset, Yellow};
+        assert_eq!((color(2), color(3), color(4)), (Some(Reset), Some(Yellow), Some(Red)));
     }
 
     #[test]
@@ -989,62 +1092,41 @@ mod tests {
     }
 
     #[test]
-    fn renders_channels_messages_threads_and_marks() {
-        let mut rows = order(vec![
-            item(1, None, 1, State::Open, 0),
-            item(2, Some(1), 2, State::Open, 0),
-            item(3, Some(2), 3, State::Proposed, 0),
-        ]);
-        rows[1].shown = true;
-        let mut app = App { cursor: Some(2), focused: true, ..App::default() };
-        let mut term = Terminal::new(TestBackend::new(30, 8)).unwrap();
-        term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
-        let line = |y: u16| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
-        assert!(line(0).starts_with('\u{258c}') && line(0).contains("proj"), "{:?}", line(0));
-        assert!(term.backend().buffer()[(29, 0)].style().add_modifier.contains(Modifier::REVERSED), "the title bar is a full-width mark");
-        assert!(line(1).starts_with(" # t1") && line(1).trim_end().ends_with('\u{25cf}'), "{:?}", line(1));
-        assert!(line(2).starts_with("\u{203a}  t2"), "{:?}", line(2));
-        assert!(term.backend().buffer()[(0, 2)].style().add_modifier.contains(Modifier::REVERSED));
-        assert!(line(3).starts_with("     t3") && line(3).trim_end().ends_with('\u{25cb}'), "{:?}", line(3));
-        assert!(line(5).contains("N channel"));
-        assert!(line(7).contains("alt+shift"));
-
-        app.focused = false;
-        term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
-        let line = |y: u16| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
-        assert!(!line(0).contains('\u{258c}'), "no bar without the keyboard: {:?}", line(0));
-        assert!(!term.backend().buffer()[(0, 2)].style().add_modifier.contains(Modifier::REVERSED));
-        assert!(line(2).starts_with('\u{203a}'), "the cursor stays, only the highlight goes");
-    }
-
-    #[test]
-    fn channels_group_their_nitties_under_one_heading() {
+    fn renders_recent_chats_above_the_topics() {
         let mut items = vec![
-            item(1, None, 1, State::Open, 30),
-            item(2, None, 1, State::Open, 20),
-            item(3, None, 1, State::Open, 10),
-            item(4, Some(1), 2, State::Open, 0),
+            item(1, None, 1, State::Open, 1),
+            item(2, Some(1), 2, State::Open, 3),
+            item(3, None, 1, State::Proposed, 2),
         ];
-        items[0].channel = Some((1, "rust".into()));
-        items[1].channel = Some((2, "cooking".into()));
-        items[2].channel = Some((1, "rust".into()));
-        items[3].channel = Some((1, "rust".into()));
-        let rows = order(items);
-        assert_eq!(ids(&rows), [1, 4, 3, 2], "a channel's nitties stay together");
-
-        let mut app = App { cursor: Some(3), ..App::default() };
-        let mut term = Terminal::new(TestBackend::new(30, 12)).unwrap();
+        items[0].topic = Some((1, "rust".into()));
+        items[2].topic = Some((2, "cooking".into()));
+        let mut rows = order(items);
+        rows[1].shown = true;
+        let mut app = App { cursor: Some(2), in_recent: true, focused: true, ..App::default() };
+        let mut term = Terminal::new(TestBackend::new(30, 18)).unwrap();
         term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
         let line = |y: u16| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
-        assert_eq!(line(1).trim_end(), " # rust");
-        assert!(line(2).starts_with("   t1"), "{:?}", line(2));
-        assert!(line(3).starts_with("     t4"), "{:?}", line(3));
-        assert!(line(4).starts_with("›  t3"), "{:?}", line(4));
-        assert_eq!(line(5).trim_end(), " # cooking");
-        assert!(line(6).starts_with("   t2"), "{:?}", line(6));
-
+        let bold = |y: u16| term.backend().buffer()[(3, y)].style().add_modifier.contains(Modifier::BOLD);
+        assert!(line(0).starts_with('\u{258c}') && line(0).contains("proj"), "{:?}", line(0));
+        assert_eq!(line(1).trim_end(), "RECENT CHATS");
+        assert!(line(2).starts_with("\u{203a}  t2"), "{:?}", line(2));
+        assert!(line(3).starts_with("   t3") && line(3).trim_end().ends_with('\u{25cb}'), "{:?}", line(3));
+        assert!(line(4).starts_with("   t1"), "{:?}", line(4));
+        assert!(line(5).starts_with('─'));
+        assert_eq!(line(6).trim_end(), "CHATS BY TOPIC");
+        assert_eq!(line(7).trim_end(), " # rust");
+        assert!(line(8).starts_with("   t1"), "{:?}", line(8));
+        assert!(line(9).starts_with("     t2"), "{:?}", line(9));
+        assert_eq!(line(10).trim_end(), " # cooking");
+        assert!(line(11).starts_with("   t3"), "{:?}", line(11));
+        assert!(bold(2) && bold(9), "the open chat is bold in both lists");
+        assert!(!bold(4) && !bold(8));
+        assert!(line(14).contains("n new prompt"));
         // A click on a heading does nothing; on a row it shows that nitty.
-        assert_eq!(app.click(1, &rows), Action::None);
-        assert_eq!(app.click(6, &rows), Action::Show(2));
+        assert_eq!(app.click(7, &rows), Action::None);
+        assert_eq!(app.click(11, &rows), Action::Show(3));
+        assert!(!app.in_recent);
+        let s = screen(&mut app, &rows, 18);
+        assert!(s[11].starts_with("›  t3"), "{:?}", s[11]);
     }
 }

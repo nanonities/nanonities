@@ -29,21 +29,33 @@ fn shown(env: &Env, id: u32) -> bool {
     env.ctx.tmux.pane_of(id).unwrap().is_some_and(|p| p.id == main_pane(env))
 }
 
-/// Moves the sidebar's cursor (`›`) to the row with `title`. A channel's
-/// heading (` # `) is a line, not a row: the cursor skips it.
+/// Moves the sidebar's cursor (`›`) to the first row with `title` under
+/// "Chats by topic". Headings are lines, not rows: the cursor skips them.
 fn select(env: &Env, title: &str) {
     let side = sidebar(env);
-    let row = |what: &dyn Fn(&str) -> bool| {
-        screen(env, &side).lines().filter(|l| !l.starts_with(" # ")).position(|l| what(l))
+    let rows = || -> (Vec<String>, usize) {
+        let lines: Vec<String> = screen(env, &side).lines().map(String::from).collect();
+        let row = |l: &&String| l.starts_with('›') || l.starts_with("   ");
+        let split = lines.iter().position(|l| l == "CHATS BY TOPIC").unwrap_or(lines.len());
+        let recent = lines[..split].iter().filter(row).count();
+        (lines.iter().filter(row).cloned().collect(), recent)
     };
-    wait_for(&format!("row {title}"), || row(&|l| l.contains(title)).is_some());
-    let at = row(&|l| l.starts_with('›')).expect("a cursor");
-    let to = row(&|l| l.contains(title)).unwrap();
+    let find = || {
+        let (rows, recent) = rows();
+        rows.iter().skip(recent).position(|l| l.contains(title)).map(|i| i + recent)
+    };
+    wait_for(&format!("row {title}"), || find().is_some());
+    let at = rows().0.iter().position(|l| l.starts_with('›')).expect("a cursor");
+    let to = find().unwrap();
     let key = if to > at { "j" } else { "k" };
     for _ in 0..at.abs_diff(to) {
         env.ctx.tmux.keys(&side, &[key]).unwrap();
     }
-    wait_for(&format!("the cursor on {title}"), || row(&|l| l.starts_with('›') && l.contains(title)).is_some());
+    wait_for(&format!("the cursor on {title}"), || find().is_some_and(|i| rows().0[i].starts_with('›')));
+}
+
+fn boxed(env: &Env) -> String {
+    env.ctx.tmux.workspace().unwrap().unwrap().prompt.expect("a prompt box")
 }
 
 fn state(env: &Env, id: u32) -> State {
@@ -60,6 +72,9 @@ fn the_sidebar_drives_the_workspace() {
     // The workspace: the sidebar, 30 columns wide, beside a blank main area;
     // n8s's own settings, with the focus key and no prefix.
     let ws = run::workspace(ctx).unwrap();
+    // The prompt box is across the top, over both.
+    let width = |p: &str| tmux(&env, &["display-message", "-p", "-t", p, "#{pane_width} #{pane_top}"]);
+    assert_eq!(width(&boxed(&env)), "200 0");
     assert_eq!(tmux(&env, &["display-message", "-p", "-t", &ws.sidebar, "#{pane_width}"]), "30");
     let keys = tmux(&env, &["list-keys", "-T", "root"]);
     for k in ["M-s", "M-S-Left", "M-S-Right", "M-S-Up", "M-S-Down", "M-N", "M-X", "M-C", "M-H", "M-S"] {
@@ -67,41 +82,42 @@ fn the_sidebar_drives_the_workspace() {
     }
     // The global keys reach the sidebar as the left pane, the main area as
     // the right one.
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{left}", "#{pane_id}"]), ws.sidebar);
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{right}", "#{pane_id}"]), ws.main);
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{bottom-left}", "#{pane_id}"]), ws.sidebar);
+    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{bottom-right}", "#{pane_id}"]), ws.main);
     assert_eq!(tmux(&env, &["show-options", "-gv", "prefix"]), "None");
     assert_eq!(run::workspace(ctx).unwrap(), ws, "a second call joins the same workspace");
 
-    // First run: what the user types becomes the first channel, started at
-    // once and shown in the main area.
-    wait_for("the first-channel input", || screen(&env, &ws.sidebar).contains("Start a channel"));
+    // First run: what the user types is the first chat, started at once and
+    // shown in the main area, its prompt in the box.
+    wait_for("the first input", || screen(&env, &ws.sidebar).contains("first prompt"));
     t.type_line(&ws.sidebar, "First topic").unwrap();
     wait_for("nitty 1 shown", || store.all().unwrap().len() == 1 && shown(&env, 1));
     wait_for("the fake of 1", || !args(store, 1).is_empty());
     assert!(args(store, 1).last().unwrap().ends_with("\n\nFirst topic"));
     assert_eq!(state(&env, 1), State::Open);
+    wait_for("its prompt in the box", || screen(&env, &boxed(&env)).contains("First topic"));
+    wait_for("where it went", || screen(&env, &ws.sidebar).contains("1 → # First topic"));
 
-    // N: a second channel takes the main area; the first keeps running.
-    t.keys(&ws.sidebar, &["N"]).unwrap();
+    // n: another chat takes the main area; the first keeps running.
+    t.keys(&ws.sidebar, &["n"]).unwrap();
     t.type_line(&ws.sidebar, "Second topic").unwrap();
     wait_for("nitty 2 shown", || store.all().unwrap().len() == 2 && shown(&env, 2));
     assert_eq!(t.live().unwrap().keys().copied().collect::<Vec<_>>(), [1, 2]);
 
-    // Alt+Shift+n, as tmux forwards it: a message under the shown nitty;
-    // twice, a channel instead; esc cancels.
+    // Alt+Shift+n, as tmux forwards it; esc cancels.
     t.keys(&ws.sidebar, &["M-N"]).unwrap();
-    wait_for("the message input", || screen(&env, &ws.sidebar).contains("New message in Second topic"));
-    t.keys(&ws.sidebar, &["M-N"]).unwrap();
-    wait_for("the channel input", || screen(&env, &ws.sidebar).contains("New channel"));
+    wait_for("the input", || screen(&env, &ws.sidebar).contains("New prompt"));
     t.keys(&ws.sidebar, &["Escape"]).unwrap();
-    wait_for("no input", || !screen(&env, &ws.sidebar).contains("New channel"));
+    wait_for("no input", || !screen(&env, &ws.sidebar).contains("New prompt ·"));
 
-    // n: a message in the selected channel.
+    // A long prompt: the box grows to show all of it.
+    let long = format!("A message {}and its end", "with many words ".repeat(30));
     t.keys(&ws.sidebar, &["n"]).unwrap();
-    t.type_line(&ws.sidebar, "A message").unwrap();
+    t.type_line(&ws.sidebar, &long).unwrap();
     wait_for("nitty 3 shown", || store.all().unwrap().len() == 3 && shown(&env, 3));
-    assert_eq!(store.get(3).unwrap().parent(), Some(2));
+    assert_eq!(store.get(3).unwrap().parent(), None, "a new prompt is never a reply");
     wait_for("the fake of 3", || !args(store, 3).is_empty());
+    wait_for("the whole prompt", || screen(&env, &boxed(&env)).contains("and its end"));
 
     // Moving the cursor shows the nitty; the keyboard stays in the sidebar.
     // Enter (or →) gives it the keyboard. The others stay where they were.
@@ -114,34 +130,25 @@ fn the_sidebar_drives_the_workspace() {
     t.keys(&ws.sidebar, &["Right"]).unwrap();
     wait_for("the main area focused", || active(&main_pane(&env)));
     wait_for("the sidebar shows the keyboard left", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| !l.contains('\u{258c}')));
-    // Alt+Shift+↑/↓ from the main area, as tmux forwards it: the next nitty is
+    // Alt+Shift+↑/↓ from the main area, as tmux forwards it: the next chat is
     // shown and keeps the keyboard.
-    let rows = screen(&env, &ws.sidebar);
-    let last = rows.lines().filter(|l| l.starts_with('›') || l.starts_with("   ")).last().unwrap().contains("First topic");
-    let (go, back) = if last { ("Up", "Down") } else { ("Down", "Up") };
-    t.keys(&ws.sidebar, &[go]).unwrap();
+    t.keys(&ws.sidebar, &["Down"]).unwrap();
     wait_for("another nitty shown", || !shown(&env, 1));
     assert!(active(&main_pane(&env)) && !active(&ws.sidebar));
-    t.keys(&ws.sidebar, &[back]).unwrap();
+    t.keys(&ws.sidebar, &["Up"]).unwrap();
     wait_for("nitty 1 back", || shown(&env, 1));
     t.select(&ws.sidebar).unwrap();
     assert_eq!(t.live().unwrap().len(), 3);
 
-    // x on a channel is refused.
-    t.keys(&ws.sidebar, &["x"]).unwrap();
-    wait_for("the refusal", || screen(&env, &ws.sidebar).contains("channel is not closed"));
-
     // x once: after the double-press window, the closing prompt; the return
-    // is written; x again closes. Another nitty took the main area, so the
-    // pane is hidden and is ended.
+    // is written; x again closes. It is in the main area: it shows the card.
     select(&env, "A message");
+    wait_for("3 shown", || shown(&env, 3));
     t.keys(&ws.sidebar, &["x"]).unwrap();
     wait_for("the return of 3", || store.get(3).unwrap().file(RETURN).exists());
     wait_for("the ↩ mark", || screen(&env, &ws.sidebar).lines().any(|l| l.contains("A message") && l.contains('↩')));
-    run::show(ctx, 1, false).unwrap();
     t.keys(&ws.sidebar, &["x"]).unwrap();
     wait_for("3 closed", || state(&env, 3) == State::Closed);
-    wait_for("3's pane ended", || t.pane_of(3).unwrap().is_none());
 
     // Enter on a closed nitty: its card, with its return and a prompt.
     t.keys(&ws.sidebar, &["Enter"]).unwrap();
@@ -206,5 +213,5 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("claude instead of pi", || screen(&env, &again.sidebar).contains("claude"));
     t.type_line(&again.sidebar, "On claude").unwrap();
     wait_for("nitty 5 on claude", || store.get(5).map(|n| n.meta.harness.as_deref() == Some("claude")).unwrap_or(false));
-    assert_eq!(store.get(5).unwrap().parent(), Some(2));
+    assert_eq!(store.get(5).unwrap().parent(), None);
 }

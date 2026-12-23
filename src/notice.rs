@@ -1,7 +1,7 @@
 //! The notice: a running session learns that a shared file changed.
 //!
-//! A nitty watches the project's `AGENTS.md`, its channel's
-//! `nanonities/channels/<id>/AGENTS.md` and the `AGENTS.md` of each of its
+//! A nitty watches the project's `AGENTS.md`, its topic's
+//! `nanonities/topics/<id>/AGENTS.md` and the `AGENTS.md` of each of its
 //! ancestors (Shared knowledge points 5 and 7): never a sibling's, never
 //! its own. `seen.json`, in the nitty's folder, holds the text of each
 //! watched file as the session last saw it. When the user sends the next
@@ -30,7 +30,7 @@ pub const MAX_LINES: usize = 40;
 /// the root first.
 pub fn watched(store: &Store, n: &Nitty) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from(AGENTS)];
-    out.extend(crate::channels::agents_of(store, n));
+    out.extend(crate::topics::agents_of(store, n));
     let mut dir = store.nitties_dir().strip_prefix(&store.root).map(PathBuf::from).unwrap_or_default();
     for a in &n.ancestors {
         dir = dir.join(a.to_string());
@@ -53,7 +53,13 @@ fn current(store: &Store, n: &Nitty) -> Seen {
 
 fn load(n: &Nitty) -> Option<Seen> {
     let text = fs::read_to_string(n.file(SEEN)).ok()?;
-    serde_json::from_str(&text).ok()
+    let seen: Seen = serde_json::from_str(&text).ok()?;
+    // Sessions started when topics were called channels saw the old paths.
+    let renamed = |p: String| match p.strip_prefix("nanonities/channels/") {
+        Some(rest) => format!("nanonities/topics/{rest}"),
+        None => p,
+    };
+    Some(seen.into_iter().map(|(p, t)| (renamed(p), t)).collect())
 }
 
 fn store_seen(n: &Nitty, seen: &Seen) -> Result<()> {
@@ -232,7 +238,7 @@ mod tests {
         let (_d, store) = store();
         let root = store.root.join(AGENTS);
         fs::write(&root, "## A\none\n").unwrap();
-        let ch = store.create(None, "channel", "").unwrap();
+        let ch = store.create(None, "topic", "").unwrap();
         let a = store.create(Some(ch.id), "a", "").unwrap();
         let b = store.create(Some(ch.id), "b", "").unwrap();
         let a2 = store.create(Some(a.id), "a2", "").unwrap();
@@ -262,12 +268,12 @@ mod tests {
         assert!(take(&store, &a2).unwrap().unwrap().contains("+two"));
         assert!(take(&store, &b).unwrap().unwrap().contains("+two"));
 
-        // The channel's file: watched by everyone in the channel.
-        let mut ch = crate::channels::Channels::default();
-        ch.list.push(crate::channels::Channel { id: 2, title: None, nitties: vec![1] });
+        // The topic's file: watched by everyone in the topic.
+        let mut ch = crate::topics::Topics::default();
+        ch.list.push(crate::topics::Topic { id: 2, title: None, nitties: vec![1] });
         ch.save(&store).unwrap();
-        assert_eq!(watched(&store, &b)[1], PathBuf::from("nanonities/channels/2/AGENTS.md"));
-        let file = store.root.join("nanonities/channels/2/AGENTS.md");
+        assert_eq!(watched(&store, &b)[1], PathBuf::from("nanonities/topics/2/AGENTS.md"));
+        let file = store.root.join("nanonities/topics/2/AGENTS.md");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "## n8s\nbuild in worktrees\n").unwrap();
         assert!(take(&store, &a2).unwrap().unwrap().contains("+build in worktrees"));

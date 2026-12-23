@@ -3,13 +3,12 @@
 //! A column of collapsed prompts, one per nitty, flat as in Slack, each
 //! indented by its depth (at most 3 steps, then `↳N`). Enter opens one in
 //! place: it moves flush left at full width under a breadcrumb line
-//! (`# channel › 4 › 9 › 17`) and shows every prompt and reply of its
+//! (`# topic › 4 › 9 › 17`) and shows every prompt and reply of its
 //! session, tool calls folded to one line. Esc or `←` folds it back. One
 //! thread is open at a time. Nothing is sent to any session yet.
 
-use crate::channels::Channels;
+use crate::topics::Topics;
 use crate::nitty::{Nitty, State, Store};
-use crate::sidebar::indent;
 use crate::thread::{self, Entry};
 use anyhow::Result;
 use ratatui::Frame;
@@ -26,28 +25,38 @@ pub struct Row {
     pub level: usize,
     pub title: String,
     pub closed: bool,
-    /// The channel's title, then the ids below it down to this nitty.
+    /// The topic's title, then the ids below it down to this nitty.
     pub crumb: String,
-    /// The title of the channel it is in, on the channel's first row only:
+    /// The title of the topic it is in, on the topic's first row only:
     /// a heading is drawn above it.
     pub heading: Option<String>,
 }
 
-/// Tree order, oldest first, as a conversation reads. With `channels`,
-/// top-level nitties are grouped by channel, oldest channel first, and the
-/// breadcrumb starts at the channel.
-pub fn rows(all: &[Nitty], channels: Option<&Channels>) -> Vec<Row> {
+/// A row's indent: a topic's heading is `# `; at most 3 steps below it,
+/// deeper rows also carry `↳N`, N the depth.
+fn indent(level: usize) -> String {
+    match level {
+        1 => "# ".to_string(),
+        l if l <= 4 => "  ".repeat(l - 1),
+        l => format!("      ↳{l} "),
+    }
+}
+
+/// Tree order, oldest first, as a conversation reads. With `topics`,
+/// top-level nitties are grouped by topic, oldest topic first, and the
+/// breadcrumb starts at the topic.
+pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
     let top_of = |n: &Nitty| n.ancestors.first().copied().unwrap_or(n.id);
-    let channel_of = |n: &Nitty| {
-        channels.and_then(|ch| {
+    let topic_of = |n: &Nitty| {
+        topics.and_then(|ch| {
             let top = top_of(n);
             ch.list.iter().position(|c| c.nitties.contains(&top)).map(|k| (k, &ch.list[k]))
         })
     };
     let mut sorted: Vec<&Nitty> = all.iter().collect();
     sorted.sort_by_key(|n| {
-        // A channel's nitties together, in the order they joined it.
-        let group = channel_of(n).map_or((1, 0, top_of(n)), |(k, c)| {
+        // A topic's nitties together, in the order they joined it.
+        let group = topic_of(n).map_or((1, 0, top_of(n)), |(k, c)| {
             (0, k, c.nitties.iter().position(|t| *t == top_of(n)).unwrap_or(0) as u32)
         });
         (group, [n.ancestors.as_slice(), &[n.id]].concat())
@@ -56,10 +65,10 @@ pub fn rows(all: &[Nitty], channels: Option<&Channels>) -> Vec<Row> {
     sorted
         .iter()
         .map(|n| {
-            let in_channel = channel_of(n);
-            let (mut crumb, heading) = match in_channel {
+            let in_topic = topic_of(n);
+            let (mut crumb, heading) = match in_topic {
                 Some((_, c)) => {
-                    let title = Channels::title(c, all);
+                    let title = Topics::title(c, all);
                     let first = last != Some(c.id);
                     last = Some(c.id);
                     let mut crumb = format!("# {title}");
@@ -70,17 +79,17 @@ pub fn rows(all: &[Nitty], channels: Option<&Channels>) -> Vec<Row> {
                 }
                 None => {
                     last = None;
-                    let channel = top_of(n);
-                    let title = all.iter().find(|c| c.id == channel).map_or(String::new(), |c| c.meta.title.clone());
+                    let topic = top_of(n);
+                    let title = all.iter().find(|c| c.id == topic).map_or(String::new(), |c| c.meta.title.clone());
                     (format!("# {title}"), None)
                 }
             };
-            if in_channel.is_none() {
+            if in_topic.is_none() {
                 for id in n.ancestors.iter().skip(1).copied().chain((n.ancestors.first().is_some()).then_some(n.id)) {
                     crumb.push_str(&format!(" › {id}"));
                 }
             }
-            let level = n.level() + usize::from(in_channel.is_some());
+            let level = n.level() + usize::from(in_topic.is_some());
             Row { id: n.id, level, title: n.meta.title.clone(), closed: n.meta.state == State::Closed, crumb, heading }
         })
         .collect()
@@ -219,8 +228,8 @@ pub fn run(store: &Store, join_above: f32) -> Result<()> {
         while !app.quit {
             if loaded.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let all = store.all()?;
-                let channels = crate::channels::sync(store, &all, join_above).ok();
-                rows = self::rows(&all, channels.as_ref());
+                let topics = crate::topics::sync(store, &all, join_above).ok();
+                rows = self::rows(&all, topics.as_ref());
                 thread = app.open.and_then(|id| all.iter().find(|n| n.id == id)).map(|n| thread::of(&store.root, n)).unwrap_or_default();
                 loaded = Some(Instant::now());
             }
@@ -256,15 +265,15 @@ mod tests {
     fn a_thread_opens_flush_left_under_its_breadcrumb_and_folds_back() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
-        store.create(None, "channel", "").unwrap();
+        store.create(None, "topic", "").unwrap();
         store.create(Some(1), "message", "").unwrap();
         for p in 2..=5 {
             store.create(Some(p), &format!("reply {}", p + 1), "the seed").unwrap();
         }
         let rows = rows(&store.all().unwrap(), None);
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
-        assert_eq!(rows[0].crumb, "# channel");
-        assert_eq!(rows[5].crumb, "# channel › 2 › 3 › 4 › 5 › 6");
+        assert_eq!(rows[0].crumb, "# topic");
+        assert_eq!(rows[5].crumb, "# topic › 2 › 3 › 4 › 5 › 6");
 
         let mut app = App { cursor: 5, ..App::default() };
         let mut term = Terminal::new(TestBackend::new(40, 8)).unwrap();
@@ -276,7 +285,7 @@ mod tests {
         assert_eq!(app.open, Some(6));
         let entries = [Entry::User("the seed".into()), Entry::Tool("Bash: Build it".into()), Entry::Assistant("Done.".into())];
         term.draw(|f| draw(f, &mut app, &rows, &entries)).unwrap();
-        assert_eq!(line(&term, 0).trim_end(), "# channel › 2 › 3 › 4 › 5 › 6");
+        assert_eq!(line(&term, 0).trim_end(), "# topic › 2 › 3 › 4 › 5 › 6");
         let all: String = (1..7).map(|y| line(&term, y)).collect::<Vec<_>>().join("\n");
         assert!(all.contains("› the seed") && all.contains("⚙ Bash: Build it") && all.contains("Done."), "{all}");
         app.key(key(KeyCode::Esc), &rows, 5);
@@ -289,17 +298,17 @@ mod tests {
     }
 
     #[test]
-    fn channels_head_their_nitties_and_start_the_breadcrumb() {
+    fn topics_head_their_nitties_and_start_the_breadcrumb() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         store.create(None, "rust parser", "").unwrap();
         store.create(None, "pasta", "").unwrap();
         store.create(None, "rust lexer", "").unwrap();
         store.create(Some(1), "errors", "").unwrap();
-        let mut ch = Channels::default();
+        let mut ch = Topics::default();
         ch.list = vec![
-            crate::channels::Channel { id: 1, title: None, nitties: vec![1, 3] },
-            crate::channels::Channel { id: 2, title: Some("Food".into()), nitties: vec![2] },
+            crate::topics::Topic { id: 1, title: None, nitties: vec![1, 3] },
+            crate::topics::Topic { id: 2, title: Some("Food".into()), nitties: vec![2] },
         ];
         let rows = rows(&store.all().unwrap(), Some(&ch));
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 4, 3, 2]);

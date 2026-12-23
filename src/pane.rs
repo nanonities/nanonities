@@ -9,6 +9,7 @@
 use crate::config::Layer;
 use crate::harness::Spec;
 use crate::nitty::{Nitty, State};
+use crate::promptbox;
 use crate::run::{self, Ctx};
 use crate::tmux::STATE;
 use anyhow::Result;
@@ -61,11 +62,15 @@ pub fn card(n: &Nitty) -> String {
         State::Open => "open, its session is not running",
         State::Closed => "closed",
     };
-    let mut out = format!("\x1b[1m{}\x1b[0m\nnitty {} · {state}", n.meta.title, n.id);
+    // The whole prompt: the cut title is for the sidebar only.
+    let mut out = format!("\x1b[1mchat {}\x1b[0m · {state}", n.id);
     if let Some(h) = &n.meta.harness {
         out.push_str(&format!(" · {h}"));
     }
     out.push_str("\n\n");
+    if n.meta.state != State::Proposed {
+        out.push_str(&format!("Prompt:\n{}\n\n", promptbox::prompt_of(n)));
+    }
     match (n.meta.state, n.read_return().ok().flatten()) {
         (State::Proposed, _) => out.push_str(&format!("Seed:\n{}\n", n.seed)),
         (State::Closed, Some(ret)) => out.push_str(&format!("Return:\n{ret}\n")),
@@ -128,7 +133,7 @@ fn draw(line: &str) {
 
 /// The main area when no nitty is shown.
 fn blank() -> Result<()> {
-    print!("\x1b[2J\x1b[H\x1b[2mNo nitty shown.\r\nIn the sidebar: N a new channel, Enter shows the selected nitty.\x1b[0m");
+    print!("\x1b[2J\x1b[H\x1b[2mNo nitty shown.\r\nIn the sidebar: n a new prompt, Enter shows the selected chat.\x1b[0m");
     let _ = stdout().flush();
     terminal::enable_raw_mode()?;
     loop {
@@ -172,10 +177,10 @@ mod tests {
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "Topic", "Do the thing.").unwrap();
         let c = card(&n);
-        assert!(c.contains("nitty 1 · proposed") && c.ends_with("Seed:\nDo the thing.\n"), "{c}");
+        assert!(c.contains("chat 1\x1b[0m · proposed") && c.ends_with("Seed:\nDo the thing.\n"), "{c}");
         store.start(1, "S", "pi", None).unwrap();
         std::fs::write(n.file(crate::nitty::RETURN), "- Decided: x").unwrap();
         let c = card(&store.close(1).unwrap());
-        assert!(c.contains("nitty 1 · closed · pi") && c.ends_with("Return:\n- Decided: x\n"), "{c}");
+        assert!(c.contains("chat 1\x1b[0m · closed · pi") && c.contains("Prompt:\nDo the thing.") && c.ends_with("Return:\n- Decided: x\n"), "{c}");
     }
 }
