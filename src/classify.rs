@@ -3,8 +3,10 @@
 //! The score is the cosine of `minishlab/blink-8M` embeddings: the new
 //! line against the title plus a window of recent user lines. A short
 //! line is not classified. A score under `same_above` offers the cut,
-//! including an unsure one. The numbers are starting values, not a
-//! measurement (config `[shift]`).
+//! including an unsure one, unless the line answers the session's last
+//! reply: by a point's number, by a yes or no to its question, or by a
+//! score of `answer_above` against one of its lines. The numbers are
+//! starting values (config `[shift]`).
 
 use crate::config::ShiftCfg;
 use anyhow::{Context, Result};
@@ -117,6 +119,39 @@ pub fn numbers(text: &str) -> Vec<u32> {
 pub fn is_answer(message: &str, reply: &str) -> bool {
     let points = points(reply);
     !points.is_empty() && numbers(message).iter().any(|n| points.contains(n))
+}
+
+/// The openings that say yes or no. "ok" is not one: it often only
+/// acknowledges, before a new subject.
+const YES_NO: &[&str] = &["y", "yes", "yeah", "yep", "n", "no", "nope", "agree", "agreed", "confirm", "confirmed"];
+
+/// Whether `message` opens with a yes or a no ("y, build it", "I agree
+/// with 2") and `reply` asked a question. Such a line is never cut.
+pub fn is_yes_no(message: &str, reply: &str) -> bool {
+    let mut words = message.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase);
+    let mut first = words.next().unwrap_or_default();
+    if first == "i" {
+        first = words.next().unwrap_or_default();
+    }
+    YES_NO.contains(&first.as_str()) && asks(reply)
+}
+
+/// Whether `reply` holds a question: a `?` that ends a word, so not one
+/// inside a URL.
+fn asks(reply: &str) -> bool {
+    reply.split_whitespace().any(|w| w.trim_end_matches(['*', '_', ')', '"', '\'', '`']).ends_with('?'))
+}
+
+/// The best cosine of `message` against the lines of `reply`, one by one:
+/// a long reply as a whole blurs the line that was answered. Lines under
+/// `min_words` are left out; 0 when none is left.
+pub fn reply_score(message: &str, reply: &str, min_words: usize) -> Result<f32> {
+    let lines: Vec<String> =
+        reply.lines().map(str::trim).filter(|l| words(l) >= min_words).map(str::to_string).collect();
+    if lines.is_empty() {
+        return Ok(0.0);
+    }
+    Ok(scores(message, &lines)?.into_iter().fold(0.0, f32::max))
 }
 
 pub fn words(text: &str) -> usize {
@@ -250,6 +285,20 @@ mod tests {
         assert!(!is_answer("start building 10", "no numbered points, only 10 words"));
         assert!(!is_answer("let us talk about 7 things", reply));
         assert_eq!(numbers("4. a, (8), 10, 0.55 1,000 v2 x_3 12ms 7"), [4, 8, 10, 7]);
+    }
+
+    #[test]
+    fn a_yes_or_no_to_a_question_is_an_answer() {
+        let reply = "It is not built.\n\n**Shall I build it here?**";
+        for m in ["y. also in parallel on a new nitty", "Yes, merge it into main", "I agree with all your thoughts", "no, drop the rest of it"] {
+            assert!(is_yes_no(m, reply), "{m}");
+        }
+        assert!(is_yes_no("I confirm all, write them", "Do you confirm? If so, I'll write."));
+        assert!(!is_yes_no("ok now plan the holiday trip", reply));
+        assert!(!is_yes_no("I want a status bar", reply));
+        assert!(!is_yes_no("yesterday the build broke again", reply));
+        assert!(!is_yes_no("yes, now plan the holiday trip", "Done. See https://a.b/c?d=1 for more."));
+        assert!(!is_yes_no("", reply));
     }
 
     #[test]
