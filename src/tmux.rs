@@ -1,10 +1,10 @@
 //! tmux: n8s's own server, one session per project, one pane per nitty.
 //!
 //! n8s only sends tmux commands. The `workspace` window holds the sidebar
-//! on the left and the main area on the right; every other nitty's pane
+//! on the left and the main area on the right, under the timeline; every other nitty's pane
 //! waits in a hidden window of its own. A pane carries its nitty's id in
 //! the pane option `@n8s`, its role in `@n8s_role` (sidebar, prompt,
-//! nitty, or blank: the new prompt)
+//! timeline, nitty, or blank: the new prompt)
 //! and, for a nitty, `@n8s_state` (running, ended, card). Which nitties are
 //! live is read from tmux each time, never stored.
 
@@ -22,6 +22,9 @@ pub const SERVER: &str = "n8s";
 pub const SOCKET_ENV: &str = "N8S_TMUX_SOCKET";
 pub const WORKSPACE: &str = "workspace";
 pub const SIDEBAR_WIDTH: u16 = 30;
+/// The timeline's share of the right side. A starting value; the border
+/// between it and the main area can be dragged.
+pub const TIMELINE_HEIGHT: &str = "50%";
 
 pub const ID: &str = "@n8s";
 pub const ROLE: &str = "@n8s_role";
@@ -70,6 +73,8 @@ pub struct Workspace {
     pub sidebar: String,
     pub main: String,
     pub prompt: Option<String>,
+    /// The timeline, above the main area.
+    pub timeline: Option<String>,
 }
 
 impl Tmux {
@@ -170,11 +175,12 @@ impl Tmux {
         let panes = self.panes()?;
         let Some(sidebar) = panes.iter().find(|p| p.role == "sidebar") else { return Ok(None) };
         let here = || panes.iter().filter(|p| p.window == sidebar.window && p.id != sidebar.id);
-        let Some(main) = here().find(|p| p.role != "prompt") else {
+        let Some(main) = here().find(|p| p.role != "prompt" && p.role != "timeline") else {
             return Ok(None);
         };
-        let prompt = here().find(|p| p.role == "prompt").map(|p| p.id.clone());
-        Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone(), prompt }))
+        let with = |role: &str| here().find(|p| p.role == role).map(|p| p.id.clone());
+        let (prompt, timeline) = (with("prompt"), with("timeline"));
+        Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone(), prompt, timeline }))
     }
 
     /// The window's width and height, and the pane's height.
@@ -190,9 +196,9 @@ impl Tmux {
     }
 
     /// Creates the session and its workspace window, or repairs them: a
-    /// missing or dead sidebar, a missing main area or prompt box. Sources
+    /// missing or dead sidebar, a missing main area, prompt box or timeline. Sources
     /// `conf` each time, written to `conf_path`.
-    pub fn ensure_workspace(&self, cwd: &Path, sidebar: &[String], blank: &[String], prompt: &[String], env: &[(String, String)], conf: (&Path, &str)) -> Result<Workspace> {
+    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, prompt, timeline]: [&[String]; 4], env: &[(String, String)], conf: (&Path, &str)) -> Result<Workspace> {
         let cwd = cwd.display().to_string();
         let with = |mut args: Vec<String>, argv: &[String]| {
             for (k, v) in env {
@@ -227,7 +233,10 @@ impl Tmux {
             }
         };
         if self.workspace()?.is_none() {
-            let args = vec!["split-window", "-h", "-d", "-t", &sidebar_pane, "-c", &cwd, "-P", "-F", "#{pane_id}"];
+            // Back in its place: under the timeline, when that is still there.
+            let above = panes.iter().find(|p| p.role == "timeline").map(|p| p.id.as_str());
+            let (way, at) = above.map_or(("-h", sidebar_pane.as_str()), |t| ("-v", t));
+            let args = vec!["split-window", way, "-d", "-t", at, "-c", &cwd, "-P", "-F", "#{pane_id}"];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), blank))?;
             self.set(&pane, ROLE, "blank")?;
         }
@@ -236,6 +245,11 @@ impl Tmux {
             let args = vec!["split-window", "-v", "-b", "-f", "-d", "-l", "3", "-t", &sidebar_pane, "-c", &cwd, "-P", "-F", "#{pane_id}"];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), prompt))?;
             self.set(&pane, ROLE, "prompt")?;
+        }
+        if let Some(w) = self.workspace()?.filter(|w| w.timeline.is_none()) {
+            let args = vec!["split-window", "-v", "-b", "-d", "-l", TIMELINE_HEIGHT, "-t", &w.main, "-c", &cwd, "-P", "-F", "#{pane_id}"];
+            let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), timeline))?;
+            self.set(&pane, ROLE, "timeline")?;
         }
         let width = SIDEBAR_WIDTH.to_string();
         self.run(&["resize-pane", "-t", &sidebar_pane, "-x", &width])?;
@@ -355,6 +369,22 @@ impl Tmux {
         self.run(&["send-keys", "-t", pane, "-l", text])?;
         self.run(&["send-keys", "-t", pane, "Enter"])?;
         Ok(())
+    }
+
+    /// Types `text` into the pane as it is, without Enter.
+    pub fn literal(&self, pane: &str, text: &str) -> Result<()> {
+        // tmux takes a `;` that ends an argument as its own separator.
+        let text = match text.strip_suffix(';') {
+            Some(t) => format!("{t}\\;"),
+            None => text.to_string(),
+        };
+        self.run(&["send-keys", "-t", pane, "-l", "--", &text]).map(drop)
+    }
+
+    /// Pastes `text` into the pane, bracketed if its program asked for it.
+    pub fn paste(&self, pane: &str, text: &str) -> Result<()> {
+        self.run(&["set-buffer", "-b", "n8s", "--", text])?;
+        self.run(&["paste-buffer", "-p", "-d", "-b", "n8s", "-t", pane]).map(drop)
     }
 
     /// Sends tmux key names (`Enter`, `M-s`, `j`) to a pane.

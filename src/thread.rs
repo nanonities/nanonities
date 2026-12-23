@@ -16,12 +16,18 @@ pub enum Entry {
 /// The entries of a claude transcript (JSONL), in order: not subagents,
 /// not meta entries or slash commands, not tool results.
 pub fn claude(transcript: &str) -> Vec<Entry> {
+    claude_timed(transcript).into_iter().map(|(_, e)| e).collect()
+}
+
+/// The same, each entry with its time (RFC 3339, UTC, as written).
+pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
     let mut out = Vec::new();
     for line in transcript.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
         if v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
             continue;
         }
+        let at = v["timestamp"].as_str().unwrap_or_default();
         let content = &v["message"]["content"];
         match v["type"].as_str() {
             Some("user") => {
@@ -33,8 +39,8 @@ pub fn claude(transcript: &str) -> Vec<Entry> {
                     _ => continue,
                 };
                 let t = text.trim();
-                if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") {
-                    out.push(Entry::User(t.to_string()));
+                if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !t.starts_with("<task-notification") {
+                    out.push((at.to_string(), Entry::User(t.to_string())));
                 }
             }
             Some("assistant") => {
@@ -42,10 +48,10 @@ pub fn claude(transcript: &str) -> Vec<Entry> {
                     match b["type"].as_str() {
                         Some("text") => {
                             if let Some(t) = b["text"].as_str().map(str::trim).filter(|t| !t.is_empty()) {
-                                out.push(Entry::Assistant(t.to_string()));
+                                out.push((at.to_string(), Entry::Assistant(t.to_string())));
                             }
                         }
-                        Some("tool_use") => out.push(Entry::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["input"]))),
+                        Some("tool_use") => out.push((at.to_string(), Entry::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["input"])))),
                         _ => {}
                     }
                 }
@@ -54,6 +60,55 @@ pub fn claude(transcript: &str) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// The entries of a pi transcript (JSONL), in order, each with its time:
+/// not the system prompt, not thinking, not tool results.
+pub fn pi_timed(transcript: &str) -> Vec<(String, Entry)> {
+    let mut out = Vec::new();
+    for line in transcript.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        if v["type"] != "message" {
+            continue;
+        }
+        let at = v["timestamp"].as_str().unwrap_or_default();
+        let content = &v["message"]["content"];
+        let text = |t: &str| Some(t.trim().to_string()).filter(|t| !t.is_empty());
+        match v["message"]["role"].as_str() {
+            Some("user") => {
+                let t = match content {
+                    serde_json::Value::String(s) => s.clone(),
+                    _ => content.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                };
+                out.extend(text(&t).map(|t| (at.to_string(), Entry::User(t))));
+            }
+            Some("assistant") => {
+                for b in content.as_array().into_iter().flatten() {
+                    let entry = match b["type"].as_str() {
+                        Some("text") => b["text"].as_str().and_then(text).map(Entry::Assistant),
+                        Some("toolCall") => Some(Entry::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["arguments"]))),
+                        _ => None,
+                    };
+                    out.extend(entry.map(|e| (at.to_string(), e)));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Where pi keeps a session's transcript: `<agent dir>/sessions/--<cwd with
+/// '-' for '/'>--/<time>_<session>.jsonl`.
+pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
+    let agent = match std::env::var_os("PI_CODING_AGENT_DIR") {
+        Some(d) => std::path::PathBuf::from(d),
+        None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".pi/agent"),
+    };
+    let folder = format!("--{}--", cwd.to_string_lossy().trim_start_matches('/').replace('/', "-"));
+    let end = format!("_{session}.jsonl");
+    let files = std::fs::read_dir(agent.join("sessions").join(folder)).ok()?;
+    files.flatten().find(|f| f.file_name().to_string_lossy().ends_with(&end)).map(|f| f.path())
 }
 
 /// `Bash: Build and run unit tests`, `Read: src/main.rs`.
@@ -90,6 +145,23 @@ pub fn of(root: &Path, n: &Nitty) -> Vec<Entry> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pi_entries_carry_their_time() {
+        let t = [
+            r#"{"type":"session","id":"S","timestamp":"T0"}"#,
+            r#"{"type":"message","timestamp":"T1","message":{"role":"system","content":""}}"#,
+            r#"{"type":"message","timestamp":"T2","message":{"role":"user","content":[{"type":"text","text":"look"}]}}"#,
+            r#"{"type":"message","timestamp":"T3","message":{"role":"assistant","content":[{"type":"thinking","thinking":"hm"},{"type":"text","text":"Yes."},{"type":"toolCall","name":"bash","arguments":{"command":"ls"}}]}}"#,
+            r#"{"type":"message","timestamp":"T4","message":{"role":"toolResult","content":[{"type":"text","text":"a"}]}}"#,
+        ]
+        .join("\n");
+        let at = |t: &str, e| (t.to_string(), e);
+        assert_eq!(
+            pi_timed(&t),
+            [at("T2", Entry::User("look".into())), at("T3", Entry::Assistant("Yes.".into())), at("T3", Entry::Tool("bash: ls".into()))]
+        );
+    }
 
     #[test]
     fn prompts_replies_and_folded_tools_in_order() {

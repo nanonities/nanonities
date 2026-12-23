@@ -17,5 +17,6 @@ pub mod pane;
 pub mod promptbox;
 pub mod run;
 pub mod sidebar;
+pub mod timeline;
 pub mod tmux;
 pub mod usage;

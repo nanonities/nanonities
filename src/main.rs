@@ -82,6 +82,9 @@ enum Cmd {
     /// The full prompt of the selected chat, above the workspace.
     #[command(hide = true)]
     PromptBox,
+    /// Every chat in one scroll, above the main area.
+    #[command(hide = true)]
+    Timeline,
     /// The notice for the line about to be sent: what changed in the shared
     /// files since nitty `id` last saw them. The pi hook calls it with the
     /// line on stdin; prints nothing when nothing changed.
@@ -221,6 +224,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::PromptBox => nanonities::promptbox::run(&Store::find(&cwd)?)?,
+        Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Notice { id } => {
             let store = Store::find(&cwd)?;
             let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
