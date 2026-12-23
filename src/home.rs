@@ -16,12 +16,13 @@
 
 use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
-use crate::headless::{self, Sent, Target};
+use crate::headless::{self, CONFIRM, Sent, Target, Told};
 use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
 use crate::prompt::wrap;
 use crate::run::{self, Ctx};
 use crate::thread::Entry;
-use crate::timeline::{self, Chat, Doing, Reader, Turn, clean};
+use crate::sidebar::HINT;
+use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
 use crate::topics::Topics;
 use anyhow::Result;
 use ratatui::Frame;
@@ -35,6 +36,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::rc::Rc;
 use std::sync::mpsc::{self, Receiver};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -58,6 +60,8 @@ enum Act {
     Aim(u32),
     /// The same; the keyboard stays where it is.
     Step(u32),
+    /// A `✕`: closes the chat.
+    Close(u32),
 }
 
 /// What a click on a line above the input does.
@@ -91,6 +95,11 @@ pub struct Home {
     known: BTreeMap<u32, Known>,
     usage: HashMap<u32, u8>,
     status: String,
+    /// What a close or an Alt+Shift key came to, from either pane, until the
+    /// next key or click here.
+    report: Option<(Told, Instant)>,
+    /// The `✕` of the input box, and the chat it closes.
+    cross: Option<(Rect, u32)>,
     /// The ask on screen, since when, and the replies to its first questions.
     asked: Option<(String, Instant, Vec<String>)>,
     /// Answered, and not taken off by the driver yet.
@@ -349,11 +358,27 @@ impl Home {
     fn set(&mut self, t: Target) {
         self.target = Some(t);
         self.status.clear();
+        self.report = None;
         if let Target::Chat(id) = t {
             self.app.go_to(id);
         } else {
             self.app.follow = true;
         }
+    }
+
+    /// Something was told, here or in the left pane.
+    fn reported(&mut self, told: Told, now: Instant) {
+        if let Told::Closed(id) = told {
+            self.app.fold(id);
+        }
+        self.report = Some((told, now));
+    }
+
+    /// The chat whose `✕` is there, on its heading or on the input box.
+    fn cross(&self, x: u16, y: u16) -> Option<u32> {
+        let boxed = self.cross.filter(|(at, _)| at.contains((x, y).into())).map(|c| c.1);
+        // Under the full text, the timeline's headings are not on screen.
+        boxed.or_else(|| self.app.cross(x, y).filter(|_| !self.reading()))
     }
 
     /// Alt+Shift+↑/↓: to the chat above or below, as the timeline has them.
@@ -367,6 +392,7 @@ impl Home {
     /// A line leaves the input: every chat folds but the one it is for.
     fn sent(&mut self) {
         self.sending = true;
+        self.report = None;
         self.status = "…".into();
         self.app.fold_all_but(if let Target::Chat(id) = self.aim() { Some(id) } else { None });
         self.app.follow = true;
@@ -410,6 +436,7 @@ impl Home {
         if k.kind == KeyEventKind::Release {
             return Act::None;
         }
+        self.report = None;
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         let permission = self.permission().is_some();
         match k.code {
@@ -477,6 +504,9 @@ impl Home {
             MouseEventKind::ScrollDown => self.scroll(WHEEL),
             MouseEventKind::Drag(MouseButton::Left) => drop(self.app.drag(m.row)),
             MouseEventKind::Up(_) => self.app.release(),
+            MouseEventKind::Down(MouseButton::Left) if self.cross(m.column, m.row).is_some() => {
+                return self.cross(m.column, m.row).map_or(Act::None, Act::Close);
+            }
             MouseEventKind::Down(MouseButton::Left) => match self.ask_rows.iter().find(|(y, _)| *y == m.row).cloned() {
                 Some((_, Hit::Answer(answer))) => return self.answer(answer, now),
                 Some((_, Hit::Full)) => self.toggle_full(),
@@ -496,6 +526,7 @@ impl Home {
         let Some(id) = self.app.click(y) else { return Act::None };
         self.target = Some(Target::Chat(id));
         self.status.clear();
+        self.report = None;
         Act::Aim(id)
     }
 
@@ -590,6 +621,12 @@ impl Home {
 
     /// The line under the input: what just happened, else what waits.
     fn told(&self) -> String {
+        // "Again" holds only as long as it would be taken.
+        if let Some((told, at)) = &self.report
+            && !(matches!(told, Told::Running(_)) && at.elapsed() >= CONFIRM)
+        {
+            return told.says();
+        }
         if !self.status.is_empty() {
             return self.status.clone();
         }
@@ -646,8 +683,15 @@ impl Home {
             .map(|(i, l)| Line::from(format!(" {} {l}", if i == 0 { ">" } else { " " })))
             .collect();
         let edge = if self.editor.focused { Style::default().fg(Color::Cyan) } else { Style::default().dark_gray() };
-        let title: String = self.title(harnesses).chars().take(width.saturating_sub(4)).collect();
-        let block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title(title);
+        // A proposal has nothing to close.
+        let closes = self.chat().filter(|k| k.nitty.meta.state != State::Proposed).map(|k| k.nitty.id);
+        self.cross = closes.map(|id| (Rect::new(input.right().saturating_sub(CROSS_WIDTH + 1), input.y, CROSS_WIDTH, 1), id));
+        let room = width.saturating_sub(4 + if closes.is_some() { usize::from(CROSS_WIDTH) } else { 0 });
+        let title: String = self.title(harnesses).chars().take(room).collect();
+        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title(title);
+        if closes.is_some() {
+            block = block.title(Line::from(CROSS).right_aligned());
+        }
         f.render_widget(Paragraph::new(body).block(block), input);
 
         let below = match &self.full {
@@ -658,10 +702,7 @@ impl Home {
         let wide = more.chars().count() as u16;
         let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(wide)]).areas(foot);
         let told = self.told();
-        let hint = match self.aim() {
-            Target::New { other } => format!("↵ start   alt+↵ new line   alt+shift+h: {} instead", if other { harnesses.0 } else { harnesses.1 }),
-            _ => "↵ send   alt+↵ new line   alt+shift+↑↓: other chats   alt+shift+r: its own screen".to_string(),
-        };
+        let hint = format!("{}   ↵ send  alt+↵ new line", HINT.join("  "));
         let line = if told.is_empty() { Line::from(hint).dark_gray() } else { Line::from(told.replace('\n', " ")).yellow() };
         f.render_widget(Paragraph::new(line), left);
         f.render_widget(Paragraph::new(more).yellow(), right);
@@ -681,6 +722,17 @@ fn send(store: &Store, t: Target, text: String) -> Way {
         let _ = tx.send((text, sent));
     });
     rx
+}
+
+/// Ending the process takes a moment: not on the thread that draws. What
+/// came of it is told as for a close asked in the left pane.
+fn close(store: &Store, id: u32) -> JoinHandle<()> {
+    let root = store.root.clone();
+    std::thread::spawn(move || {
+        if let Ok(ctx) = Ctx::new(Store { root }) {
+            headless::ask_close(&ctx, id);
+        }
+    })
 }
 
 pub fn run(ctx: &Ctx) -> Result<()> {
@@ -705,7 +757,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut told: Option<Target> = None;
     let mut loaded: Option<Instant> = None;
     let mut way: Option<Way> = None;
+    let mut closing: Option<JoinHandle<()>> = None;
+    let mut heard = headless::last_told(&ctx.store).map(|t| t.0);
     loop {
+        // Before the target, which a close writes first.
+        let news = headless::last_told(&ctx.store).filter(|t| Some(&t.0) != heard.as_ref());
         let now = headless::target(&ctx.store);
         let moved = now != told;
         // Chosen here: it is in its place already.
@@ -714,7 +770,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             told = now;
             home.target = now;
         }
-        if moved || loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
+        if moved || news.is_some() || loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
             // A failed read shows the last one; the next may succeed.
             let _ = home.load(ctx, &mut reader);
             loaded = Some(Instant::now());
@@ -723,6 +779,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         }
         if moved && !here && let Some(t) = now {
             home.set(t);
+        }
+        if let Some((at, told)) = news {
+            heard = Some(at);
+            home.reported(told, Instant::now());
         }
         if let Some((text, sent)) = way.as_ref().and_then(|w| w.try_recv().ok()) {
             way = None;
@@ -775,6 +835,12 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 // A chat with a screen of its own is shown there.
                 Act::Aim(id) => run::show(ctx, id, true).map(drop),
                 Act::Step(id) => run::show(ctx, id, false).map(drop),
+                Act::Close(id) => {
+                    if closing.as_ref().is_none_or(JoinHandle::is_finished) {
+                        closing = Some(close(&ctx.store, id));
+                    }
+                    Ok(())
+                }
             };
             if let Err(e) = done {
                 home.status = format!("{e:#}");
@@ -1027,6 +1093,43 @@ mod tests {
         h.sent();
         h.poll(true);
         assert!(h.app.open.is_empty() && screen(&mut h).contains("◆ 3 · prompt 3"));
+    }
+
+    #[test]
+    fn a_cross_on_the_box_and_on_open_headings_closes() {
+        let (mut h, _d) = three(Live::default());
+        h.set(Target::Chat(2));
+        let s = screen(&mut h);
+        let at = |s: &str| -> Vec<(u16, u16)> {
+            s.lines().enumerate().filter_map(|(y, l)| Some((l.chars().position(|c| c == '✕')? as u16, y as u16))).collect()
+        };
+        // The headings of 2 and 3, and the box; 1 is folded.
+        let all = at(&s);
+        assert_eq!(all.iter().map(|&(x, y)| h.cross(x, y)).collect::<Vec<_>>(), [Some(2), Some(3), Some(2)], "{s}");
+        let (_, y) = all[1];
+        assert_eq!((h.cross(5, y), h.click(y)), (None, Act::Aim(3)), "elsewhere, a heading still aims the input");
+
+        // 3 closed: its line, and a new prompt, whose box has no ✕.
+        h.known.get_mut(&3).unwrap().nitty.meta.state = State::Closed;
+        h.set(Target::New { other: false });
+        h.poll(true);
+        h.reported(Told::Closed(3), Instant::now());
+        h.poll(true);
+        let s = screen(&mut h);
+        assert_eq!(h.aim(), Target::New { other: false });
+        assert!(s.contains("  3 · prompt 3") && !s.contains("reply 3") && s.contains("3 closed"), "{s}");
+        assert_eq!(at(&s).len(), 1, "only 2 is open: {s}");
+        // The next key takes the report off; both sides have the same hint.
+        press(&mut h, 'a', KeyModifiers::NONE);
+        assert!(screen(&mut h).contains("alt+shift: n new  x close  c continue"));
+        // Aimed at again, it opens and can be written in.
+        h.set(Target::Chat(3));
+        assert!(screen(&mut h).contains("closed, writing reopens it"));
+        // "Again" goes away when it would no longer cut the turn.
+        h.reported(Told::Running(1), Instant::now());
+        assert!(screen(&mut h).contains("1: a turn is running: again to cut it and close"));
+        h.report = Instant::now().checked_sub(CONFIRM).map(|t| (Told::Running(1), t));
+        assert!(!screen(&mut h).contains("again to cut"));
     }
 
     #[test]

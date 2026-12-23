@@ -15,11 +15,12 @@ use crate::drive::{self, INBOX, LIVE, Live, Request};
 pub use crate::drive::driven;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, State, Store, WAITING};
-use crate::run::{self, Ctx, Opened};
+use crate::run::{self, Closed, Ctx, Opened};
 use crate::shift;
 use crate::thread::{self, Entry};
 use crate::tmux::{BUILD, ID, Pane, ROLE, STATE, Workspace, build_of};
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -31,6 +32,13 @@ pub const HOME: &str = "home";
 const TARGET: &str = "target";
 /// How long a process may take to start or to end.
 const PATIENCE: Duration = Duration::from_secs(5);
+/// While a turn runs, asked again within this, a close cuts it.
+pub const CONFIRM: Duration = Duration::from_secs(3);
+/// The chat whose close was asked for while its turn ran; the file's time is
+/// when.
+const ASKED: &str = "close-asked";
+/// The last thing the line under the input has to say.
+const TOLD: &str = "told.json";
 
 /// Where the input's next line goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,15 +209,104 @@ pub fn close(ctx: &Ctx, n: &Nitty) -> Result<()> {
     Ok(())
 }
 
+/// What the line under the input tells, whichever pane or key asked.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Told {
+    /// The chat closed: it folds.
+    Closed(u32),
+    /// Its turn runs: asked again within [`CONFIRM`], it is cut.
+    Running(u32),
+    Note(String),
+}
+
+impl Told {
+    pub fn says(&self) -> String {
+        match self {
+            Told::Closed(id) => format!("{id} closed"),
+            Told::Running(id) => format!("{id}: a turn is running: again to cut it and close"),
+            Told::Note(s) => s.clone(),
+        }
+    }
+}
+
+/// Tells it under the input, when the timeline has the right side.
+pub fn tell(ctx: &Ctx, told: &Told) -> Result<()> {
+    if !in_main(ctx)? {
+        return Ok(());
+    }
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let path = ctx.store.dir().join(TOLD);
+    let tmp = path.with_extension(format!("{}.new", std::process::id()));
+    fs::write(&tmp, serde_json::to_string(&(at.to_string(), told))?)?;
+    Ok(fs::rename(&tmp, path)?)
+}
+
+/// What was told last, and a stamp that is new each time.
+pub fn last_told(store: &Store) -> Option<(String, Told)> {
+    serde_json::from_str(&fs::read_to_string(store.dir().join(TOLD)).ok()?).ok()
+}
+
+/// Whether this chat's close was asked for just before. It counts once.
+fn asked(store: &Store, id: u32) -> bool {
+    let path = store.dir().join(ASKED);
+    let soon = fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < CONFIRM));
+    let same = fs::read_to_string(&path).is_ok_and(|s| s.trim() == id.to_string());
+    let _ = fs::remove_file(path);
+    soon && same
+}
+
+/// The one way the user closes a chat: `x` in the left pane, Alt+Shift+x and
+/// the `✕`s. In the middle of a turn it asks to be called again, from
+/// wherever. A closed chat only folds, and gives a new prompt.
+pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
+    let act = || -> Result<Told> {
+        let state = ctx.store.get(id)?.meta.state;
+        if state == State::Closed && in_main(ctx)? {
+            closed(ctx, id)?;
+            return Ok(Told::Closed(id));
+        }
+        let told = if state != State::Open {
+            Told::Note(format!("{id} is not open."))
+        } else if run::close(ctx, id, asked(&ctx.store, id))? == Closed::Done {
+            return Ok(Told::Closed(id));
+        } else {
+            fs::write(ctx.store.dir().join(ASKED), id.to_string())?;
+            Told::Running(id)
+        };
+        tell(ctx, &told)?;
+        Ok(told)
+    };
+    act().unwrap_or_else(|e| {
+        let told = Told::Note(format!("{e:#}"));
+        let _ = tell(ctx, &told);
+        told
+    })
+}
+
+/// A chat closed under the timeline: it folds, and an input that wrote to it
+/// becomes a new prompt. The target first: the pane reads them the other way
+/// round, and where the input writes is never folded.
+pub fn closed(ctx: &Ctx, id: u32) -> Result<()> {
+    if target(&ctx.store).is_none_or(|t| t == Target::Chat(id)) {
+        set_target(&ctx.store, Target::New { other: false })?;
+    }
+    tell(ctx, &Told::Closed(id))
+}
+
 /// Whether a chat waits for an answer: a permission, or a question.
 pub fn asks(n: &Nitty) -> bool {
     n.meta.state == State::Open && driven(n) && !Live::load(n).asks.is_empty()
 }
 
+/// Whether the timeline has the right side.
+pub fn in_main(ctx: &Ctx) -> Result<bool> {
+    let main = ctx.tmux.workspace()?.map(|w| w.main);
+    Ok(ctx.tmux.panes()?.iter().any(|p| p.role == HOME && Some(&p.id) == main.as_ref()))
+}
+
 /// The chat the input writes to, when the timeline has the right side.
 pub fn shown(ctx: &Ctx) -> Result<Option<u32>> {
-    let main = ctx.tmux.workspace()?.map(|w| w.main);
-    let home = ctx.tmux.panes()?.iter().any(|p| p.role == HOME && Some(&p.id) == main.as_ref());
+    let home = in_main(ctx)?;
     Ok(match target(&ctx.store) {
         Some(Target::Chat(id)) if home => Some(id),
         _ => None,
@@ -424,5 +521,23 @@ mod tests {
             set_target(&store, t).unwrap();
             assert_eq!(target(&store), Some(t));
         }
+    }
+
+    #[test]
+    fn a_close_is_confirmed_once_soon_enough_and_for_the_same_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let path = store.dir().join(ASKED);
+        let ask = |ago: Duration| {
+            fs::write(&path, "7").unwrap();
+            fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - ago).unwrap();
+        };
+        assert!(!asked(&store, 7));
+        ask(Duration::ZERO);
+        assert!(asked(&store, 7) && !asked(&store, 7));
+        ask(Duration::ZERO);
+        assert!(!asked(&store, 8));
+        ask(CONFIRM);
+        assert!(!asked(&store, 7));
     }
 }

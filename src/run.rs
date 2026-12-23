@@ -303,7 +303,8 @@ pub enum Closed {
 /// `n8s close`: writes the return (see `closing.rs`), closes the nitty and
 /// ends its harness. A session in the middle of a turn is left alone unless
 /// `now` is set or it has written its return. A pane in the main area then
-/// shows the card with the return; a hidden pane is ended.
+/// shows the card with the return; a hidden pane is ended. Under the
+/// timeline, the chat folds (`headless::closed`).
 pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
     let n = ctx.store.get(id)?;
     if n.meta.state != State::Open {
@@ -314,6 +315,7 @@ pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
     if running && !now && !n.file(WAITING).exists() && n.read_return()?.is_none() {
         return Ok(Closed::Busy);
     }
+    let timeline = crate::headless::in_main(ctx)?;
     crate::closing::write(&ctx.store.root, &n)?;
     ctx.store.close(id)?;
     crate::headless::close(ctx, &n)?;
@@ -328,6 +330,9 @@ pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
         } else {
             ctx.tmux.kill(&p.id)?;
         }
+    }
+    if timeline {
+        crate::headless::closed(ctx, id)?;
     }
     Ok(Closed::Done)
 }

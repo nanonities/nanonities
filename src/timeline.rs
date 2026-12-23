@@ -37,6 +37,10 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// More tool calls in a row than this fold to a count and the last one.
 const TOOLS: usize = 3;
 const WHEEL: usize = 3;
+/// Closes the chat whose heading, or input box, it stands on.
+pub(crate) const CROSS: &str = " ✕ ";
+/// Its columns, all of which take the click.
+pub(crate) const CROSS_WIDTH: u16 = 3;
 
 /// A line of the user, and what followed it.
 #[derive(Debug, Clone, PartialEq)]
@@ -202,8 +206,10 @@ fn body(t: &Turn, width: usize) -> Vec<Line<'static>> {
     out
 }
 
-/// `── 50 · new chat · # topic · title ─────`.
-fn divider(id: u32, chat: &Chat, width: usize) -> Line<'static> {
+/// `── 50 · new chat · # topic · title ─────`, and `✕` at the end if `cross`.
+fn divider(id: u32, chat: &Chat, width: usize, cross: bool) -> Line<'static> {
+    let end = if cross { CROSS } else { "" };
+    let width = width.saturating_sub(end.chars().count());
     let what = chat.parent.map_or("new chat".to_string(), |p| format!("new chat, reply to {p}"));
     // A topic without a name of its own has its first chat's title.
     let topic = chat.topic.as_ref().filter(|t| **t != chat.title).map(|t| {
@@ -215,6 +221,7 @@ fn divider(id: u32, chat: &Chat, width: usize) -> Line<'static> {
     text.push(' ');
     let fill = width.saturating_sub(Span::raw(text.as_str()).width());
     text.push_str(&"─".repeat(fill));
+    text.push_str(end);
     Line::from(text).cyan().bold()
 }
 
@@ -293,6 +300,20 @@ impl App {
         }
     }
 
+    /// Folds a chat's block: it closed.
+    pub(crate) fn fold(&mut self, id: u32) {
+        if self.open.remove(&id) {
+            self.layout(self.width);
+        }
+    }
+
+    /// The chat whose heading's `✕` is there.
+    pub(crate) fn cross(&self, x: u16, y: u16) -> Option<u32> {
+        let row = self.rows.get(self.top + usize::from(y)).filter(|_| usize::from(y) < self.height)?;
+        let from = self.width.checked_sub(usize::from(CROSS_WIDTH))?;
+        (self.accordion && row.kind == Kind::Divider && (from..self.width).contains(&usize::from(x))).then_some(row.key.0)
+    }
+
     /// The user wrote: every other chat folds.
     pub(crate) fn fold_all_but(&mut self, id: Option<u32>) {
         self.open = id.into_iter().collect();
@@ -336,7 +357,7 @@ impl App {
                 continue;
             }
             if k == 0 {
-                own(Kind::Divider, divider(id, chat, width));
+                own(Kind::Divider, divider(id, chat, width, self.accordion));
                 own(Kind::Body, Line::from(""));
             }
             let live = !self.accordion && chat.doing == Doing::Running && k + 1 == turns.len() && Some(key) != last;
@@ -748,6 +769,12 @@ mod tests {
         assert_eq!(a.click(1), Some(2));
         assert_eq!((a.rows[2].kind, a.rows[2].key.0, a.follow), (Kind::Divider, 2, false));
         assert!(text(&a).contains(&"C".to_string()) && text(&a).contains(&"D".to_string()));
+        // The heading ends with its ✕, in columns 37 to 39.
+        assert!(a.rows[2].line().to_string().ends_with("─ ✕ ") && a.rows[2].line().width() == 40, "{}", a.rows[2].line());
+        assert_eq!([(36, 2), (37, 2), (39, 2), (40, 2), (38, 0), (38, 3)].map(|(x, y)| a.cross(x, y)), [None, Some(2), Some(2), None, None, None]);
+        a.fold(2);
+        assert_eq!((a.rows[1].kind, a.rows[1].key.0, a.cross(38, 1)), (Kind::Folded, 2, None));
+        a.unfold(2);
         // The user writes in 2: the others fold.
         a.fold_all_but(Some(2));
         let t = text(&a);
