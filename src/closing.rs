@@ -95,7 +95,7 @@ fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String
     let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.meta.title);
     out.push_str("Collected by n8s when the chat closed; no model wrote it.\n\n");
 
-    let prompt = crate::promptbox::prompt_of(n);
+    let prompt = crate::prompt::prompt_of(n);
     let cut: String = prompt.chars().take(PROMPT_MAX).collect();
     out.push_str(&format!("## Prompt\n\n{}\n", cut.trim_end()));
     if cut.len() < prompt.len() {

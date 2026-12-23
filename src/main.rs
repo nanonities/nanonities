@@ -109,9 +109,6 @@ enum Cmd {
     /// back to it. The tool call is JSON on stdin; the nitty is `N8S_NITTY`.
     #[command(hide = true)]
     Edited,
-    /// The full prompt of the selected chat, above the workspace.
-    #[command(hide = true)]
-    PromptBox,
     /// Every chat in one scroll, above the main area.
     #[command(hide = true)]
     Timeline,
@@ -316,7 +313,6 @@ fn main() -> Result<()> {
                 eprintln!("n8s: {e:#}");
             }
         }
-        Cmd::PromptBox => nanonities::promptbox::run(&Store::find(&cwd)?)?,
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Home => nanonities::home::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Drive { id, argv } => nanonities::drive::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,

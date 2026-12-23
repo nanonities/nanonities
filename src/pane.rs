@@ -10,7 +10,7 @@
 use crate::config::Layer;
 use crate::harness::Spec;
 use crate::nitty::{Nitty, State};
-use crate::promptbox;
+use crate::prompt;
 use crate::run::{self, Ctx};
 use crate::tmux::STATE;
 use anyhow::Result;
@@ -78,7 +78,7 @@ pub fn card(n: &Nitty) -> String {
     }
     out.push_str("\n\n");
     if n.meta.state != State::Proposed {
-        out.push_str(&format!("Prompt:\n{}\n\n", promptbox::prompt_of(n)));
+        out.push_str(&format!("Prompt:\n{}\n\n", prompt::prompt_of(n)));
     }
     match (n.meta.state, n.read_return().ok().flatten()) {
         (State::Proposed, _) => out.push_str(&format!("Seed:\n{}\n", n.seed)),

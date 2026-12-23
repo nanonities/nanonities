@@ -98,7 +98,7 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
     let path = ctx.store.dir().join("tmux.conf");
     let ws = ctx.tmux.ensure_workspace(
         &ctx.store.root,
-        ["sidebar", "pane", "prompt-box", "timeline"].map(|c| [ctx.exe(), c.into()]).each_ref().map(|a| a.as_slice()),
+        ["sidebar", "pane", "timeline"].map(|c| [ctx.exe(), c.into()]).each_ref().map(|a| a.as_slice()),
         &ctx.pane_env(),
         (&path, &conf),
         !settings.headless,

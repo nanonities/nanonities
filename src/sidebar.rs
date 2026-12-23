@@ -5,12 +5,12 @@
 //! creation order, replies under their chat; activity is only a mark. It
 //! rereads the store and tmux every second and holds no state of its own
 //! beyond the cursor, whether it has the keyboard, an input being typed and
-//! a pending x. It also sizes the prompt box above and tells it which chat
-//! is selected. The title bar and the selected row light up only while this
-//! pane has the keyboard: otherwise moving here changes nothing visible.
+//! a pending x. It also writes which chat is selected, for the other
+//! panes. The title bar and the selected row light up only while this pane
+//! has the keyboard: otherwise moving here changes nothing visible.
 
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
-use crate::promptbox;
+use crate::prompt;
 use crate::run::{self, Closed, Ctx};
 use crate::search::{self, Doc, Field, Hit};
 use crate::topics::Topics;
@@ -655,7 +655,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let area = f.area();
     let input_height = app.input.as_ref().map_or(0, |i| {
         let width = area.width.max(1) as usize;
-        2 + promptbox::wrap(&format!("{}▏", i.text), width).len().min(area.height as usize / 2) as u16
+        2 + prompt::wrap(&format!("{}▏", i.text), width).len().min(area.height as usize / 2) as u16
     });
     let foot_height = if app.foot.is_some() && app.input.is_none() { 3 } else { 0 };
     let [head, list, input, locks, status, foot, keys] = Layout::vertical([
@@ -686,7 +686,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     }
     if let Some(i) = &app.input {
         let mut text = vec![Line::from(""), Line::from(i.label.clone().bold())];
-        let typed = promptbox::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
+        let typed = prompt::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
         // The end of a long input stays in view.
         let skip = typed.len().saturating_sub(input.height.saturating_sub(2) as usize);
         text.extend(typed.into_iter().skip(skip).map(Line::from));
@@ -1033,7 +1033,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut rows = Vec::new();
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
-    let mut boxed = promptbox::Shown::default();
+    let mut selected: Option<Option<u32>> = None;
     let mut net = crate::net::Net::default();
     let started = Instant::now();
     loop {
@@ -1054,8 +1054,6 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
             loaded = Some(Instant::now());
             app.settle(&rows);
-            // The window may have been resized.
-            boxed.stale();
             if app.status.is_empty() && crate::shift::new_waits(&ctx.store) {
                 app.status = "New prompt: a chat per subject; alt+shift+s keeps one.".into();
             }
@@ -1072,8 +1070,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         }
         app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
-        if let Err(e) = boxed.update(ctx, app.cursor) {
-            app.status = format!("{e:#}");
+        if selected != Some(app.cursor) {
+            match prompt::select(&ctx.store, app.cursor) {
+                Ok(()) => selected = Some(app.cursor),
+                Err(e) => app.status = format!("{e:#}"),
+            }
         }
         let mut action = Action::None;
         if event::poll(Duration::from_millis(100))? {

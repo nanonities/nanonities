@@ -5,7 +5,7 @@
 //! text is kept in `.nanonities/draft` until it is sent.
 
 use crate::nitty::Store;
-use crate::promptbox;
+use crate::prompt;
 use crate::run::{self, Ctx};
 use anyhow::Result;
 use ratatui::Frame;
@@ -91,7 +91,7 @@ impl Editor {
     pub(crate) fn lines(&self, width: usize) -> (Vec<String>, usize) {
         let mut typed = self.text.clone();
         typed.insert(self.at, '▏');
-        let lines = promptbox::wrap(&typed.into_iter().collect::<String>(), width);
+        let lines = prompt::wrap(&typed.into_iter().collect::<String>(), width);
         let row = lines.iter().position(|l| l.contains('▏')).unwrap_or(0);
         (lines, row)
     }
@@ -209,7 +209,7 @@ fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
 
 /// Shows the chat selected in the sidebar, if there is one.
 fn leave(ctx: &Ctx) -> Result<()> {
-    let id = fs::read_to_string(promptbox::selected_path(&ctx.store)).ok().and_then(|s| s.trim().parse().ok());
+    let id = fs::read_to_string(prompt::selected_path(&ctx.store)).ok().and_then(|s| s.trim().parse().ok());
     match id {
         Some(id) => run::show(ctx, id, true).map(drop),
         None => Ok(()),

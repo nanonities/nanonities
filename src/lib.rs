@@ -25,7 +25,7 @@ pub mod nitty;
 pub mod note;
 pub mod notice;
 pub mod pane;
-pub mod promptbox;
+pub mod prompt;
 pub mod run;
 pub mod search;
 pub mod sidebar;
