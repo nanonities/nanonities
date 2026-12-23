@@ -1,0 +1,58 @@
+//! Search end to end: `n8s search`, and `/` in the sidebar, with the fake
+//! harness (see `common`).
+
+mod common;
+
+use common::wait_for;
+use nanonities::nitty::RETURN;
+use nanonities::run;
+use std::process::Command;
+
+#[test]
+fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let t = &ctx.tmux;
+    store.create(None, "Pancakes", "How to flip them").unwrap();
+    let closed = store.create(None, "Cooking", "A recipe").unwrap();
+    store.start(closed.id, "S", "pi", None).unwrap();
+    std::fs::write(closed.file(RETURN), "- Decided: more\n  Pancakes, less butter\n").unwrap();
+    store.close(closed.id).unwrap();
+    store.create(Some(1), "Reply", "Which pan for pancakes").unwrap();
+
+    let search = |words: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_n8s")).arg("search").args(words).current_dir(&store.root).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    assert_eq!(
+        search(&["PANCAKES"]),
+        "  1 proposed Pancakes  [title]\n  3 proposed Reply  [seed: Which pan for pancakes]\n  2 closed   Cooking  [return: - Decided: more Pancakes, less butter]\n"
+    );
+    assert_eq!(search(&["butter", "recipe"]).lines().count(), 1);
+    assert_eq!(search(&["butter", "flip"]), "");
+
+    let ws = run::workspace(ctx).unwrap();
+    let side = || t.capture(&ws.sidebar).unwrap();
+    wait_for("the lists", || side().contains("CHATS BY TOPIC"));
+    t.select(&ws.sidebar).unwrap();
+    t.literal(&ws.sidebar, "/").unwrap();
+    wait_for("the input", || side().contains("esc back"));
+    t.literal(&ws.sidebar, "butter").unwrap();
+    wait_for("the hit", || side().contains("1 FOUND") && side().contains("›Cooking"));
+    t.keys(&ws.sidebar, &["Escape"]).unwrap();
+    wait_for("the lists again", || side().contains("CHATS BY TOPIC") && !side().contains("esc back"));
+
+    t.literal(&ws.sidebar, "/").unwrap();
+    wait_for("the input again", || side().contains("esc back"));
+    t.literal(&ws.sidebar, "pancakes").unwrap();
+    wait_for("three hits", || side().contains("3 FOUND"));
+    t.keys(&ws.sidebar, &["Down", "Down", "Enter"]).unwrap();
+    let main = || t.workspace().unwrap().unwrap().main;
+    wait_for("the closed chat's card", || t.pane_of(2).unwrap().is_some_and(|p| p.id == main()));
+    wait_for("its return", || t.capture(&main()).unwrap().contains("less butter"));
+    wait_for("the lists after Enter", || side().contains("CHATS BY TOPIC"));
+    assert_eq!(store.all().unwrap().len(), 3, "no copy is made");
+    assert_eq!(t.panes().unwrap().iter().filter(|p| p.nitty == Some(2)).count(), 1);
+}

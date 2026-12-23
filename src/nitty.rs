@@ -51,6 +51,14 @@ impl State {
             State::Closed => "✓",
         }
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            State::Proposed => "proposed",
+            State::Open => "open",
+            State::Closed => "closed",
+        }
+    }
 }
 
 /// The front matter of `nitty.md`. The id and the parent are not stored:
@@ -173,6 +181,16 @@ impl Store {
         walk(&self.nitties_dir(), &[], &mut out)?;
         out.sort_by_key(|n| n.id);
         Ok(out)
+    }
+
+    /// What search reads: every nitty's title, seed and return.
+    pub fn docs(&self) -> Result<Vec<crate::search::Doc>> {
+        let doc = |n: Nitty| {
+            // A return that cannot be read hides only itself.
+            let ret = n.read_return().ok().flatten().unwrap_or_default();
+            crate::search::Doc::new(n.id, &n.meta.title, &n.seed, &ret)
+        };
+        Ok(self.all()?.into_iter().map(doc).collect())
     }
 
     pub fn get(&self, id: u32) -> Result<Nitty> {
