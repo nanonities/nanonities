@@ -4,7 +4,6 @@
 //! typed and shows it here instead. Showing a chat ends this pane, so the
 //! text is kept in `.nanonities/draft` until it is sent.
 
-use crate::config::Layer;
 use crate::nitty::Store;
 use crate::promptbox;
 use crate::run::{self, Ctx};
@@ -189,16 +188,23 @@ pub fn draw(f: &mut Frame, ed: &Editor) {
 }
 
 /// Starts a chat from the text and shows it, which ends this pane. Returns
-/// only when tmux has not ended it yet.
+/// only when tmux has not ended it yet, or when the text holds several
+/// subjects: then the sidebar opens their chats a second later.
 fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
     let text = ed.text();
-    let n = ctx.store.create(None, &crate::sidebar::title_of(&text), &text)?;
-    // From here the chat holds the text: sending again would make a second one.
-    let _ = fs::remove_file(draft_path(&ctx.store));
-    let harness = ed.chosen();
-    ed.key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
-    run::open(ctx, n.id, Layer { harness, ..Layer::default() })?;
-    run::show(ctx, n.id, true).map(drop)
+    let mut kept = false;
+    let sent = crate::shift::new_prompt(ctx, &text, ed.chosen(), || {
+        // Sending it again would make a second chat.
+        let _ = fs::remove_file(draft_path(&ctx.store));
+        kept = true;
+    });
+    if kept {
+        ed.take();
+    }
+    if sent?.is_none() {
+        ed.error = "several subjects: each opens a chat; alt+shift+s keeps one chat".into();
+    }
+    Ok(())
 }
 
 /// Shows the chat selected in the sidebar, if there is one.

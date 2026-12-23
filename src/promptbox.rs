@@ -27,12 +27,15 @@ pub fn selected_path(store: &Store) -> PathBuf {
 }
 
 /// What the user wrote to start a chat: its seed, without the header a
-/// subject cut puts before the line.
+/// subject cut or a split puts before the line.
 pub fn prompt_of(n: &Nitty) -> &str {
     if n.seed.starts_with("New subject, from nitty ")
         && let Some((_, line)) = n.seed.split_once("\n\n")
     {
         return line;
+    }
+    if let Some(line) = n.seed.strip_prefix(crate::split::NOTE) {
+        return line.trim_start();
     }
     &n.seed
 }

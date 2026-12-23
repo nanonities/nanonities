@@ -188,6 +188,19 @@ fn input_empty(harness: &str, screen: &str) -> bool {
     }
 }
 
+/// Whether claude's screen has its input box, with or without a draft: it is
+/// there at every moment but while a menu, a permission prompt or a question
+/// takes its place.
+///
+/// Checked with claude 2.1.357.
+pub fn claude_has_input(screen: &str) -> bool {
+    let lines = cells(screen);
+    let rules: Vec<usize> = (0..lines.len()).filter(|i| is_rule(&lines[*i])).collect();
+    let [.., top, bottom] = rules[..] else { return false };
+    // `❯`, or `!` in shell mode.
+    lines[top + 1..bottom].first().and_then(|l| l.iter().find(|c| !c.c.is_whitespace())).is_some_and(|c| matches!(c.c, '❯' | '!'))
+}
+
 /// `────`, or claude's with the session's name: `──── name ─`.
 fn is_rule(line: &[Cell]) -> bool {
     let text: String = line.iter().map(|c| c.c).collect();
@@ -323,6 +336,19 @@ mod tests {
         assert!(empty("❯\u{a0}\x1b[2mTry it\x1b[0m"));
         assert!(!input_empty("claude", "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"));
         assert!(!input_empty("grok", &boxed("──", "❯\u{a0}")));
+    }
+
+    #[test]
+    fn claudes_input_gives_way_to_a_question() {
+        // As captured from claude 2.1.357.
+        let running = "❯ Run it\n  Running · 2s\n✶ Hashing… (4s)\n────────\n❯\u{a0}\n────────\n  ⏸ manual mode on · esc to interrupt\n";
+        assert!(claude_has_input(running));
+        assert!(claude_has_input(&running.replace("❯\u{a0}", "❯\u{a0}a draft\n  of two lines")));
+        let permission = "❯ Run it\n────────\n Bash command\n Touch a file\n\n╌╌╌╌╌╌\n touch a\n╌╌╌╌╌╌\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel\n";
+        assert!(!claude_has_input(permission));
+        let question = "● Done.\n────────\n  Ask · Drink\n  Tea or coffee?\n  ❯ 1. Tea\n    2. Coffee\n────────\n  ↑/↓ to navigate · esc to cancel\n";
+        assert!(!claude_has_input(question));
+        assert!(!claude_has_input(""));
     }
 
     #[test]

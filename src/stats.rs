@@ -15,6 +15,8 @@ use std::collections::BTreeMap;
 pub struct Row {
     pub live: bool,
     pub open: bool,
+    /// Live, and waiting for the user: its row has the mark `◆`.
+    pub waiting: bool,
     pub harness: Option<String>,
     pub llm: Option<String>,
     pub usage: Option<Usage>,
@@ -58,11 +60,15 @@ pub fn nitty_line(r: &Row, now: u64) -> String {
     parts.join(" · ")
 }
 
-/// The global line: live processes against open nitties, the memory they
-/// take, the context the live sessions hold, the cache reads of `today`.
+/// The global line: live processes against open nitties, how many of them
+/// wait for the user (left out when none does), the memory they take, the context the live sessions hold, the cache reads of `today`.
 pub fn global_line(rows: &[Row], today: &str) -> String {
     let live = rows.iter().filter(|r| r.live).count();
     let open = rows.iter().filter(|r| r.open).count();
+    let waiting = match rows.iter().filter(|r| r.waiting).count() {
+        0 => String::new(),
+        n => format!(" · ◆ {n} waiting"),
+    };
     let held: u64 = rows.iter().filter(|r| r.live).filter_map(|r| r.usage.as_ref()).filter(|u| u.window > 100).map(|u| u.context).sum();
     let read: u64 = rows.iter().filter_map(|r| r.usage.as_ref()?.per_day.get(today)).sum();
     let mb = rows.iter().filter(|r| r.live).map(|r| r.memory).sum::<u64>() / 1024;
@@ -71,7 +77,7 @@ pub fn global_line(rows: &[Row], today: &str) -> String {
         1..1000 => format!(" · {mb} MB"),
         _ => format!(" · {:.1} GB", mb as f64 / 1024.0),
     };
-    format!("● {live} live / {open} open{memory} · {} held · {} cache today", tokens(held), tokens(read))
+    format!("● {live} live / {open} open{waiting}{memory} · {} held · {} cache today", tokens(held), tokens(read))
 }
 
 /// Averages over every nitty with numbers: turns, and peak context.
@@ -119,7 +125,7 @@ mod tests {
 
     #[test]
     fn the_shown_nittys_line() {
-        let r = Row { live: true, open: true, harness: Some("claude".into()), llm: None, usage: Some(usage(53_003, 12, 60_000, ("2026-12-22", 1_200_000))), memory: 0 };
+        let r = Row { live: true, open: true, harness: Some("claude".into()), llm: None, usage: Some(usage(53_003, 12, 60_000, ("2026-12-22", 1_200_000))), memory: 0, ..Row::default() };
         let t = clock::parse("2026-12-22T10:15:00Z").unwrap();
         assert_eq!(nitty_line(&r, t), "claude claude-opus-5-5 · 53k / 200k (26%) · 12 turns · 1.2M cache · up 15m");
         let t = clock::parse("2026-12-22T10:20:00Z").unwrap();
@@ -140,6 +146,8 @@ mod tests {
         rows[0].memory = 75 * 1024;
         rows[1].memory = 9 * 1024;
         assert!(global_line(&rows, "2026-12-22").starts_with("● 1 live / 2 open · 75 MB · 50k held"), "only the live ones");
+        rows[0].waiting = true;
+        assert!(global_line(&rows, "2026-12-22").starts_with("● 1 live / 2 open · ◆ 1 waiting · 75 MB"));
         rows[0].memory = 1536 * 1024;
         assert!(global_line(&rows, "2026-12-22").contains(" · 1.5 GB · "));
         assert_eq!(averages(&rows), Some((7, 60_000)));

@@ -9,7 +9,7 @@
 //! is selected. The title bar and the selected row light up only while this
 //! pane has the keyboard: otherwise moving here changes nothing visible.
 
-use crate::nitty::{RETURN, State, WAITING};
+use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::promptbox;
 use crate::run::{self, Closed, Ctx};
 use crate::search::{self, Doc, Field, Hit};
@@ -63,7 +63,7 @@ pub struct Item {
     pub has_return: bool,
     /// When the user last wrote in it, in milliseconds since the epoch.
     pub wrote: u64,
-    /// Its turn ended and it waits for the user.
+    /// It waits for the user: its turn ended, or it asks something.
     pub waiting: bool,
     /// In the main area.
     pub shown: bool,
@@ -127,6 +127,24 @@ fn positions(rows: &[Item]) -> Vec<Pos> {
     recent(rows).into_iter().map(|k| (true, k)).chain((0..rows.len()).map(|k| (false, k))).collect()
 }
 
+/// How long after claude's hook its question may take to be on screen.
+const DRAWN: Duration = Duration::from_secs(3);
+
+/// Whether claude, in its own screen, waits for an answer in the middle of a
+/// turn. The hook tells that a question opens; no hook tells that it was
+/// answered, so the screen does: claude's input is back.
+fn asking(ctx: &Ctx, n: &Nitty, pane: &str) -> bool {
+    let file = n.file(ASKING);
+    let Ok(since) = std::fs::metadata(&file).and_then(|m| m.modified()) else { return false };
+    if !ctx.tmux.capture(pane).is_ok_and(|s| crate::idle::claude_has_input(&s)) {
+        return true;
+    }
+    if since.elapsed().is_ok_and(|t| t > DRAWN) {
+        let _ = std::fs::remove_file(file);
+    }
+    false
+}
+
 /// Reads the store and tmux.
 pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let panes = ctx.tmux.panes()?;
@@ -150,7 +168,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 _ => Run::None,
             };
             let usage = crate::usage::of(&ctx.store.root, &n);
-            Item {
+            let mut item = Item {
                 id: n.id,
                 parent: n.parent(),
                 level: n.level(),
@@ -160,19 +178,24 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
                 wrote: n.last_write(),
-                waiting: n.file(WAITING).exists() || crate::headless::asks(n),
+                waiting: n.file(WAITING).exists()
+                    || crate::headless::asks(n)
+                    || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id)),
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
                 usage: usage.as_ref().and_then(|u| u.percent()),
                 stats: crate::stats::Row {
                     live: run == Run::Running,
                     open: n.meta.state == State::Open,
+                    waiting: false,
                     harness: n.meta.harness.clone(),
                     llm: n.meta.llm.clone(),
                     usage,
                     memory: 0,
                 },
                 topic: topic_of(n),
-            }
+            };
+            item.stats.waiting = item.mark() == "◆";
+            item
         })
         .collect();
     Ok(order(items))
@@ -237,8 +260,9 @@ pub enum Action {
     CloseNow(u32),
     Continue(u32),
     Detach,
-    /// The waiting subject cut stays in this session.
-    Stay(u32),
+    /// The waiting subject cut stays in this session; a new prompt about to
+    /// be split stays one chat.
+    Stay(Option<u32>),
     /// To the harness's own screen of the shown chat, or back; `now` cuts a
     /// running turn.
     Screen { now: bool },
@@ -520,8 +544,7 @@ impl App {
     /// when it is not shown, it opens on the other harness.
     fn global(&mut self, c: char, rows: &[Item], now: Instant) -> Action {
         if c == 's' {
-            let id = rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor);
-            return id.map_or(Action::None, Action::Stay);
+            return Action::Stay(rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor));
         }
         if c == 'r' && self.input.is_none() {
             self.status.clear();
@@ -609,6 +632,10 @@ fn move_typed(id: u32, reply: bool, text: &str) -> Result<Action, String> {
         (true, "") => Ok(Action::MoveUnder { id, parent: None }),
         (true, _) => Err(format!("{id} is a reply: >42 puts it under chat 42.")),
     }
+}
+
+fn ids_of(ids: &[u32]) -> String {
+    ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// The title of a nitty made from a typed message: its first line, cut.
@@ -970,7 +997,11 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Detach => ctx.tmux.detach()?,
         Action::Stay(id) => {
-            if crate::shift::stay(ctx, id)? {
+            if let Some(one) = crate::shift::keep_new(ctx)? {
+                app.status = format!("{one}: one chat for the whole prompt.");
+            } else if let Some(id) = id
+                && crate::shift::stay(ctx, id)?
+            {
                 app.status = format!("{id}: staying in this session.");
             }
         }
@@ -1022,6 +1053,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             app.settle(&rows);
             // The window may have been resized.
             boxed.stale();
+            if app.status.is_empty() && crate::shift::new_waits(&ctx.store) {
+                app.status = "New prompt: a chat per subject; alt+shift+s keeps one.".into();
+            }
             if app.status.is_empty()
                 && let Ok(ids) = crate::shift::waiting_ids(&ctx.store)
                 && let Some((id, budget)) = ids.first()
@@ -1055,14 +1089,17 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
         if action == Action::None {
+            if let Some(done) = crate::shift::split_new(ctx).transpose() {
+                app.status = done.map_or_else(|e| format!("{e:#}"), |new| format!("new prompt opened {}.", ids_of(&new)));
+                loaded = None;
+            }
             if let Ok(due) = crate::shift::due(&ctx.store) {
                 for (id, _, budget) in due {
                     let done = if budget {
                         crate::shift::ask_handoff(ctx, id).map(|()| format!("{id}: over budget; writing its handoff."))
                     } else {
                         crate::shift::commit(ctx, id).map(|new| {
-                            let new = new.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
-                            format!("{id}: new subject opened {new}.")
+                            format!("{id}: new subject opened {}.", ids_of(&new))
                         })
                     };
                     app.status = done.unwrap_or_else(|e| format!("{e:#}"));

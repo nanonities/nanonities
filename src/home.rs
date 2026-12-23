@@ -503,6 +503,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             home.status = match sent {
                 Ok(Sent::Here | Sent::New(_)) => String::new(),
                 Ok(Sent::Cut) => "new subject: it opens a chat; alt+shift+s keeps it here".into(),
+                Ok(Sent::Split) => "several subjects: each opens a chat; alt+shift+s keeps one chat".into(),
                 Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; alt+shift+s keeps it here".into(),
                 Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),
                 Err(e) => {
