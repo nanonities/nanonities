@@ -207,11 +207,11 @@ impl Topics {
 /// The topics with every top-level nitty in one, saved when that
 /// changed. The model is loaded only when a new nitty has to be placed.
 pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
-    let tops: Vec<(u32, String)> = all
-        .iter()
-        .filter(|n| n.ancestors.is_empty())
-        .map(|n| (n.id, classify::about(&n.meta.title, &n.seed)))
-        .collect();
+    let tops_of = |all: &[Nitty]| -> Vec<(u32, String)> {
+        let tops = all.iter().filter(|n| n.ancestors.is_empty());
+        tops.map(|n| (n.id, classify::about(&n.meta.title, &n.seed))).collect()
+    };
+    let tops = tops_of(all);
     let mut ch = Topics::load(store)?;
     let settled = tops.iter().all(|(id, _)| ch.of(*id).is_some())
         && ch.list.iter().all(|c| c.nitties.iter().all(|m| tops.iter().any(|(t, _)| t == m)));
@@ -221,6 +221,8 @@ pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
     // Two sidebars may sync at once: the second sees the first's groups.
     let lock = fs::File::create(store.dir().join("lock"))?;
     lock.lock()?;
+    // Read again: a chat may have moved to or from the top meanwhile.
+    let tops = tops_of(&store.all()?);
     ch = Topics::load(store)?;
     let score = |text: &str, texts: &[String]| classify::scores(text, texts).ok();
     if ch.assign(&tops, above, &score) {

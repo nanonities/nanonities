@@ -222,6 +222,8 @@ pub enum Action {
     Compose { other: bool },
     /// Moves a chat to the topic named; empty for a new one.
     Move { id: u32, to: String },
+    /// Moves a chat or a reply under another one; to the top without one.
+    MoveUnder { id: u32, parent: Option<u32> },
     Rename { topic: u32, title: String },
     /// Reads the texts and opens the search input.
     Search,
@@ -410,7 +412,13 @@ impl App {
                 KeyCode::Enter => {
                     let input = self.input.take().expect("input");
                     return match input.kind {
-                        Kind::Move(id) => Action::Move { id, to: input.text.trim().to_string() },
+                        Kind::Move(id) => {
+                            let reply = rows.iter().any(|r| r.id == id && r.parent.is_some());
+                            move_typed(id, reply, input.text.trim()).unwrap_or_else(|e| {
+                                self.status = e;
+                                Action::None
+                            })
+                        }
                         Kind::Rename(topic) => Action::Rename { topic, title: input.text.trim().to_string() },
                         Kind::Search => Action::None,
                     };
@@ -431,10 +439,10 @@ impl App {
             KeyCode::Enter | KeyCode::Right => return sel.map_or(Action::None, |s| Action::Show(s.id)),
             KeyCode::Char('n') => return Action::Compose { other: false },
             KeyCode::Char('m') => match sel {
-                Some(s) if s.parent.is_none() => {
-                    self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} to topic (empty: new)", s.id)));
+                Some(s) => {
+                    let label = if s.parent.is_none() { "to topic (empty: new)" } else { "(empty: top level)" };
+                    self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
                 }
-                Some(s) => self.status = format!("{} is a reply: it stays under its chat.", s.id),
                 None => {}
             },
             KeyCode::Char('r') => {
@@ -571,6 +579,21 @@ impl App {
     }
 }
 
+/// What the text typed after `m` asks for: `>42` goes under chat 42.
+/// Otherwise a chat goes to the topic named, empty for a new one; a reply
+/// has no topic of its own, and empty takes it to the top level.
+fn move_typed(id: u32, reply: bool, text: &str) -> Result<Action, String> {
+    if let Some(under) = text.strip_prefix('>') {
+        let parent = under.trim().parse().map_err(|_| format!("no chat \"{}\": type its number", under.trim()))?;
+        return Ok(Action::MoveUnder { id, parent: Some(parent) });
+    }
+    match (reply, text) {
+        (false, _) => Ok(Action::Move { id, to: text.to_string() }),
+        (true, "") => Ok(Action::MoveUnder { id, parent: None }),
+        (true, _) => Err(format!("{id} is a reply: >42 puts it under chat 42.")),
+    }
+}
+
 /// The title of a nitty made from a typed message: its first line, cut.
 pub fn title_of(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("untitled");
@@ -626,8 +649,12 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     }
     let help = if app.searching() {
         vec![Line::from("↵ show  ↑↓ choose  esc back")]
-    } else if app.input.is_some() {
-        vec![Line::from("↵ ok   esc cancel")]
+    } else if let Some(i) = &app.input {
+        let mut help = vec![Line::from("↵ ok   esc cancel")];
+        if matches!(i.kind, Kind::Move(_)) {
+            help.push(Line::from(">42 under chat 42"));
+        }
+        help
     } else {
         vec![
             Line::from("↵/→ show  n new prompt"),
@@ -862,6 +889,13 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             if let Some(c) = topics.get(now) {
                 app.status = went(id, &Topics::title(c, &all));
             }
+        }
+        Action::MoveUnder { id, parent } => {
+            crate::moves::to(&ctx.store, id, parent)?;
+            app.status = match parent {
+                Some(p) => format!("{id} → under {p}"),
+                None => format!("{id} → top level"),
+            };
         }
         Action::Rename { topic, title } => {
             let (_, mut topics) = load_topics(ctx)?;
@@ -1133,7 +1167,20 @@ mod tests {
         assert_eq!(app.key(enter(), &rows, t), Action::Rename { topic: 3, title: "rusty".into() });
         app.cursor = Some(2);
         app.key(key('m'), &rows, t);
-        assert!(app.input.is_none() && app.status.contains("reply"));
+        assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
+        for (id, typed, want) in [
+            (2, ">1", Action::MoveUnder { id: 2, parent: Some(1) }),
+            (1, "> 42", Action::MoveUnder { id: 1, parent: Some(42) }),
+            (1, "rust", Action::Move { id: 1, to: "rust".into() }),
+            (2, "rust", Action::None),
+            (1, ">x", Action::None),
+        ] {
+            app.cursor = Some(id);
+            app.key(key('m'), &rows, t);
+            app.paste(typed);
+            assert_eq!(app.key(enter(), &rows, t), want, "{typed}");
+            assert_eq!(app.status.is_empty(), want != Action::None, "{typed}");
+        }
     }
 
     #[test]

@@ -158,7 +158,12 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
     calls
         .into_iter()
         .map(|(id, f)| (id, root.join(f).display().to_string()))
-        .filter(|(id, f)| !failed.contains(id) && !Path::new(f).starts_with(&own))
+        // A moved chat's session wrote to its old path, now a link.
+        .filter(|(id, f)| {
+            let f = Path::new(f);
+            let real = f.parent().map(&absolute).unwrap_or_default();
+            !failed.contains(id) && !f.starts_with(&own) && !real.starts_with(&own)
+        })
         .map(|(_, f)| Path::new(&f).strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or(f))
         .collect()
 }
@@ -188,6 +193,19 @@ mod tests {
         .join("\n");
         let got = files(&t, Path::new("/p"), Path::new("/p/.nanonities/nitties/1"));
         assert_eq!(got.into_iter().collect::<Vec<_>>(), ["/elsewhere/c.md", "src/a.rs", "src/b.rs", "src/pi.rs"]);
+    }
+
+    #[test]
+    fn a_moved_chats_own_files_are_not_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        for _ in 0..2 {
+            store.create(None, "t", "").unwrap();
+        }
+        let old = store.get(2).unwrap().file(RETURN);
+        let n = crate::moves::to(&store, 2, Some(1)).unwrap();
+        let t = serde_json::json!({"message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":old}}]}}).to_string();
+        assert!(files(&t, dir.path(), &n.dir).is_empty());
     }
 
     #[test]
