@@ -30,7 +30,11 @@ impl Ctx {
     /// one `N8S_TMUX_SOCKET` names), the global configuration, this binary.
     pub fn new(store: Store) -> Result<Ctx> {
         let tmux = Tmux::for_project(&store.root);
-        Ctx::with(store, tmux, config::global_path(), std::env::current_exe()?)
+        // Linux says so when the binary was built again since this process
+        // started; what is at the path now is the one to run.
+        let exe = std::env::current_exe()?;
+        let exe = exe.to_str().and_then(|e| e.strip_suffix(" (deleted)")).map_or(exe.clone(), PathBuf::from);
+        Ctx::with(store, tmux, config::global_path(), exe)
     }
 
     pub fn with(store: Store, tmux: Tmux, global_path: Option<PathBuf>, exe: PathBuf) -> Result<Ctx> {
@@ -98,7 +102,7 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
     let path = ctx.store.dir().join("tmux.conf");
     let ws = ctx.tmux.ensure_workspace(
         &ctx.store.root,
-        ["sidebar", "pane", "timeline"].map(|c| [ctx.exe(), c.into()]).each_ref().map(|a| a.as_slice()),
+        ["sidebar", "pane", "timeline", crate::headless::HOME].map(|c| [ctx.exe(), c.into()]).each_ref().map(|a| a.as_slice()),
         &ctx.pane_env(),
         (&path, &conf),
         !settings.headless,

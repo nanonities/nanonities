@@ -2,6 +2,11 @@
 //! timeline of all chats, and under it one input that names its target
 //! (The composer, point 1).
 //!
+//! The timeline is an accordion (point 12): the chat the input writes to is
+//! always open, a line the user sends folds every other one, and a folded
+//! chat opens with a click or with Alt+Shift+↑/↓. A subject cut moves the
+//! input, which opens the new chat and folds nothing.
+//!
 //! The conversation comes from the transcripts, as in the timeline alone; the
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
 //! while it is written. What the harness asks is shown above the input and
@@ -10,11 +15,11 @@
 use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
 use crate::headless::{self, Sent, Target};
-use crate::nitty::{Nitty, State, Store, WAITING};
+use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
 use crate::prompt::wrap;
 use crate::run::{self, Ctx};
 use crate::thread::Entry;
-use crate::timeline::{self, Chat, Reader, Turn, clean};
+use crate::timeline::{self, Chat, Doing, Reader, Turn, clean};
 use crate::topics::Topics;
 use anyhow::Result;
 use ratatui::Frame;
@@ -46,8 +51,10 @@ enum Act {
     None,
     Send(String),
     Tell(u32, Request),
-    /// The input's target becomes this chat.
+    /// The input's target becomes this chat, and the keyboard goes there.
     Aim(u32),
+    /// The same; the keyboard stays where it is.
+    Step(u32),
 }
 
 /// One chat as last read: the nitty, its transcript's turns, whether its
@@ -55,7 +62,10 @@ enum Act {
 struct Known {
     nitty: Nitty,
     base: Rc<Vec<Turn>>,
+    driven: bool,
     screen: bool,
+    /// Its harness asks something, in its own screen.
+    asking: bool,
     waiting: bool,
     live: Option<Live>,
     stamp: Option<SystemTime>,
@@ -77,6 +87,19 @@ pub struct Home {
     /// A line is being judged and sent.
     sending: bool,
     ask_rows: Vec<(u16, Request)>,
+}
+
+impl Known {
+    fn doing(&self) -> Doing {
+        let live = self.live.as_ref();
+        match self.nitty.meta.state {
+            State::Closed => Doing::Closed,
+            _ if self.asking || live.is_some_and(|l| !l.asks.is_empty()) => Doing::Asks,
+            _ if live.is_some_and(|l| l.busy) || (self.screen && !self.waiting) => Doing::Running,
+            _ if self.driven || self.screen => Doing::Waiting,
+            _ => Doing::Ended,
+        }
+    }
 }
 
 /// The turns of a driven chat: the transcript's, and the running one as its
@@ -145,14 +168,15 @@ impl Home {
             let old = self.known.remove(&n.id);
             let (live, stamp) = old.filter(|_| driven).map_or((None, None), |k| (k.live, k.stamp));
             let live = if driven { live.or_else(|| Some(Live::default())) } else { Self::left(n) };
-            let k = Known { nitty: n.clone(), base: reader.turns(&ctx.store, n), screen, waiting: n.file(WAITING).exists(), live, stamp };
+            let asking = screen && n.file(ASKING).exists();
+            let k = Known { nitty: n.clone(), base: reader.turns(&ctx.store, n), driven, screen, asking, waiting: n.file(WAITING).exists(), live, stamp };
             if let Some(p) = crate::usage::of(&ctx.store.root, n).and_then(|u| u.percent()) {
                 self.usage.insert(n.id, p);
             }
             known.insert(n.id, k);
         }
         self.known = known;
-        self.app.chats = self.known.values().map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, false))).collect();
+        self.app.chats = self.known.values().map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, k.doing()))).collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.poll(true);
         Ok(())
@@ -188,13 +212,16 @@ impl Home {
                 _ => k.base.clone(),
             };
             self.app.turns.insert(*id, turns);
-            let running = if k.screen { !k.waiting } else { k.live.as_ref().is_some_and(|l| l.busy) };
             if let Some(c) = self.app.chats.get_mut(id) {
-                c.running = running;
+                c.doing = k.doing();
             }
         }
         if changed {
             self.app.relayout();
+            // Where the user writes is never folded.
+            if let Target::Chat(id) = self.aim() {
+                self.app.unfold(id);
+            }
         }
         let ask = self.ask().map(|a| a.id.clone());
         if self.asked.as_ref().map(|a| &a.0) != ask.as_ref() {
@@ -211,6 +238,22 @@ impl Home {
         } else {
             self.app.follow = true;
         }
+    }
+
+    /// Alt+Shift+↑/↓: to the chat above or below, as the timeline has them.
+    fn step(&mut self, by: isize) -> Act {
+        let at = if let Target::Chat(id) = self.aim() { Some(id) } else { None };
+        let Some(id) = self.app.neighbour(at, by) else { return Act::None };
+        self.set(Target::Chat(id));
+        Act::Step(id)
+    }
+
+    /// A line leaves the input: every chat folds but the one it is for.
+    fn sent(&mut self) {
+        self.sending = true;
+        self.status = "…".into();
+        self.app.fold_all_but(if let Target::Chat(id) = self.aim() { Some(id) } else { None });
+        self.app.follow = true;
     }
 
     fn answer(&mut self, answer: Answer, now: Instant) -> Act {
@@ -262,6 +305,9 @@ impl Home {
                 let label = self.question().and_then(|q| q.options.get(i)).map(|o| o.0.clone());
                 return label.map_or(Act::None, |l| self.reply(l, now));
             }
+            KeyCode::Up | KeyCode::Down if alt && k.modifiers.contains(KeyModifiers::SHIFT) => {
+                return self.step(if k.code == KeyCode::Up { -1 } else { 1 });
+            }
             KeyCode::Up => self.app.scroll(-1),
             KeyCode::Down => self.app.scroll(1),
             KeyCode::PageUp => self.app.scroll(-self.app.page()),
@@ -273,7 +319,9 @@ impl Home {
             }
             KeyCode::Esc => {
                 self.status.clear();
-                return self.app.last_chat().map_or(Act::None, Act::Aim);
+                let Some(id) = self.app.last_chat() else { return Act::None };
+                self.set(Target::Chat(id));
+                return Act::Aim(id);
             }
             // Only a new chat chooses its harness.
             KeyCode::Char('h' | 'H') if alt => {
@@ -305,8 +353,12 @@ impl Home {
     }
 
     fn click(&mut self, y: u16) -> Act {
-        // An ask far up is answered where the input is.
-        self.app.click(y).map_or(Act::None, Act::Aim)
+        // An ask far up is answered where the input is. The text stays
+        // where the click was.
+        let Some(id) = self.app.click(y) else { return Act::None };
+        self.target = Some(Target::Chat(id));
+        self.status.clear();
+        Act::Aim(id)
     }
 
     /// `→ 49 · title · claude 12% · running, esc interrupts`.
@@ -389,7 +441,7 @@ impl Home {
             .filter(|k| Target::Chat(k.nitty.id) != aim && k.live.as_ref().is_some_and(|l| !l.asks.is_empty()))
             .map(|k| k.nitty.id.to_string())
             .collect();
-        if !others.is_empty() { format!("◆ waits for your answer: {} (click its heading)", others.join(", ")) } else { String::new() }
+        if !others.is_empty() { format!("◆ waits for your answer: {} (click its line)", others.join(", ")) } else { String::new() }
     }
 
     fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
@@ -402,7 +454,7 @@ impl Home {
         let ask_height = (asked.len() as u16).min(area.height.saturating_sub(height + 4));
         let [text, ask, input, foot] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(ask_height), Constraint::Length(height), Constraint::Length(1)]).areas(area);
-        self.app.draw_text(f, text);
+        self.app.draw_with_bar(f, text);
         // The answers are never the part that is cut off.
         let skip = asked.len().saturating_sub(usize::from(ask_height));
         self.ask_rows.clear();
@@ -435,7 +487,7 @@ impl Home {
         let told = self.told();
         let hint = match self.aim() {
             Target::New { other } => format!("↵ start   alt+↵ new line   alt+shift+h: {} instead", if other { harnesses.0 } else { harnesses.1 }),
-            _ => "↵ send   alt+↵ new line   alt+shift+r: its own screen".to_string(),
+            _ => "↵ send   alt+↵ new line   alt+shift+↑↓: other chats   alt+shift+r: its own screen".to_string(),
         };
         let line = if told.is_empty() { Line::from(hint).dark_gray() } else { Line::from(told.replace('\n', " ")).yellow() };
         f.render_widget(Paragraph::new(line), left);
@@ -473,6 +525,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let draft = ctx.store.dir().join(compose::DRAFT);
     let mut home = Home { editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), &default, false), ..Home::default() };
     home.app.follow = true;
+    home.app.accordion = true;
     home.editor.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut reader = Reader::default();
     reader.commands = true;
@@ -482,6 +535,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     loop {
         let now = headless::target(&ctx.store);
         let moved = now != told;
+        // Chosen here: it is in its place already.
+        let here = now == home.target;
         if moved {
             told = now;
             home.target = now;
@@ -493,7 +548,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         } else {
             home.poll(false);
         }
-        if moved && let Some(t) = now {
+        if moved && !here && let Some(t) = now {
             home.set(t);
         }
         if let Some((text, sent)) = way.as_ref().and_then(|w| w.try_recv().ok()) {
@@ -541,6 +596,15 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                         home.app.scroll(WHEEL);
                         Act::None
                     }
+                    MouseEventKind::Down(MouseButton::Left) if home.app.press(m.column, m.row) => Act::None,
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        home.app.drag(m.row);
+                        Act::None
+                    }
+                    MouseEventKind::Up(_) => {
+                        home.app.release();
+                        Act::None
+                    }
                     MouseEventKind::Down(MouseButton::Left) => {
                         match home.ask_rows.iter().find(|(y, _)| *y == m.row).cloned() {
                             Some((_, Request::Answer { answer, .. })) => home.answer(answer, Instant::now()),
@@ -551,21 +615,26 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 },
                 _ => Act::None,
             };
+            let chosen = if let Act::Aim(id) | Act::Step(id) = act { Some(id) } else { None };
             let done = match act {
                 Act::None => Ok(()),
                 Act::Send(text) => {
-                    home.sending = true;
-                    home.status = "…".into();
-                    home.app.follow = true;
+                    home.sent();
                     way = Some(send(&ctx.store, home.aim(), text));
                     Ok(())
                 }
                 Act::Tell(id, r) => home.known.get(&id).map_or(Ok(()), |k| drive::request(&k.nitty.dir, &r)),
                 // A chat with a screen of its own is shown there.
                 Act::Aim(id) => run::show(ctx, id, true).map(drop),
+                Act::Step(id) => run::show(ctx, id, false).map(drop),
             };
             if let Err(e) = done {
                 home.status = format!("{e:#}");
+            }
+            // Shown in its own screen, or not at all: the input stays with
+            // the target both panes know.
+            if chosen.is_some_and(|id| headless::target(&ctx.store) != Some(Target::Chat(id))) {
+                home.target = told;
             }
         }
         if home.editor.text() != before {
@@ -586,14 +655,16 @@ mod tests {
         store.create(None, "Parsers", "about parsers").unwrap();
         let n = store.start(1, "S", "claude", None).unwrap();
         let base = Rc::new(timeline::turns(&n, Vec::new()));
+        let doing = if live.busy { Doing::Running } else { Doing::Waiting };
         let mut h = Home { editor: Editor::new("", "claude", false), ..Home::default() };
         h.app.follow = true;
-        h.app.chats.insert(1, Chat::of(&n, &[], &Topics::default(), live.busy));
+        h.app.accordion = true;
+        h.app.chats.insert(1, Chat::of(&n, &[], &Topics::default(), doing));
         h.app.turns.insert(1, overlay(&n, &base, &live));
-        h.known.insert(1, Known { nitty: n, base, screen: false, waiting: false, live: Some(live), stamp: None });
+        h.known.insert(1, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: false, live: Some(live), stamp: None });
         // Lays out.
         screen(&mut h);
-        h.poll(false);
+        h.poll(true);
         (h, dir)
     }
 
@@ -673,5 +744,75 @@ mod tests {
         h.editor.insert("hello");
         let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now());
         assert_eq!((act, h.editor.text()), (Act::Send("hello".into()), String::new()));
+    }
+
+    /// Chats 2 and 3 beside [`home`]'s 1, in the order 1, 2, 3.
+    fn three(live: Live) -> (Home, tempfile::TempDir) {
+        let (mut h, d) = home(live);
+        let store = Store { root: d.path().to_path_buf() };
+        for id in [2, 3] {
+            store.create(None, &format!("Chat {id}"), &format!("prompt {id}")).unwrap();
+            let n = store.start(id, "S", "claude", None).unwrap();
+            let base = Rc::new(vec![Turn { at: format!("9{id}"), prompt: format!("prompt {id}"), entries: vec![Entry::Assistant(format!("reply {id}"))] }]);
+            h.app.chats.insert(id, Chat::of(&n, &[], &Topics::default(), Doing::Waiting));
+            h.known.insert(id, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: true, live: Some(Live::default()), stamp: None });
+        }
+        h.app.open.clear();
+        h.poll(true);
+        (h, d)
+    }
+
+    fn arrow(h: &mut Home, code: KeyCode, m: KeyModifiers) -> Act {
+        h.key(KeyEvent::new(code, m), Instant::now())
+    }
+
+    #[test]
+    fn a_sent_line_folds_the_others_and_a_cut_folds_nothing() {
+        let (mut h, _d) = three(Live { busy: true, turn: turn(vec![Entry::Assistant("They parse".into())]), ..Live::default() });
+        let s = screen(&mut h);
+        assert!(s.contains("● 1 · about parsers") && s.contains("running") && s.contains("◆ 2 · prompt 2"), "{s}");
+        assert!(s.contains("3 · new chat") && s.contains("reply 3"), "the last one is where the input writes: {s}");
+        // A line for 2 is a new subject: it opens 3, and the input moves.
+        h.set(Target::Chat(2));
+        assert!(h.app.open.contains(&2) && h.app.open.contains(&3));
+        h.sent();
+        assert_eq!(h.app.open, [2].into());
+        h.set(Target::Chat(3));
+        assert_eq!(h.app.open, [2, 3].into(), "the chat the line came from stays open");
+        h.sent();
+        assert_eq!(h.app.open, [3].into(), "until the next line");
+        // A new prompt has no block yet.
+        h.set(Target::New { other: false });
+        h.sent();
+        h.poll(true);
+        assert!(h.app.open.is_empty() && screen(&mut h).contains("◆ 3 · prompt 3"));
+    }
+
+    #[test]
+    fn a_folded_chat_says_that_it_waits_for_an_answer() {
+        let ask = Ask { id: "R".into(), title: "Bash: Clean".into(), detail: "rm -r build".into(), ..Ask::default() };
+        let (mut h, _d) = three(Live { busy: true, turn: turn(Vec::new()), asks: vec![ask], ..Live::default() });
+        let s = screen(&mut h);
+        let y = s.lines().position(|l| l.starts_with("◆ 1 · about parsers") && l.trim_end().ends_with("waits for your answer")).expect(&s);
+        assert_eq!(h.click(y as u16), Act::Aim(1));
+        let s = screen(&mut h);
+        assert!(s.contains("◆ 1 asks: Bash: Clean") && s.contains("reply 3"), "open, with its answers under the timeline: {s}");
+    }
+
+    #[test]
+    fn alt_shift_arrows_walk_the_chats_and_plain_ones_scroll() {
+        let (mut h, _d) = three(Live::default());
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::None, "3 is the last");
+        // Two at once: each one counts.
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(1));
+        assert_eq!((h.aim(), h.app.open.clone()), (Target::Chat(1), [1, 2, 3].into()));
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::None);
+        assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::Step(2));
+        assert_eq!(arrow(&mut h, KeyCode::Down, KeyModifiers::NONE), Act::None);
+        assert_eq!(h.aim(), Target::Chat(2));
+        h.set(Target::New { other: false });
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(3), "from a new prompt, the last chat");
     }
 }
