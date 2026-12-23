@@ -1,12 +1,12 @@
-[[channel]]
+[[topic]]
 id = 1
 title = "n8s"
 nitties = [1]
 
-[[channel]]
+[[topic]]
 id = 2
 nitties = [41]
 
-[[channel]]
+[[topic]]
 id = 3
 nitties = [42]

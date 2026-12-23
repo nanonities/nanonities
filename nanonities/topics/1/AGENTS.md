@@ -1,6 +1,6 @@
 # n8s — how n8s is designed and built
 
-The n8s channel's file (Shared knowledge points 7–9 of the root
+The n8s topic's file (Shared knowledge points 7–9 of the root
 `AGENTS.md`). The root holds the model, the terms, shared knowledge, the
 working rules and open points 1, 20, 21; a section named here without a
 file is there. The marks **Decided**, **Proposed** and **Earlier draft**
@@ -37,7 +37,7 @@ holds the work is the cheap state.
    Resume across a cut is wrong. A cap on live processes is open point 6,
    not this cut.
 6. Writing in the prompt continues the slice, not one session for as
-   long as you type (Closing point 2). Topic shift is the product. The
+   long as you type (Closing point 2). Subject shift is the product. The
    sidebar without it is a launcher.
 7. Order: the withhold on a new subject first (pi), then the meter, then
    the budget cut on that meter's threshold, measured before the number
@@ -65,7 +65,7 @@ Decided:
 1. The middle is a column of collapsed prompts, one per nitty.
    Expanding one opens it in place, below its prompt: every prompt and
    reply of its session in order, then an input at the end. Writing
-   there continues that session; the topic shift still applies. No
+   there continues that session; the subject shift still applies. No
    thread panel on the right.
 2. One thread is expanded at a time: expanding one collapses the others.
 3. The list stays flat, as in Slack. A nitty's children (the cuts made
@@ -74,11 +74,11 @@ Decided:
    point 2). Decided (2026-12-22, nitties 13 and 15): collapsed rows show
    their depth with an indent of at most 3 steps, and a `↳5` mark past
    that. The expanded thread moves flush left at full width, whatever its
-   depth, with one breadcrumb line above it (`# channel › 4 › 9 › 17`),
+   depth, with one breadcrumb line above it (`# topic › 4 › 9 › 17`),
    as an outliner zooms into a node. Esc or `←` collapses it back into
    its place. The tree has no depth limit (UI point 2).
-4. Channels are groups the embedding makes by similarity, not nitties:
-   no session, no seed. The left pane holds only these channels and the
+4. Topics are groups the embedding makes by similarity, not nitties:
+   no session, no seed. The left pane holds only these topics and the
    global stats.
 5. Build order: tmux stays as it is; first a read-only thread view from
    the transcripts (claude's are already parsed, `src/usage.rs`); then
@@ -86,19 +86,19 @@ Decided:
    The read-only view is built (nitty 20): `n8s view`, rows in tree
    order, one thread open at a time, flush left under its breadcrumb,
    tool calls folded to one line, claude transcripts only (a pi nitty
-   shows its seed and return). The channels by embedding are built
+   shows its seed and return). The topics by embedding are built
    (nitty 24, point 6). Not built: the headless drive.
-6. Decided (2026-12-22, nitty 25; built in nitty 24, `src/channels.rs`,
-   stored in `.nanonities/channels.toml`): groups stay still. A new
-   top-level nitty joins the channel holding its most similar nitty when
+6. Decided (2026-12-22, nitty 25; built in nitty 24, `src/topics.rs`,
+   stored then in `.nanonities/channels.toml`): groups stay still. A new
+   top-level nitty joins the topic holding its most similar nitty when
    the similarity reaches `[shift] join_above` (starting value 0.40, not
-   measured), or opens a new channel. Nothing regroups by itself. A
-   channel takes its first nitty's title. Without the model, each
-   top-level nitty gets its own channel. The sidebar and `n8s view` show
-   a `# channel` heading with its nitties one step in; `n8s view`'s
-   breadcrumb starts at the channel. By hand: `n8s channel list`,
-   `n8s channel move <nitty> [<channel>]`, `n8s channel rename
-   <channel> <title>`.
+   measured), or opens a new topic. Nothing regroups by itself. A
+   topic takes its first nitty's title. Without the model, each
+   top-level nitty gets its own topic. The sidebar and `n8s view` show
+   a `# topic` heading with its nitties one step in; `n8s view`'s
+   breadcrumb starts at the topic. By hand: `n8s topic list`,
+   `n8s topic move <nitty> [<topic>]`, `n8s topic rename
+   <topic> <title>`.
 
 Proposed (nitty 11, not confirmed point by point):
 
@@ -146,11 +146,25 @@ otherwise.
 7. The old word goes: `n8s channel` becomes `n8s topic`, and
    `nanonities/channels/` becomes `nanonities/topics/`.
 
-## Topic shift
+Built (nitty 43; merged into main): all of the above. Keys: `m` moves the
+selected chat (by topic name or number, empty for a new topic; a reply
+stays with its chat), `r` renames its topic. The box is `n8s prompt-box`
+(`src/promptbox.rs`), sized by the sidebar, which writes the selected id
+to `.nanonities/selected`. "You wrote" is the file `wrote` in the nitty's
+folder; "waiting for you" is the mark `◆`, the file `waiting`, set by
+claude's `Stop` hook and pi's `agent_end`. A permission prompt inside a
+turn does not set it yet. Not checked by hand: flicker when the box
+changes height, the keys and the mouse in a real terminal, a real claude
+and pi.
+
+Proposed (built this way, not confirmed): `x` closes a top-level chat,
+which was refused while a top-level nitty was a topic.
+
+## Subject shift
 
 Decided:
 
-1. A command decides whether a message opens a new topic, and where the
+1. A command decides whether a message opens a new subject, and where the
    new nitty goes (child or sibling), so that the flow feels natural.
    The user confirms or overrides with one key.
 2. It may use a local embedding or a configured LLM. Both stay options
@@ -187,7 +201,7 @@ Decided:
    then follows meaning, not how long the user typed. Built (nitty 20,
    `shift::placement`): each nitty of the path is scored by its title and
    seed; below `[shift] place_above` (starting value 0.40, not measured)
-   for all of them, the new nitty is a channel. Without the model it stays
+   for all of them, the new nitty is a top-level chat. Without the model it stays
    under the current nitty.
    Decided (2026-12-22, nitty 28): placement is scored against the
    whole tree, not only the current path: the new nitty goes under the
@@ -197,7 +211,7 @@ Decided:
    38, `shift::placement`; merged into main in nitty 39): it scores every
    nitty of the tree (closed and proposed ones too) by title and seed; a
    tie goes to the deeper, then the newer one; below `place_above` for
-   all, the new nitty is a channel.
+   all, the new nitty is a top-level chat.
 9. Decided (2026-12-22): the confirm is an Alt+Shift key, not a dialog
    inside the harness. The withheld line waits one second. Doing
    nothing opens the child. `Alt+Shift+s` sends the line back into the
@@ -242,8 +256,8 @@ Decided:
 14. Decided (2026-12-22, nitties 29 and 30): placement has no toggles.
    With whole-tree placement (point 8), child and sibling are only two
    possible parents; the one key means stay or not, never where. A
-   wrong place is fixed later by a move command, as `n8s channel move`
-   does for channels; a move changes no session.
+   wrong place is fixed later by a move command, as `n8s topic move`
+   does for topics; a move changes no session.
 
 Rejected (2026-12-22, nitty 28):
 
@@ -270,7 +284,7 @@ Earlier draft:
 ## The LLM boundary (earlier draft, reopened)
 
 The first draft said nanonities never calls a model and holds no key; the
-only LLM is the one the harness runs inside a session. Decided topic-shift
+only LLM is the one the harness runs inside a session. Decided subject-shift
 point 2 reopens this (open point 8).
 
 | Inside a session (LLM) | Outside (deterministic, nanonities) |
@@ -278,7 +292,7 @@ point 2 reopens this (open point 8).
 | judging that the work is done | the tree, the nitty files, their states |
 | writing the return, while the context is still cached | starting, resuming, ending harness processes |
 | optional: proposing nitties it notices (off by default) | hooks: reading the input, writing files |
-| | the topic-shift check (embedding, or an LLM: open point 8) |
+| | the subject-shift check (embedding, or an LLM: open point 8) |
 | | the context meter, read from the transcript's usage |
 | | the fixed instructions given to every session |
 | | editing a seed by hand, creating a nitty by hand, export |
@@ -290,9 +304,9 @@ point 2 reopens this (open point 8).
 
 Decided:
 
-1. Closing removes nothing: the story is kept. A closed nitty moves
-   back, below the open ones, greyed, with its return; the latest
-   activity comes first, as in Slack. There is no separate archive view.
+1. Closing removes nothing: the story is kept. A closed chat stays in its
+   place, greyed (Chats and topics point 2, 2026-12-23; before, it moved
+   below the open ones). There is no separate archive view.
 2. A nitty is a terminal with a prompt that is always there. Writing in
    a closed nitty reopens it. Writing in an open one continues the
    current slice, not the same session for as long as you type (The
@@ -330,23 +344,15 @@ Proposed:
 Decided:
 
 1. The layout follows Slack, which experts studied deeply, rather than a
-   drawn tree, which would make the product hard to use: a sidebar, a
-   main area, a thread panel. Replaced in the view by The composer
-   (2026-12-22): flat rows, threads expanded in place, channels grouped
-   by the embedding.
-   - the project is the workspace;
-   - a top-level nitty is a channel: the first prompt is the first
-     channel, top left, and a new top-level topic is a new channel;
-     there can be any number of channels;
-   - a child of a channel is a message; its siblings are the other
-     messages of the channel;
-   - a child of a message is a thread reply.
+   drawn tree, which would make the product hard to use: a sidebar and a
+   main area. The sidebar's lists are in Chats and topics. The project is
+   the workspace.
 2. No depth limit (decided 2026-12-22, nitty 15; it replaces "at most
    three levels"). The mental load is kept low by the view instead: the
    expanded thread moves flush left with a breadcrumb (composer point
-   3), and placement by meaning keeps the tree shallow (Topic shift
-   point 8). Channel, message and thread reply name the first three
-   levels; deeper nitties are thread replies too.
+   3), and placement by meaning keeps the tree shallow (Subject shift
+   point 8). A top-level nitty is a chat; every
+   nitty below it is a reply.
 3. A nitty appears in exactly one place. Every other view (activity,
    search, recent) only links to that place and never opens a copy; a
    running session is never opened twice.
@@ -390,7 +396,7 @@ Decided (2026-12-21):
     joins it if it exists; closing the terminal detaches, and `n8s`
     again finds everything as it was.
 13. First run: `n8s` in a project without `.nanonities/` creates it and
-    shows an empty prompt; what the user types becomes the first channel
+    shows an empty prompt; what the user types becomes the first chat
     and starts its session (UI point 1). No `init` or `new` by hand.
 14. The commands (`open`, `close`, `continue`, ...) stay as the layer the
     sidebar calls and for scripts; the user does not need to type them.
@@ -546,28 +552,29 @@ Decided (as built, 2026-12-21):
 AGENTS.md                 root of the tree: the whole project
 .nanonities/
   nitties/
-    1/                    a channel
+    1/                    a chat
       nitty.md  AGENTS.md  return.md  log.md
-      4/                  a message in channel 1
-        9/                a thread reply under message 4
+      4/                  a reply to chat 1
+        9/                a reply to 4
 ```
 
 ## State of the code (not committed)
 
 Revised to the decided model on 2026-12-21, then M1 and M2 built the
-same day. On 2026-12-22 the topic shift was built for pi, then for
+same day. On 2026-12-22 the subject shift was built for pi, then for
 claude: it is no longer left out. Nitty 20 built placement by meaning,
 the status bar, the budget cut and `n8s view`. Nitty 24 built the
-notice (`src/notice.rs`) and the channels (`src/channels.rs`, `n8s
-channel`); merged into main in nitty 25. Nitty 34 built the channel's
-file (`channels::agents_of`, Shared knowledge point 7 of the root):
-`channels.toml` in `nanonities/channels/`, the first message and the
-notice include `nanonities/channels/<id>/AGENTS.md`; merged into main.
-Nitty 36 built the answer rule of topic shift (point 13,
+notice (`src/notice.rs`) and the topics (`src/topics.rs`, `n8s
+topic`); merged into main in nitty 25. Nitty 34 built the topic's
+file (`topics::agents_of`, Shared knowledge point 7 of the root):
+`topics.toml` in `nanonities/topics/`, the first message and the
+notice include `nanonities/topics/<id>/AGENTS.md`; merged into main.
+Nitty 36 built the answer rule of subject shift (point 13,
 `classify::is_answer`); merged into main in nitty 37. Nitty 38 built
 whole-tree placement (point 8, `shift::placement`); merged into main in
-nitty 39. `cargo test`
-passes (67 unit tests, `tests/m1.rs`, `tests/m2.rs`, `tests/shift.rs`; two tests
+nitty 39. Nitty 43 built Chats and topics, the rename of channels to
+topics included, and fixed the global stats line on tmux 3.8. `cargo test`
+passes (68 unit tests, `tests/m1.rs`, `tests/m2.rs`, `tests/shift.rs`; two tests
 that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
 
 - `src/lib.rs` holds the modules; `src/main.rs` is the `n8s` binary:
@@ -587,6 +594,7 @@ that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
 - `src/pane.rs`: `n8s pane`: the harness as a child, the card, the
   prompt (in raw mode, so ctrl+c cannot end the pane), the blank main
   area.
+- `src/promptbox.rs`: the prompt box. `src/topics.rs`: the topics.
 - `src/sidebar.rs`: the pure model (order, marks, keys to actions), the
   ratatui rendering (indent of at most 3 steps, then `↳N`), the event
   loop.
@@ -641,10 +649,10 @@ Decided (2026-12-21):
      after the state is saved.
    - `n8s continue <id>`.
    - The pi adapter only; claude next.
-   - Left out: the sidebar, topic shift, hooks and notices, worktrees,
+   - Left out: the sidebar, subject shift, hooks and notices, worktrees,
      the Activity view, the context meter, idle processes.
 2. **M2, the sidebar**: `n8s` alone opens the workspace (UI points
-   12-14); the ratatui list in a left tmux pane: channels, messages,
+   12-14); the ratatui list in a left tmux pane: topics, messages,
    threads, states; Enter shows the nitty's pane in the main area; n,
    x (twice: without a return) and continue as keys. Plan, decided
    2026-12-21 (point B in that brainstorm):
@@ -661,25 +669,18 @@ Decided (2026-12-21):
      point 9). A closed nitty or a proposal shows a card (title, seed or
      return) with the same prompt: writing reopens or starts it (Closing
      point 2). A card is created only when its nitty is selected.
-   - The sidebar: `# channel`, messages indented below, threads below
-     them; within a parent, open first, closed below and greyed; latest
-     activity first (tmux `pane_last_output_time`, else the last log
-     event; `window_activity` counted the sidebar's own redraws for the
-     shown nitty). While the cursor moves, and 5 s after, the rows keep
-     their order: a shown nitty redraws and would jump under the cursor
-     (proposed, 2026-12-22).
+   - The sidebar: the two lists of Chats and topics, in a fixed order.
      Marks: `○` proposal, `●` running, `◌` ended, `↩` return written,
      grey for closed. A key hint line at the bottom, where an input
      opens when needed. It rereads the store and tmux every second and
      holds no state of its own.
    - Keys in the sidebar: `↑↓`/`jk` move and show the nitty in the
      main area, the focus staying in the sidebar; Enter or `→` shows it
-     and focuses it; `N` a new channel from a typed message (title: its
+     and focuses it; `n` a new chat from a typed prompt (title: its
      first line, seed: all of it), started at once, as on first run;
-     `n` a child of the selected nitty, at any depth; `x` the
+     `m` moves the chat to another topic, `r` renames its topic; `x` the
      closing prompt, or closes at once if the return is written, twice
-     within 1 s closes without a return, refused on a channel
-     (open point 3); `c` continue; `q` detaches.
+     within 1 s closes without a return; `c` continue; `q` detaches.
    - `Alt+s`, bound in tmux without a prefix, moves the focus between
      the sidebar and the main area (pi does not bind it; configurable);
      a mouse click does the same.
@@ -692,15 +693,14 @@ Decided (2026-12-21):
      `Alt+Shift+↑/↓` show the previous or next nitty, the focus staying
      where it is; `Alt+Shift+n/x/c` do what `n`/`x`/`c` do, on the
      nitty in the main area (`n` moves the focus to the sidebar's
-     input). Alt+Shift+n can't stand for both `n` and `N`, so pressed
-     again before anything is typed it turns the new message into a new
-     channel (as x twice). The hint lines show them. `Alt+s` stays.
+     input).
+     The hint lines show them. `Alt+s` stays.
      Decided (2026-12-22): `Alt+Shift+h` toggles the new nitty's harness
      between pi and claude (Harness and LLM).
    - `n8s open <id>` from the command line also shows the nitty in the
      main area: one place per nitty (UI point 3).
    - Left out: the "waiting for you" mark (needs M3's hooks), renaming,
-     search, the context meter, topic shift (the last two built after
+     search, the context meter, subject shift (the last two built after
      M2, on 2026-12-22).
    - Tests: the sidebar's model (tree order, key to action) is pure and
      unit-tested; rendering through ratatui's `TestBackend`;
@@ -755,13 +755,10 @@ Project points (20, 21) are in the root `AGENTS.md`.
 ### Closing and persistence
 
 2. **The x.** Settled: see Closing.
-3. **Closing a parent with open children.** Decided: a channel is not
-   closed with x, as in Slack; removing a channel is a deliberate,
-   costly action. A message with open threads closes, and stays in its
-   place, greyed, as the heading of its threads; closing never touches
-   the children or their processes (decided). Open (nitty 24): now that
-   a channel is a group made by the embedding (composer point 6), not a
-   nitty, `x` still refuses a top-level nitty; should it close?
+3. **Closing a parent with open children.** Decided: a chat with open
+   replies closes, and stays in its place, greyed, as the heading of its
+   replies; closing never touches the children or their processes. A
+   topic is a group, not a nitty, and has no `x`.
 4. **The archive.** Settled: no separate archive; closed nitties move
    back in the same list (Closing point 1). Still open: search over
    titles, seeds and returns, and later transcripts.
@@ -785,7 +782,7 @@ Project points (20, 21) are in the root `AGENTS.md`.
    prompt asks for a handoff: files changed, what failed, what to do
    next. A "done" return is not a handoff.
 
-### Topic shift
+### Subject shift
 
 8. **Embedding, LLM, or both.** Partly settled (2026-12-22): see Topic
    shift points 3–6. No key of n8s's own, and no `/login`, for
@@ -797,7 +794,7 @@ Project points (20, 21) are in the root `AGENTS.md`.
    recent user lines plus the title, not a centroid of the whole
    session. The model is point 8. The scores stay open until measured.
 10. What the hook does on a shift. Partly settled (2026-12-22): see
-    The slice and Topic shift point 7. pi's `input` event can withhold
+    The slice and Subject shift point 7. pi's `input` event can withhold
     the line. Built for claude (2026-12-22): claude's `UserPromptSubmit`
     hook refuses the submit, n8s keeps the line, the new nitty is
     created, and Alt+Shift+s sends that same line into the old session.

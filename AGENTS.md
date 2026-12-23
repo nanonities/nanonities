@@ -3,7 +3,7 @@
 `CLAUDE.md` is a link to this file; every agent reads the same rules.
 
 nanonities (`n8s`) is a tree of short LLM agent sessions. Each node, a
-nitty, holds one topic. A nitty starts from a seed and leaves a return,
+nitty, holds one subject. A nitty starts from a seed and leaves a return,
 which is the starting point for continuing. The goal: interactive work
 that never drags a long context, without having to remember to `/clear`.
 
@@ -17,10 +17,10 @@ not discussed again.
 Before a session is cleared, everything decided in it must be written
 here: a cleared session that finds a decision missing discusses it again.
 
-How n8s is designed and built (the slice, the composer, topic shift,
+How n8s is designed and built (the slice, the composer, subject shift,
 closing, UI, architecture, harnesses, storage, the state of the code,
-milestones, and most open points) is in the n8s channel's file,
-`nanonities/channels/1/AGENTS.md` (Shared knowledge point 9). A section
+milestones, and most open points) is in the n8s topic's file,
+`nanonities/topics/1/AGENTS.md` (Shared knowledge point 9). A section
 or point named here without a file is there.
 
 ## Why
@@ -28,8 +28,8 @@ or point named here without a file is there.
 Long interactive sessions cost the most. Almost all of their tokens are
 cache reads, because every request re-reads the whole context. So cost
 grows with the number of requests times the context size. Short sessions
-with one topic each attack the context size. Today the split is manual:
-notice the new topic, ask for a handoff, clear, paste.
+with one subject each attack the context size. Today the split is manual:
+notice the new subject, ask for a handoff, clear, paste.
 
 ## The model (decided)
 
@@ -50,7 +50,7 @@ notice the new topic, ask for a handoff, clear, paste.
    parents a summary, from its siblings nothing.
 6. The aim, seen from the user: something that looks like one terminal
    standing still, while underneath it moves to a new nitty at each new
-   topic, each time with a small context.
+   subject, each time with a small context.
 7. How isolated nitties still evolve together is partly open (open point
    1; see "Shared knowledge").
 
@@ -77,7 +77,7 @@ Decided (2026-12-23, nitties 41 and 43), the words the user sees:
 - **seed**: the text a nitty's session starts from. **return**: the text
   it leaves when it closes (decided, files, open points).
 - **deepen**: a child on a narrower question. **branch**: a sibling on a
-  new topic that came up.
+  new subject that came up.
 - **proposal**: a nitty with a title and a seed and no session yet.
 - **States** (decided): `proposed`, `open`, `closed`. There is no
   `dropped`: a nitty closed without a return is simply closed.
@@ -129,8 +129,8 @@ Decided (2026-12-22, nitty 25; built in nitty 24, `src/notice.rs`):
    written by the nitty that made the decision, at the level the
    decision affects, after the maintainer confirms it: a project-wide
    decision goes straight into the root `AGENTS.md`; a decision that
-   matters only inside one channel goes into that channel's file and
-   stays there, in its history, when the channel closes. Nothing is
+   matters only inside one topic goes into that topic's file and
+   stays there, in its history, when the topic closes. Nothing is
    moved up later, so no promoter is needed.
 6. Optional, later: `n8s note <nitty> <text>`, a message queued for one
    nitty and delivered by the same hook.
@@ -139,35 +139,36 @@ Decided (2026-12-22, nitties 30 and 31):
 
 7. No links between `AGENTS.md` files ("see also"): which files a
    nitty reads would then depend on similarity at run time, and the set
-   would grow, as a long context does. The channel's file does the
-   connecting: a channel groups similar nitties (composer point 6), so
-   its file holds what they share. A channel is a group, not a nitty
+   would grow, as a long context does. The topic's file does the
+   connecting: a topic groups similar nitties (composer point 6), so
+   its file holds what they share. A topic is a group, not a nitty
    folder. Decided (2026-12-22, nitty 32): its file is tracked by git,
-   at `nanonities/channels/<id>/AGENTS.md` from the repository's root,
+   at `nanonities/topics/<id>/AGENTS.md` from the repository's root,
    not under `.nanonities/`, which git ignores: shared decisions keep
-   their history. Decided (2026-12-22, nitty 33): `channels.toml` moves
-   there too, to `nanonities/channels/channels.toml`, so a fresh clone
-   knows which channel each id is; the grouping is a shared decision.
-   Built (nitty 34): the first message lists the channel's file when it
-   exists, the notice watches it, and `channels.toml` moved (an old
-   `.nanonities/channels.toml` is moved on first load).
-8. Three levels: the root holds project-wide decisions, the channel's
-   file holds one channel's decisions, and a nitty's own file exists
+   their history. Decided (2026-12-22, nitty 33): `topics.toml` moves
+   there too, to `nanonities/topics/topics.toml`, so a fresh clone
+   knows which topic each id is; the grouping is a shared decision.
+   Built (nitty 34): the first message lists the topic's file when it
+   exists, the notice watches it, and `topics.toml` moved (an old
+   `.nanonities/channels.toml` is moved on first load; so is the
+   old `nanonities/channels/` folder).
+8. Three levels: the root holds project-wide decisions, the topic's
+   file holds one topic's decisions, and a nitty's own file exists
    only when its subtree has decisions of its own. A decision goes into
    the narrowest file that already exists and covers it; no file is
    created just because a nitty decided something. A nitty reads the
-   root, its channel's file and its ancestors' files that exist.
+   root, its topic's file and its ancestors' files that exist.
 9. The root is split once, as an exception to point 5's "nothing is
    moved later": a short project file (the model, terms, working rules)
-   and the n8s channel's file (how n8s is built: milestones, the state of
+   and the n8s topic's file (how n8s is built: milestones, the state of
    the code, checked flags). Decided (2026-12-22, nitty 33): the order
    is a) build point 7 (the first message and the notice point to the
-   channel's file, `channels.toml` moved), then b) split right away,
-   without waiting for a second channel, and rename channel 1 to `n8s`
-   (`n8s channel rename`). Done (nitty 34): the root keeps the model,
+   topic's file, `topics.toml` moved), then b) split right away,
+   without waiting for a second topic, and rename topic 1 to `n8s`
+   (`n8s topic rename`). Done (nitty 34): the root keeps the model,
    terms, shared knowledge, name and repository, working rules and open
    points 1, 20, 21; everything else moved to
-   `nanonities/channels/1/AGENTS.md`.
+   `nanonities/topics/1/AGENTS.md`.
 
 ## Name and repository (earlier draft)
 
