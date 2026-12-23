@@ -4,7 +4,7 @@
 //! on the left and the main area on the right, under the timeline; every other nitty's pane
 //! waits in a hidden window of its own. A pane carries its nitty's id in
 //! the pane option `@n8s`, its role in `@n8s_role` (sidebar, prompt,
-//! timeline, nitty, or blank: the new prompt)
+//! timeline, home (`headless.rs`), nitty, or blank: the new prompt)
 //! and, for a nitty, `@n8s_state` (running, ended, card). Which nitties are
 //! live is read from tmux each time, never stored.
 
@@ -197,8 +197,9 @@ impl Tmux {
 
     /// Creates the session and its workspace window, or repairs them: a
     /// missing or dead sidebar, a missing main area, prompt box or timeline. Sources
-    /// `conf` each time, written to `conf_path`.
-    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, prompt, timeline]: [&[String]; 4], env: &[(String, String)], conf: (&Path, &str)) -> Result<Workspace> {
+    /// `conf` each time, written to `conf_path`. The timeline is only there if
+    /// `above`.
+    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, prompt, timeline]: [&[String]; 4], env: &[(String, String)], conf: (&Path, &str), above: bool) -> Result<Workspace> {
         let cwd = cwd.display().to_string();
         let with = |mut args: Vec<String>, argv: &[String]| {
             for (k, v) in env {
@@ -246,7 +247,7 @@ impl Tmux {
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), prompt))?;
             self.set(&pane, ROLE, "prompt")?;
         }
-        if let Some(w) = self.workspace()?.filter(|w| w.timeline.is_none()) {
+        if let Some(w) = self.workspace()?.filter(|w| above && w.timeline.is_none()) {
             let args = vec!["split-window", "-v", "-b", "-d", "-l", TIMELINE_HEIGHT, "-t", &w.main, "-c", &cwd, "-P", "-F", "#{pane_id}"];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), timeline))?;
             self.set(&pane, ROLE, "timeline")?;

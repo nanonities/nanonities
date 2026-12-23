@@ -5,7 +5,7 @@
 use crate::nitty::Nitty;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Entry {
     User(String),
     Assistant(String),
@@ -21,6 +21,17 @@ pub fn claude(transcript: &str) -> Vec<Entry> {
 
 /// The same, each entry with its time (RFC 3339, UTC, as written).
 pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
+    claude_entries(transcript, false)
+}
+
+/// The text between `<name>` and `</name>`.
+fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(&format!("<{name}>"))?;
+    Some(rest.split_once(&format!("</{name}>"))?.0.trim())
+}
+
+/// The same; with `commands`, the slash commands and what they printed too.
+pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> {
     let mut out = Vec::new();
     for line in transcript.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
@@ -39,8 +50,18 @@ pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
                     _ => continue,
                 };
                 let t = text.trim();
-                if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !t.starts_with("<task-notification") {
+                if commands && let Some(name) = tag(t, "command-name") {
+                    let line = format!("{name} {}", tag(t, "command-args").unwrap_or_default());
+                    out.push((at.to_string(), Entry::User(line.trim().to_string())));
+                } else if commands && let Some(printed) = tag(t, "local-command-stdout").filter(|p| !p.is_empty()) {
+                    out.push((at.to_string(), Entry::Assistant(printed.to_string())));
+                } else if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !t.starts_with("<task-notification") {
                     out.push((at.to_string(), Entry::User(t.to_string())));
+                }
+            }
+            Some("system") if commands && v["subtype"] == "local_command" => {
+                if let Some(printed) = v["content"].as_str().and_then(|t| tag(t, "local-command-stdout")).filter(|p| !p.is_empty()) {
+                    out.push((at.to_string(), Entry::Assistant(printed.to_string())));
                 }
             }
             Some("assistant") => {
@@ -112,7 +133,7 @@ pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
 }
 
 /// `Bash: Build and run unit tests`, `Read: src/main.rs`.
-fn fold(name: &str, input: &serde_json::Value) -> String {
+pub(crate) fn fold(name: &str, input: &serde_json::Value) -> String {
     let hint = ["description", "file_path", "path", "pattern", "command", "query", "url", "prompt"]
         .iter()
         .find_map(|k| input[*k].as_str())
@@ -173,6 +194,19 @@ mod tests {
             pi_timed(&t),
             [at("T2", Entry::User("look".into())), at("T3", Entry::Assistant("Yes.".into())), at("T3", Entry::Tool("bash: ls".into()))]
         );
+    }
+
+    #[test]
+    fn slash_commands_are_entries_only_when_asked_for() {
+        let t = [
+            r#"{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>x</local-command-caveat>"}}"#,
+            r#"{"type":"user","timestamp":"T","message":{"role":"user","content":"<command-name>/model</command-name>\n  <command-message>model</command-message>\n <command-args>sonnet</command-args>"}}"#,
+            r#"{"type":"system","subtype":"local_command","timestamp":"T","content":"<local-command-stdout>Set model</local-command-stdout>"}"#,
+        ]
+        .join("\n");
+        assert_eq!(claude(&t), []);
+        let all: Vec<Entry> = claude_entries(&t, true).into_iter().map(|(_, e)| e).collect();
+        assert_eq!(all, [Entry::User("/model sonnet".into()), Entry::Assistant("Set model".into())]);
     }
 
     #[test]

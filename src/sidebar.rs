@@ -126,6 +126,7 @@ fn positions(rows: &[Item]) -> Vec<Pos> {
 pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let panes = ctx.tmux.panes()?;
     let main = ctx.tmux.workspace()?.map(|w| w.main);
+    let target = crate::headless::shown(ctx)?;
     let by_id: BTreeMap<u32, _> = panes.iter().filter(|p| p.role == "nitty").filter_map(|p| Some((p.nitty?, p))).collect();
     let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
     let (all, topics) = crate::topics::load_synced(&ctx.store, above)?;
@@ -154,8 +155,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
                 wrote: n.last_write(),
-                waiting: n.file(WAITING).exists(),
-                shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()),
+                waiting: n.file(WAITING).exists() || crate::headless::asks(n),
+                shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
                 usage: usage.as_ref().and_then(|u| u.percent()),
                 stats: crate::stats::Row {
                     live: run == Run::Running,
@@ -228,6 +229,9 @@ pub enum Action {
     Detach,
     /// The waiting subject cut stays in this session.
     Stay(u32),
+    /// To the harness's own screen of the shown chat, or back; `now` cuts a
+    /// running turn.
+    Screen { now: bool },
 }
 
 /// What the input being typed is for.
@@ -256,6 +260,7 @@ pub struct App {
     told: Option<u32>,
     pub input: Option<Input>,
     pending_x: Option<(u32, Instant)>,
+    pending_r: Option<Instant>,
     pub status: String,
     /// This pane has the keyboard. The title bar and the selected row
     /// light up only then.
@@ -286,6 +291,7 @@ impl Default for App {
             told: None,
             input: None,
             pending_x: None,
+            pending_r: None,
             status: String::new(),
             focused: false,
             offset: 0,
@@ -425,6 +431,11 @@ impl App {
             let id = rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor);
             return id.map_or(Action::None, Action::Stay);
         }
+        if c == 'r' && self.input.is_none() {
+            self.status.clear();
+            let again = self.pending_r.take().is_some_and(|at| now.duration_since(at) < CONFIRM);
+            return Action::Screen { now: again };
+        }
         if c == 'h' && self.input.is_none() {
             self.status.clear();
             return Action::Compose { other: true };
@@ -546,7 +557,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
             Line::from("↵/→ show  n new prompt"),
             Line::from("x close  c continue  q quit"),
             Line::from("m move   r rename topic"),
-            Line::from("alt+shift: ←→↑↓ n x c h s"),
+            Line::from("alt+shift: ←→↑↓ n x c h s r"),
         ]
     };
     let hint = if app.focused { Style::default().dim() } else { Style::default().dark_gray() };
@@ -741,6 +752,20 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             let n = ctx.store.continue_from(id, None)?;
             app.cursor = Some(n.id);
             run::show(ctx, n.id, true)?;
+        }
+        Action::Screen { now } => {
+            use crate::headless::Toggled;
+            // The chat shown now: the last reread may be older.
+            let id = crate::headless::shown(ctx)?;
+            app.status = match crate::headless::toggle(ctx, id, now)? {
+                Toggled::Busy => {
+                    app.pending_r = Some(Instant::now());
+                    "A turn is running; alt+shift+r again cuts it.".into()
+                }
+                Toggled::Off => "`headless` is off: each chat has its own screen.".into(),
+                Toggled::Screen => "Its own screen; alt+shift+r goes back.".into(),
+                Toggled::Timeline => String::new(),
+            };
         }
         Action::Detach => ctx.tmux.detach()?,
         Action::Stay(id) => {

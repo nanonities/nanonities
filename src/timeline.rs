@@ -19,7 +19,7 @@ use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::crossterm::execute;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
@@ -51,8 +51,16 @@ pub struct Chat {
     pub running: bool,
 }
 
+impl Chat {
+    pub(crate) fn of(n: &Nitty, all: &[Nitty], topics: &Topics, running: bool) -> Chat {
+        let top = n.ancestors.first().copied().unwrap_or(n.id);
+        let topic = topics.of(top).map(|t| Topics::title(t, all));
+        Chat { title: n.meta.title.clone(), parent: n.parent(), topic, running }
+    }
+}
+
 /// What the user wrote, without what n8s put around it.
-fn clean(n: &Nitty, text: &str) -> String {
+pub(crate) fn clean(n: &Nitty, text: &str) -> String {
     let text = crate::notice::strip(text);
     if !text.starts_with("[nanonities] nitty ") {
         return text.trim().to_string();
@@ -180,8 +188,13 @@ fn divider(id: u32, chat: &Chat, first: bool, width: usize) -> Line<'static> {
     if first { line.cyan().bold() } else { line.cyan() }
 }
 
-/// The wrapped bodies: for each turn, the width and the number of entries
-/// they were made with. A transcript only grows.
+/// Grows whenever a turn does: also while its last reply is being written.
+fn weight(t: &Turn) -> usize {
+    t.entries.iter().map(|e| 1 + match e { Entry::User(s) | Entry::Assistant(s) | Entry::Tool(s) => s.len() }).sum()
+}
+
+/// The wrapped bodies: for each turn, the width and the weight they were
+/// made with. A transcript only grows.
 type Bodies = HashMap<Key, (usize, usize, Rc<Vec<Line<'static>>>)>;
 
 #[derive(Default)]
@@ -240,10 +253,10 @@ impl App {
                 continue;
             }
             let lines = match self.bodies.get(&key) {
-                Some((w, n, lines)) if (*w, *n) == (width, turn.entries.len()) => lines.clone(),
+                Some((w, n, lines)) if (*w, *n) == (width, weight(turn)) => lines.clone(),
                 _ => {
                     let lines = Rc::new(body(turn, width));
-                    self.bodies.insert(key, (width, turn.entries.len(), lines.clone()));
+                    self.bodies.insert(key, (width, weight(turn), lines.clone()));
                     lines
                 }
             };
@@ -305,14 +318,8 @@ impl App {
 
     pub fn draw(&mut self, f: &mut Frame) {
         let [text, foot] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
-        self.height = usize::from(text.height);
-        if self.width != usize::from(text.width) {
-            self.layout(usize::from(text.width));
-        }
-        self.top = if self.follow { self.end() } else { self.top.min(self.end()) };
-        let shown: Vec<Line> = self.rows.iter().skip(self.top).take(self.height).map(Row::line).collect();
-        f.render_widget(Paragraph::new(shown), text);
-        let below = self.rows.len().saturating_sub(self.top + self.height);
+        self.draw_text(f, text);
+        let below = self.below();
         let more = if below > 0 { format!(" ↓ {below} more lines ") } else { String::new() };
         let to = match self.target {
             Some(id) => format!("→ {id} · {}", self.chats.get(&id).map_or("", |c| c.title.as_str())),
@@ -324,12 +331,43 @@ impl App {
         f.render_widget(Paragraph::new(to).style(Style::default().cyan().bold()), left);
         f.render_widget(Paragraph::new(more).yellow(), right);
     }
+
+    /// The lines under the last one on screen.
+    pub(crate) fn below(&self) -> usize {
+        self.rows.len().saturating_sub(self.top + self.height)
+    }
+
+    /// The last turn's chat.
+    pub(crate) fn last_chat(&self) -> Option<u32> {
+        self.last.map(|k| k.0)
+    }
+
+    pub(crate) fn page(&self) -> isize {
+        self.height.saturating_sub(2) as isize
+    }
+
+    pub(crate) fn relayout(&mut self) {
+        self.layout(self.width);
+    }
+
+    /// The scroll alone, in `text`.
+    pub(crate) fn draw_text(&mut self, f: &mut Frame, text: Rect) {
+        self.height = usize::from(text.height);
+        if self.width != usize::from(text.width) {
+            self.layout(usize::from(text.width));
+        }
+        self.top = if self.follow { self.end() } else { self.top.min(self.end()) };
+        let shown: Vec<Line> = self.rows.iter().skip(self.top).take(self.height).map(Row::line).collect();
+        f.render_widget(Paragraph::new(shown), text);
+    }
 }
 
 /// The transcripts as last read: a file is read again only when its size or
 /// time changed.
 #[derive(Default)]
-struct Reader {
+pub(crate) struct Reader {
+    /// Slash commands and what they printed are part of the story.
+    pub(crate) commands: bool,
     paths: HashMap<u32, PathBuf>,
     seen: HashMap<u32, (u64, Option<SystemTime>, Rc<Vec<Turn>>)>,
 }
@@ -344,7 +382,7 @@ impl Reader {
         Some(path)
     }
 
-    fn turns(&mut self, store: &Store, n: &Nitty) -> Rc<Vec<Turn>> {
+    pub(crate) fn turns(&mut self, store: &Store, n: &Nitty) -> Rc<Vec<Turn>> {
         let path = self.path(store, n);
         let meta = path.as_ref().and_then(|p| std::fs::metadata(p).ok());
         let stamp = meta.map_or((0, None), |m| (m.len(), m.modified().ok()));
@@ -354,7 +392,8 @@ impl Reader {
             return turns.clone();
         }
         let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let entries = thread::timed(n, &text);
+        let claude = n.meta.harness.as_deref() == Some("claude");
+        let entries = if self.commands && claude { thread::claude_entries(&text, true) } else { thread::timed(n, &text) };
         let turns = Rc::new(turns(n, entries));
         self.seen.insert(n.id, (stamp.0, stamp.1, turns.clone()));
         turns
@@ -370,15 +409,8 @@ impl Reader {
         let topics = Topics::load(&ctx.store).unwrap_or_default();
         let (mut chats, mut turns) = (BTreeMap::new(), BTreeMap::new());
         for n in all.iter().filter(|n| n.meta.state != State::Proposed) {
-            let top = n.ancestors.first().copied().unwrap_or(n.id);
             let live = panes.iter().any(|p| p.nitty == Some(n.id) && p.state == "running" && !p.dead);
-            let chat = Chat {
-                title: n.meta.title.clone(),
-                parent: n.parent(),
-                topic: topics.of(top).map(|t| Topics::title(t, &all)),
-                running: live && !n.file(WAITING).exists(),
-            };
-            chats.insert(n.id, chat);
+            chats.insert(n.id, Chat::of(n, &all, &topics, live && !n.file(WAITING).exists()));
             turns.insert(n.id, self.turns(&ctx.store, n));
         }
         let same = chats == app.chats && turns.len() == app.turns.len() && turns.iter().all(|(id, t)| app.turns.get(id).is_some_and(|o| Rc::ptr_eq(o, t)));

@@ -1,0 +1,310 @@
+//! claude headless: `claude -p` with stream-json both ways. Checked against
+//! claude 2.1.357, with real calls.
+//!
+//! One JSON object a line. A line of the user is a `user` message; a turn
+//! starts with `system`/`init` and ends with `result`. The rest are control
+//! requests, answered by id, in both directions: `initialize` and
+//! `interrupt` from here, `can_use_tool` from claude, for each permission.
+//! Those arrive only with `--permission-prompt-tool stdio`, a value that
+//! `--help` does not list: without it claude denies what it would ask for.
+
+use crate::drive::{Answer, Ask, Driver, Event, Question};
+use crate::thread::fold;
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub struct Claude {
+    /// The slash commands it runs headless; empty until it said.
+    commands: BTreeSet<String>,
+    /// Those that act on a terminal of its own.
+    terminal: BTreeSet<String>,
+    /// The user cut the turn.
+    cut: bool,
+    requests: u32,
+}
+
+/// `/name` of a slash command, not of a path.
+pub fn command(line: &str) -> Option<&str> {
+    let name = line.trim_start().strip_prefix('/')?.split_whitespace().next()?;
+    name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':')).then_some(name)
+}
+
+impl Claude {
+    fn control(&mut self, request: Value) -> Vec<String> {
+        self.requests += 1;
+        vec![json!({ "type": "control_request", "request_id": format!("n8s-{}", self.requests), "request": request }).to_string()]
+    }
+}
+
+fn names(v: &Value) -> impl Iterator<Item = String> + '_ {
+    v.as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(String::from)
+}
+
+fn respond(id: &str, response: Value) -> String {
+    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } }).to_string()
+}
+
+/// All that a tool call would do, to be read before it is allowed.
+fn detail(input: &Value) -> String {
+    let text = |k: &str| input[k].as_str();
+    let mark = |s: &str, m: &str| s.lines().map(|l| format!("{m} {l}\n")).collect::<String>();
+    if let Some(c) = text("command") {
+        return c.to_string();
+    }
+    if let Some(p) = text("plan") {
+        return p.to_string();
+    }
+    if let (Some(file), Some(old), Some(new)) = (text("file_path"), text("old_string"), text("new_string")) {
+        let all = if input["replace_all"] == true { " (every occurrence)" } else { "" };
+        return format!("{file}{all}\n{}{}", mark(old, "-"), mark(new, "+"));
+    }
+    if let (Some(file), Some(content)) = (text("file_path"), text("content")) {
+        return format!("{file}\n{}", mark(content, "+"));
+    }
+    serde_json::to_string_pretty(input).unwrap_or_default()
+}
+
+/// What "always" would allow, and the updates that do it: the rules claude
+/// suggests, else the mode. Never more than what is told.
+fn always(suggestions: &Value) -> Option<(String, Value)> {
+    let all = suggestions.as_array()?;
+    let rules: Vec<&Value> = all.iter().filter(|s| s["type"] == "addRules" && s["behavior"] == "allow").collect();
+    if !rules.is_empty() {
+        let told: Vec<String> = rules
+            .iter()
+            .map(|s| {
+                let each: Vec<String> = s["rules"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|r| {
+                        let tool = r["toolName"].as_str().unwrap_or("?");
+                        r["ruleContent"].as_str().map_or(tool.to_string(), |c| format!("{tool}({c})"))
+                    })
+                    .collect();
+                format!("{} [{}]", each.join(", "), s["destination"].as_str().unwrap_or("?"))
+            })
+            .collect();
+        return Some((told.join(", "), json!(rules)));
+    }
+    let mode = all.iter().find(|s| s["type"] == "setMode" && s["mode"] == "acceptEdits")?;
+    Some((format!("every edit [{}]", mode["destination"].as_str().unwrap_or("?")), json!([mode])))
+}
+
+fn ask(id: &str, r: &Value) -> Ask {
+    let input = &r["input"];
+    let tool = r["tool_name"].as_str().unwrap_or("tool");
+    let mut ask = Ask { id: id.into(), data: json!({ "input": input }), ..Ask::default() };
+    if tool == "AskUserQuestion"
+        && let Some(all) = input["questions"].as_array()
+    {
+        let s = |v: &Value| v.as_str().unwrap_or_default().to_string();
+        ask.title = "a question".into();
+        ask.questions = all
+            .iter()
+            .map(|q| Question {
+                text: s(&q["question"]),
+                options: q["options"].as_array().into_iter().flatten().map(|o| (s(&o["label"]), s(&o["description"]))).collect(),
+            })
+            .collect();
+        return ask;
+    }
+    ask.title = fold(tool, input);
+    ask.detail = detail(input);
+    if let Some((told, updates)) = always(&r["permission_suggestions"]) {
+        ask.always = Some(told);
+        ask.data["updates"] = updates;
+    }
+    ask
+}
+
+impl Driver for Claude {
+    fn argv(&self, mut argv: Vec<String>, known: bool) -> Vec<String> {
+        // A session that ended before its first turn cannot be resumed.
+        if !known && let Some(a) = argv.iter_mut().find(|a| *a == "--resume") {
+            *a = "--session-id".into();
+        }
+        let flags = [
+            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--include-partial-messages", "--permission-prompt-tool", "stdio",
+        ];
+        argv.splice(1..1, flags.map(String::from));
+        argv
+    }
+
+    fn hello(&mut self) -> Vec<String> {
+        self.control(json!({ "subtype": "initialize" }))
+    }
+
+    fn refuse(&self, line: &str) -> Option<String> {
+        let name = command(line)?;
+        if matches!(name, "clear" | "reset" | "new") {
+            return Some(format!("/{name}: a new chat is alt+shift+n; this one keeps its session."));
+        }
+        let runs = self.commands.is_empty() || self.commands.contains(name);
+        (!runs || self.terminal.contains(name)).then(|| format!("/{name} needs claude's own screen: alt+shift+r opens it."))
+    }
+
+    fn line(&mut self, text: &str) -> Vec<String> {
+        self.cut = false;
+        vec![json!({ "type": "user", "message": { "role": "user", "content": text } }).to_string()]
+    }
+
+    fn interrupt(&mut self) -> Vec<String> {
+        self.cut = true;
+        self.control(json!({ "subtype": "interrupt" }))
+    }
+
+    fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String> {
+        let mut input = ask.data["input"].clone();
+        let response = match answer {
+            Answer::Deny => json!({ "behavior": "deny", "message": "The user said no to this. Ask what to do instead, or go on without it." }),
+            Answer::Allow => json!({ "behavior": "allow", "updatedInput": input }),
+            Answer::Always => json!({ "behavior": "allow", "updatedInput": input, "updatedPermissions": ask.data["updates"] }),
+            Answer::Replies(replies) => {
+                let answers: serde_json::Map<String, Value> =
+                    ask.questions.iter().zip(replies).map(|(q, r)| (q.text.clone(), json!(r))).collect();
+                input["answers"] = answers.into();
+                json!({ "behavior": "allow", "updatedInput": input })
+            }
+        };
+        vec![respond(&ask.id, response)]
+    }
+
+    fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else { return Default::default() };
+        // A subagent's own messages are not part of the chat.
+        if !v["parent_tool_use_id"].is_null() {
+            return Default::default();
+        }
+        let id = v["request_id"].as_str().unwrap_or_default();
+        let events = match v["type"].as_str().unwrap_or_default() {
+            "control_response" => {
+                let commands = &v["response"]["response"]["commands"];
+                if let Some(all) = commands.as_array() {
+                    self.commands = all.iter().flat_map(|c| names(&c["aliases"]).chain(c["name"].as_str().map(String::from))).collect();
+                }
+                // The first answer is to `initialize`, whatever it says.
+                vec![Event::Ready]
+            }
+            "control_request" if v["request"]["subtype"] == "can_use_tool" => vec![Event::Ask(ask(id, &v["request"]))],
+            "control_request" => {
+                let no = json!({ "type": "control_response", "response": { "subtype": "error", "request_id": id, "error": "not supported by n8s" } });
+                return (Vec::new(), vec![no.to_string()]);
+            }
+            "control_cancel_request" => vec![Event::Unasked(id.to_string())],
+            "system" if v["subtype"] == "init" => {
+                self.terminal = names(&v["terminal_slash_commands"]).collect();
+                vec![Event::Began]
+            }
+            "system" if v["subtype"] == "compact_boundary" => vec![Event::Tool("context compacted".into())],
+            "stream_event" => {
+                let d = &v["event"]["delta"];
+                d["text"].as_str().filter(|_| d["type"] == "text_delta").map(|t| Event::Text(t.to_string())).into_iter().collect()
+            }
+            "assistant" => v["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| match b["type"].as_str()? {
+                    "text" => Some(b["text"].as_str()?.trim()).filter(|t| !t.is_empty()).map(|t| Event::Said(t.to_string())),
+                    "tool_use" => Some(Event::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["input"]))),
+                    _ => None,
+                })
+                .collect(),
+            "result" => {
+                let cut = std::mem::take(&mut self.cut);
+                let error = (v["is_error"] == true && !cut).then(|| {
+                    let all: Vec<String> = names(&v["errors"]).collect();
+                    let text = v["result"].as_str().map(String::from).unwrap_or(all.join("; "));
+                    if text.is_empty() { "the turn failed".to_string() } else { text }
+                });
+                vec![Event::Ended { cut, error }]
+            }
+            _ => Vec::new(),
+        };
+        (events, Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn one(c: &mut Claude, v: Value) -> Event {
+        let (mut e, out) = c.read(&v.to_string());
+        assert!(out.is_empty() && e.len() == 1, "{e:?} {out:?}");
+        e.remove(0)
+    }
+
+    #[test]
+    fn the_command_is_headless_and_asks_over_stdio() {
+        let argv = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let a = Claude::default().argv(argv(&["claude", "--resume", "S", "--model", "opus"]), true);
+        assert_eq!(a[..2], ["claude", "-p"]);
+        assert!(a.windows(2).any(|w| w == ["--permission-prompt-tool", "stdio"]));
+        assert_eq!(a[a.len() - 4..], ["--resume", "S", "--model", "opus"]);
+        let a = Claude::default().argv(argv(&["claude", "--resume", "S"]), false);
+        assert_eq!(a[a.len() - 2..], ["--session-id", "S"]);
+    }
+
+    /// Lines as claude 2.1.357 wrote them, cut to what is read.
+    #[test]
+    fn a_turn_streams_calls_a_tool_and_ends() {
+        let mut c = Claude::default();
+        assert_eq!(one(&mut c, json!({"type":"control_response","response":{"subtype":"success","request_id":"n8s-1","response":{"commands":[{"name":"usage","aliases":["cost"]},{"name":"doctor"}]}}})), Event::Ready);
+        assert_eq!(one(&mut c, json!({"type":"system","subtype":"init","terminal_slash_commands":["doctor"]})), Event::Began);
+        assert_eq!(one(&mut c, json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"parent_tool_use_id":null})), Event::Text("Hel".into()));
+        assert_eq!(one(&mut c, json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]},"parent_tool_use_id":null})), Event::Said("Hello".into()));
+        assert_eq!(one(&mut c, json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls","description":"List"}}]}})), Event::Tool("Bash: List".into()));
+        assert_eq!(c.read(&json!({"type":"assistant","message":{"content":[{"type":"text","text":"sub"}]},"parent_tool_use_id":"t"}).to_string()).0, []);
+        assert_eq!(one(&mut c, json!({"type":"result","subtype":"success","is_error":false,"result":"Hello"})), Event::Ended { cut: false, error: None });
+        assert_eq!(one(&mut c, json!({"type":"result","subtype":"success","is_error":true,"result":"no credit"})), Event::Ended { cut: false, error: Some("no credit".into()) });
+        assert!(c.interrupt()[0].contains(r#""subtype":"interrupt""#));
+        assert_eq!(one(&mut c, json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic]"]})), Event::Ended { cut: true, error: None });
+
+        assert_eq!(c.refuse("/cost"), None);
+        assert_eq!(c.refuse("/home/v is a path"), None);
+        assert!(c.refuse("/resume").unwrap().contains("alt+shift+r"));
+        assert!(c.refuse("/doctor").is_some() && c.refuse("/clear").unwrap().contains("alt+shift+n"));
+    }
+
+    #[test]
+    fn a_permission_tells_all_and_always_allows_only_what_it_tells() {
+        let mut c = Claude::default();
+        let suggestions = json!([
+            {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a.txt"}],"behavior":"allow","destination":"localSettings"},
+            {"type":"setMode","mode":"acceptEdits","destination":"session"}]);
+        let input = json!({"command":"touch a.txt\nrm b","description":"Create a file"});
+        let e = one(&mut c, json!({"type":"control_request","request_id":"R","request":{"subtype":"can_use_tool","tool_name":"Bash","input":input,"permission_suggestions":suggestions}}));
+        let Event::Ask(a) = e else { panic!("{e:?}") };
+        assert_eq!((a.id.as_str(), a.title.as_str(), a.detail.as_str()), ("R", "Bash: Create a file", "touch a.txt\nrm b"));
+        assert_eq!(a.always.as_deref(), Some("Bash(touch a.txt) [localSettings]"));
+        let sent = |c: &mut Claude, a: &Ask, x: Answer| serde_json::from_str::<Value>(&c.answer(a, &x)[0]).unwrap()["response"].clone();
+        let r = sent(&mut c, &a, Answer::Always);
+        assert_eq!((&r["request_id"], &r["response"]["updatedInput"]), (&json!("R"), &input));
+        assert_eq!(r["response"]["updatedPermissions"].as_array().unwrap().len(), 1, "not the mode");
+        assert!(sent(&mut c, &a, Answer::Allow)["response"].get("updatedPermissions").is_none());
+        assert_eq!(sent(&mut c, &a, Answer::Deny)["response"]["behavior"], "deny");
+        assert_eq!(one(&mut c, json!({"type":"control_cancel_request","request_id":"R"})), Event::Unasked("R".into()));
+        let (_, back) = c.read(&json!({"type":"control_request","request_id":"H","request":{"subtype":"mcp_message"}}).to_string());
+        assert!(back[0].contains("error"), "never left waiting");
+    }
+
+    #[test]
+    fn a_question_is_answered_by_its_text() {
+        let mut c = Claude::default();
+        let input = json!({"questions":[{"question":"Tea or coffee?","options":[{"label":"Tea","description":"hot"}]}]});
+        let e = one(&mut c, json!({"type":"control_request","request_id":"Q","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":input}}));
+        let Event::Ask(a) = e else { panic!("{e:?}") };
+        assert_eq!(a.questions, [Question { text: "Tea or coffee?".into(), options: vec![("Tea".into(), "hot".into())] }]);
+        assert!(c.answer(&a, &Answer::Replies(vec!["Tea".into()]))[0].contains(r#""answers":{"Tea or coffee?":"Tea"}"#));
+    }
+
+    #[test]
+    fn an_edit_is_shown_as_what_goes_and_what_comes() {
+        assert_eq!(detail(&json!({"file_path":"/a","old_string":"x\ny","new_string":"z"})), "/a\n- x\n- y\n+ z\n");
+        assert_eq!(detail(&json!({"file_path":"/a","content":"z"})), "/a\n+ z\n");
+    }
+}
