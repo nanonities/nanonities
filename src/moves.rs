@@ -152,4 +152,17 @@ mod tests {
         assert!(note.contains("+other") && !note.contains("known"), "{note}");
         assert_eq!(crate::notice::take(&store, &store.get(3).unwrap()).unwrap(), None);
     }
+
+    #[test]
+    fn an_own_edit_right_after_a_move_is_not_noted() {
+        let (_d, store) = store();
+        let summary = |id| store.get(id).unwrap().file("AGENTS.md");
+        std::fs::write(summary(2), "one\ntwo\n").unwrap();
+        crate::notice::snapshot(&store, &store.get(3).unwrap()).unwrap();
+        to(&store, 2, None).unwrap();
+        std::fs::write(summary(2), "1\ntwo\n").unwrap();
+        let edit = crate::notice::Edit::Replace(vec![("one".into(), "1".into(), false)]);
+        crate::notice::own_edit(&store, &store.get(3).unwrap(), &summary(2), &edit).unwrap();
+        assert_eq!(crate::notice::take(&store, &store.get(3).unwrap()).unwrap(), None);
+    }
 }

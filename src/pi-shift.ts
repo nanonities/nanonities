@@ -18,8 +18,8 @@ export default function (pi) {
       const fs = await import("node:fs");
       const { spawnSync } = await import("node:child_process");
       const pass = dir + "/shift-pass";
-      // The line goes through: the notice, if a shared file changed, is
-      // added after it.
+      // The line goes through: the notice, if a shared file changed, and
+      // the notes queued for this chat are added after it.
       const through = () => {
         const ran = spawnSync(exe, ["notice", id], { input: text, encoding: "utf8" });
         const note = ran.status === 0 ? String(ran.stdout || "").trim() : "";
@@ -46,6 +46,21 @@ export default function (pi) {
     } catch (e) {
       ctx.ui.notify(String(e), "error");
       return { action: "continue" };
+    }
+  });
+
+  // The session's own edit of a file: n8s does not note it back to it.
+  pi.on("tool_result", async (event, ctx) => {
+    if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;
+    try {
+      const { resolve } = await import("node:path");
+      const { spawnSync } = await import("node:child_process");
+      const { path, content, edits } = event.input;
+      const file = resolve(ctx.cwd, String(path).replace(/^@/, "").replace(/^~(?=\/)/, process.env.HOME ?? "~"));
+      const input = JSON.stringify({ tool_input: { file_path: file, content, edits } });
+      spawnSync(exe, ["edited"], { input, encoding: "utf8" });
+    } catch {
+      // At worst the edit is noted back.
     }
   });
 

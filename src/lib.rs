@@ -15,6 +15,7 @@ pub mod moves;
 pub mod lock;
 pub mod net;
 pub mod nitty;
+pub mod note;
 pub mod notice;
 pub mod pane;
 pub mod promptbox;

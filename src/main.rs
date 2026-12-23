@@ -65,6 +65,13 @@ enum Cmd {
     /// Move a chat, with its replies, under another one; without a parent,
     /// to the top level, in the topic it was in. Sessions go on unchanged.
     Move { id: u32, parent: Option<u32> },
+    /// Leave a note for a chat: its session gets it once, after the next
+    /// line written there, also when that line reopens or resumes it.
+    Note {
+        id: u32,
+        #[arg(required = true)]
+        text: Vec<String>,
+    },
     /// The conversations, read-only: one row per nitty; Enter opens its
     /// thread from its transcript.
     View,
@@ -94,15 +101,20 @@ enum Cmd {
     /// Claude's Stop hook: the turn ended, the session waits for the user.
     #[command(hide = true)]
     ClaudeStop,
+    /// After a session's own file edit: a watched file's edit is not noted
+    /// back to it. The tool call is JSON on stdin; the nitty is `N8S_NITTY`.
+    #[command(hide = true)]
+    Edited,
     /// The full prompt of the selected chat, above the workspace.
     #[command(hide = true)]
     PromptBox,
     /// Every chat in one scroll, above the main area.
     #[command(hide = true)]
     Timeline,
-    /// The notice for the line about to be sent: what changed in the shared
-    /// files since nitty `id` last saw them. The pi hook calls it with the
-    /// line on stdin; prints nothing when nothing changed.
+    /// What to add after the line about to be sent: what changed in the
+    /// shared files since nitty `id` last saw them, and the notes queued for
+    /// it. The pi hook calls it with the
+    /// line on stdin; prints nothing when there is nothing to add.
     #[command(hide = true)]
     Notice { id: u32 },
     /// Holds a withheld line for a second, then a child opens unless stayed.
@@ -225,6 +237,10 @@ fn main() -> Result<()> {
                 None => println!("{id} is a top-level chat"),
             }
         }
+        Cmd::Note { id, text } => {
+            nanonities::note::queue(&Store::find(&cwd)?.get(id)?, &text.join(" "))?;
+            println!("chat {id}: the note goes with the next line written there");
+        }
         Cmd::Classify { id } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
             let raw = std::io::read_to_string(std::io::stdin())?;
@@ -257,6 +273,20 @@ fn main() -> Result<()> {
                 let _ = std::fs::write(dir.join(nanonities::nitty::WAITING), "");
             }
         }
+        Cmd::Edited => {
+            // Never fails the turn: at worst the edit is noted back.
+            let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            let done = (|| -> Result<()> {
+                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else { return Ok(()) };
+                let Some((path, edit)) = nanonities::notice::parse_edit(&raw)? else { return Ok(()) };
+                let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+                let store = Store::find(&from)?;
+                nanonities::notice::own_edit(&store, &store.get(id)?, &path, &edit)
+            })();
+            if let Err(e) = done {
+                eprintln!("n8s: {e:#}");
+            }
+        }
         Cmd::PromptBox => nanonities::promptbox::run(&Store::find(&cwd)?)?,
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Notice { id } => {
@@ -264,7 +294,7 @@ fn main() -> Result<()> {
             let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
             shift::through(&store, id, &line)?;
             let n = store.get(id)?;
-            if let Some(note) = nanonities::notice::take(&store, &n)? {
+            if let Some(note) = nanonities::notice::added(&store, &n)? {
                 print!("{note}");
             }
         }

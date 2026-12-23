@@ -139,10 +139,15 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
         }
         // A resume message carries the notice: what changed in the shared
         // files since the session last saw them, closed time included.
+        // Without a message it stays for the next line, as queued notes do:
+        // the hook, which this message passes too, adds those.
         State::Open | State::Closed => {
-            let first = match (message, crate::notice::take(&ctx.store, &n)?) {
-                (Some(m), Some(note)) => Some(format!("{m}\n\n{note}")),
-                (m, _) => m.map(String::from),
+            let first = match message {
+                Some(m) => Some(match crate::notice::take(&ctx.store, &n)? {
+                    Some(note) => format!("{m}\n\n{note}"),
+                    None => m.to_string(),
+                }),
+                None => None,
             };
             (true, n.meta.session.clone().unwrap_or_default(), first)
         }
