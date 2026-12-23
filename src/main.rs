@@ -112,6 +112,16 @@ enum Cmd {
     /// Every chat in one scroll, above the main area.
     #[command(hide = true)]
     Timeline,
+    /// The timeline with n8s's own input: the main area when `headless` is on.
+    #[command(hide = true)]
+    Home,
+    /// Runs a chat's harness headless: its command after `--`.
+    #[command(hide = true)]
+    Drive {
+        id: u32,
+        #[arg(last = true)]
+        argv: Vec<String>,
+    },
     /// What to add after the line about to be sent: what changed in the
     /// shared files since nitty `id` last saw them, and the notes queued for
     /// it. The pi hook calls it with the
@@ -274,7 +284,9 @@ fn main() -> Result<()> {
         }
         Cmd::ClaudeStop => {
             // Never fails the turn.
-            if let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+            // A driver marks the end itself, once no line is queued.
+            if std::env::var_os(nanonities::drive::DRIVEN).is_none()
+                && let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
                 let _ = std::fs::write(dir.join(nanonities::nitty::WAITING), "");
             }
         }
@@ -294,6 +306,8 @@ fn main() -> Result<()> {
         }
         Cmd::PromptBox => nanonities::promptbox::run(&Store::find(&cwd)?)?,
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,
+        Cmd::Home => nanonities::home::run(&Ctx::new(Store::find(&cwd)?)?)?,
+        Cmd::Drive { id, argv } => nanonities::drive::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,
         Cmd::Notice { id } => {
             let store = Store::find(&cwd)?;
             let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();

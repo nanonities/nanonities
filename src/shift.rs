@@ -200,7 +200,8 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     if text.is_empty() || text.starts_with('/') {
         return Ok(None);
     }
-    if take_pass(&ctx.store, id)? {
+    // n8s judged the line before it sent it.
+    if std::env::var_os(crate::drive::DRIVEN).is_some() || take_pass(&ctx.store, id)? {
         through(&ctx.store, id, &s.prompt)?;
         return notice_context(ctx, id);
     }
@@ -391,7 +392,7 @@ pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
         // The blocked line is still in claude's input; ctrl+c empties it.
         ctx.tmux.keys(&p.id, &["C-c"])?;
     }
-    ctx.tmux.type_line(&p.id, &crate::harness::handoff_prompt(&handoff))
+    type_in(ctx, &n, &p.id, &crate::harness::handoff_prompt(&handoff))
 }
 
 /// Nitties whose handoff is written while their line waits for it.
@@ -434,6 +435,10 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
         // The handoff was already asked for, and claude's input emptied:
         // the line is typed again, after the handoff turn.
         let message = fs::read_to_string(&wait)?;
+        if crate::headless::takes(ctx, &n)? {
+            fs::remove_file(&wait)?;
+            return crate::headless::send(ctx, id, &message).map(|()| true);
+        }
         let Some(p) = ctx.tmux.pane_of(id)? else {
             anyhow::bail!("nitty {id} has no pane to stay in");
         };
@@ -448,6 +453,10 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
     }
     let text = fs::read_to_string(&path)?;
     let Some((_, message)) = text.split_once('\n') else { return Ok(false) };
+    if crate::headless::takes(ctx, &n)? {
+        fs::remove_file(&path)?;
+        return crate::headless::send(ctx, id, message).map(|()| true);
+    }
     let Some(p) = ctx.tmux.pane_of(id)? else {
         anyhow::bail!("nitty {id} has no pane to stay in");
     };
@@ -462,8 +471,14 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
     Ok(true)
 }
 
+/// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::nitty::Nitty) -> bool {
-    n.meta.harness.as_deref() == Some("claude")
+    n.meta.harness.as_deref() == Some("claude") && !crate::headless::driven(n)
+}
+
+/// Gives n8s's own words, or a line that waited, to the running session.
+fn type_in(ctx: &Ctx, n: &crate::nitty::Nitty, pane: &str, text: &str) -> Result<()> {
+    if crate::headless::line(ctx, n, text)? { Ok(()) } else { ctx.tmux.type_line(pane, text) }
 }
 
 /// The waiting line of the shown nitty, if it is still waiting.
@@ -525,9 +540,11 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
             ctx.tmux.keys(p, &["C-c"])?;
         }
         if !here.is_empty() {
-            fs::write(n.file(PASS), "")?;
-            ctx.tmux.literal(p, &split::kept(message, &parts, &here))?;
-            ctx.tmux.keys(p, &["Enter"])?;
+            // No hook judges a driven chat's lines: nothing to let through.
+            if !crate::headless::driven(n) {
+                fs::write(n.file(PASS), "")?;
+            }
+            type_in(ctx, n, p, &split::kept(message, &parts, &here))?;
         }
     }
     for &c in &children {

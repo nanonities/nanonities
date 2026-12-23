@@ -24,6 +24,9 @@ pub struct Layer {
     /// The tmux key that moves between the sidebar and the main area,
     /// as tmux names it; `M-s` (Alt+s) when unset.
     pub focus_key: Option<String>,
+    /// Drive the harness headless, with n8s's own input under the timeline
+    /// (`headless.rs`); off when unset.
+    pub headless: Option<bool>,
     /// The program to run per harness, when it is not the harness's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
@@ -171,6 +174,7 @@ impl Layer {
         if top.focus_key.is_some() {
             self.focus_key = top.focus_key;
         }
+        self.headless = top.headless.or(self.headless);
         self.commands.extend(top.commands);
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
@@ -196,6 +200,7 @@ pub struct Settings {
     /// The program to run, if a layer names one for this harness.
     pub command: Option<String>,
     pub focus_key: String,
+    pub headless: bool,
     pub min_words: usize,
     pub same_above: f32,
     pub window: usize,
@@ -246,6 +251,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         llm: merged.llm,
         command,
         focus_key,
+        headless: merged.headless.unwrap_or(false),
         min_words: merged.shift.min_words(),
         same_above: merged.shift.same_above(),
         window: merged.shift.window(),
@@ -338,6 +344,13 @@ mod tests {
         assert_eq!(resolve([]).answer_above, ShiftCfg::ANSWER_ABOVE);
         let s = resolve([layer("[shift]\nanswer_above = 0.3"), layer("[shift]\nwindow = 4")]);
         assert_eq!((s.answer_above, s.window), (0.3, 4));
+    }
+
+    #[test]
+    fn headless_is_off_until_asked_for() {
+        assert!(!resolve([]).headless);
+        assert!(resolve([layer("headless = true"), layer("llm = \"opus\"")]).headless);
+        assert!(!resolve([layer("headless = true"), layer("headless = false")]).headless);
     }
 
     #[test]

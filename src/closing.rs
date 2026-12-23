@@ -70,7 +70,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
         n.meta.title
     );
     let main = ctx.tmux.workspace()?.map(|w| w.main);
-    let shown = ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main);
+    let shown = ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main) || crate::headless::shown(ctx)? == Some(id);
     run::close(ctx, id, true)?;
     let title = crate::shift::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
     let child = ctx.store.create(Some(id), &title, &seed)?;

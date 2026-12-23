@@ -47,7 +47,7 @@ pub struct Editor {
     /// The other harness was chosen with Alt+Shift+h.
     other: bool,
     error: String,
-    focused: bool,
+    pub(crate) focused: bool,
 }
 
 impl Editor {
@@ -72,7 +72,32 @@ impl Editor {
         self.other.then(|| self.harnesses().0.to_string())
     }
 
-    fn insert(&mut self, text: &str) {
+    /// The text, taken out of the input.
+    pub(crate) fn take(&mut self) -> String {
+        self.at = 0;
+        std::mem::take(&mut self.text).into_iter().collect()
+    }
+
+    /// Puts back a text that could not be sent, before what is there.
+    pub(crate) fn restore(&mut self, text: &str) {
+        let now = self.take();
+        self.insert(text);
+        if !now.is_empty() {
+            self.insert("\n");
+            self.insert(&now);
+        }
+    }
+
+    /// The text in lines of `width`, with the cursor in it, and its row.
+    pub(crate) fn lines(&self, width: usize) -> (Vec<String>, usize) {
+        let mut typed = self.text.clone();
+        typed.insert(self.at, '▏');
+        let lines = promptbox::wrap(&typed.into_iter().collect::<String>(), width);
+        let row = lines.iter().position(|l| l.contains('▏')).unwrap_or(0);
+        (lines, row)
+    }
+
+    pub(crate) fn insert(&mut self, text: &str) {
         let new: Vec<char> = text.replace("\r\n", "\n").replace('\r', "\n").chars().collect();
         let n = new.len();
         self.text.splice(self.at..self.at, new);
@@ -134,10 +159,7 @@ impl Editor {
 
 pub fn draw(f: &mut Frame, ed: &Editor) {
     let area = f.area();
-    let mut typed = ed.text.clone();
-    typed.insert(ed.at, '▏');
-    let typed: String = typed.into_iter().collect();
-    let lines = promptbox::wrap(&typed, usize::from(area.width.saturating_sub(6)));
+    let (lines, row) = ed.lines(usize::from(area.width.saturating_sub(6)));
     let most = area.height.saturating_sub(4).max(3);
     let height = u16::try_from(lines.len() + 2).unwrap_or(most).min(most);
     let [input, help, error] = Layout::vertical([Constraint::Length(height), Constraint::Length(2), Constraint::Min(0)]).areas(area);
@@ -145,7 +167,6 @@ pub fn draw(f: &mut Frame, ed: &Editor) {
     let (now, other) = ed.harnesses();
     let room = usize::from(height.saturating_sub(2));
     // The cursor's line stays in view.
-    let row = lines.iter().position(|l| l.contains('▏')).unwrap_or(0);
     let skip = (row + 1).saturating_sub(room);
     let body: Vec<Line> = lines
         .into_iter()

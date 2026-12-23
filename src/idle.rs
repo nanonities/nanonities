@@ -8,6 +8,7 @@
 //! and exit. One that ignores it is left alone.
 
 use crate::config::IdleCfg;
+use crate::drive::{self, Live, Request, driven};
 use crate::nitty::{State, WAITING};
 use crate::run::Ctx;
 use crate::shift::{HANDOFF_WAIT, PASS, SHIFT};
@@ -89,8 +90,15 @@ impl Idle {
                 && let Some(pid) = may_end(ctx, id)?
                 && !self.asked.contains(&pid)
             {
-                // SAFETY: a signal to a child of this chat's own pane.
-                if unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) } == 0 {
+                let n = ctx.store.get(id)?;
+                let asked = if driven(&n) {
+                    // Its driver ends it, as when the chat closes.
+                    drive::request(&n.dir, &Request::Stop).is_ok()
+                } else {
+                    // SAFETY: a signal to a child of this chat's own pane.
+                    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 }
+                };
+                if asked {
                     self.asked.insert(pid);
                     left = left.saturating_sub(1);
                     ended.push(id);
@@ -123,6 +131,12 @@ fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
     let Some([harness]) = pane.pid.and_then(children).and_then(|c| <[u32; 1]>::try_from(c).ok()) else { return Ok(None) };
     if children(harness).is_none_or(|c| !c.is_empty()) {
         return Ok(None);
+    }
+    if driven(&n) {
+        // No screen of its own: what it asks or has not sent is in its state.
+        let live = Live::load(&n);
+        let free = !live.busy && live.asks.is_empty() && live.queue.is_empty() && drive::requests(&n.dir, live.read).0.is_empty();
+        return Ok(free.then_some(harness));
     }
     let name = n.meta.harness.as_deref().unwrap_or_default();
     Ok(input_empty(name, &ctx.tmux.capture_styled(&pane.id)?).then_some(harness))
