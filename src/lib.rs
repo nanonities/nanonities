@@ -17,6 +17,7 @@ pub mod notice;
 pub mod pane;
 pub mod promptbox;
 pub mod run;
+pub mod search;
 pub mod sidebar;
 pub mod timeline;
 pub mod tmux;

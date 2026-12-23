@@ -32,6 +32,11 @@ enum Cmd {
     },
     /// Show the tree; `*` marks a live session.
     List,
+    /// Find chats by their title, seed or return: all the words, in any case.
+    Search {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
     /// Start or resume a nitty's session, and show it in the workspace.
     Open {
         id: u32,
@@ -160,6 +165,21 @@ fn main() -> Result<()> {
                 let star = if live.contains_key(&n.id) { "*" } else { " " };
                 let ret = if n.meta.state == State::Open && n.file(RETURN).exists() { "  (return written)" } else { "" };
                 println!("{indent}{}{star}{:>3} {}{ret}", n.meta.state.mark(), n.id, n.meta.title);
+            }
+        }
+        Cmd::Search { words } => {
+            use nanonities::search::{self, Field};
+            let store = Store::find(&cwd)?;
+            let hits = search::search(&store.docs()?, &words.join(" "), search::EXCERPT);
+            if hits.is_empty() {
+                eprintln!("nothing found");
+            }
+            let states: std::collections::BTreeMap<u32, State> = store.all()?.iter().map(|n| (n.id, n.meta.state)).collect();
+            for h in hits {
+                let state = states.get(&h.id).map_or("", |s| s.name());
+                // The title is already on the line.
+                let excerpt = if h.field == Field::Title { String::new() } else { format!(": {}", h.excerpt) };
+                println!("{:>3} {state:<8} {}  [{}{excerpt}]", h.id, h.title, h.field.name());
             }
         }
         Cmd::Open { id, detached, harness, llm } => {
