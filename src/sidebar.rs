@@ -829,7 +829,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     let done = if budget {
                         crate::shift::ask_handoff(ctx, id).map(|()| format!("{id}: over budget; writing its handoff."))
                     } else {
-                        crate::shift::commit(ctx, id).map(|child| format!("{id}: new subject opened {child}."))
+                        crate::shift::commit(ctx, id).map(|new| {
+                            let new = new.iter().map(u32::to_string).collect::<Vec<_>>().join(", ");
+                            format!("{id}: new subject opened {new}.")
+                        })
                     };
                     app.status = done.unwrap_or_else(|e| format!("{e:#}"));
                     loaded = None;

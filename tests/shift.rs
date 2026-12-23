@@ -231,3 +231,85 @@ fn the_claude_hook_adds_the_notice_once() {
     assert!(note.contains("+2. no trailing commas"), "{note}");
     assert_eq!(hook(&env, n.id, "ok, go", transcript), "", "given once");
 }
+
+/// A line of several subjects: Alt+Shift+s keeps it whole; else each new
+/// part opens a chat, and the session gets the rest.
+#[test]
+fn a_split_line_opens_its_new_parts() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    let ws = run::workspace(ctx).unwrap();
+    let n = store.create(None, "Claude topic", "about parsers").unwrap();
+    run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
+    run::show(ctx, n.id, false).unwrap();
+    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    wait_for("the sidebar's row", || ctx.tmux.capture(&ws.sidebar).unwrap().contains("Claude topic"));
+    let line = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. buy a new bicycle";
+    let plan: nanonities::split::Plan = "0|1|2".parse().unwrap();
+
+    let pass = store.get(1).unwrap().file(shift::PASS);
+    shift::offer_split(store, 1, line, &plan).unwrap();
+    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    wait_for("an Enter in the pane", || lines(store, 1) == [""]);
+    assert!(pass.exists() && !shift::waiting(store, 1) && store.get(2).is_err());
+
+    shift::offer_split(store, 1, line, &plan).unwrap();
+    assert!(!pass.exists());
+    for (id, title, part) in [(2, "plan the holiday trip", "2. plan the holiday trip"), (3, "buy a new bicycle", "3. buy a new bicycle")] {
+        wait_for("a new part's chat", || !(store.get(id).is_err() || args(store, id).is_empty()));
+        let child = store.get(id).unwrap();
+        assert_eq!(child.meta.title, title);
+        assert_eq!(child.meta.harness.as_deref(), Some("claude"));
+        assert_eq!(nanonities::split::own(&child.seed).as_deref(), Some(part));
+        assert!(child.seed.contains("1. make the parser faster"), "{}", child.seed);
+    }
+    wait_for("the kept part", || lines(store, 1) == ["", "INT", "Today: 1. make the parser faster"]);
+    assert!(pass.exists(), "the hook lets the kept part through");
+    assert_eq!(ctx.tmux.workspace().unwrap().unwrap().main, ctx.tmux.pane_of(1).unwrap().unwrap().id, "the session stays shown");
+
+    // No part stays: the first new chat is shown.
+    shift::offer_split(store, 1, line, &"|0,1|2".parse().unwrap()).unwrap();
+    wait_for("the chats", || !(store.get(5).is_err() || args(store, 5).is_empty()));
+    wait_for("the first one shown", || {
+        ctx.tmux.pane_of(4).unwrap().is_some_and(|p| ctx.tmux.workspace().unwrap().is_some_and(|w| w.main == p.id))
+    });
+    let own = nanonities::split::own(&store.get(4).unwrap().seed);
+    assert_eq!(own.as_deref(), Some("1. make the parser faster\n2. plan the holiday trip"));
+}
+
+/// Needs `minishlab/blink-8M`.
+#[test]
+#[ignore]
+fn the_claude_hook_splits_a_line_of_several_subjects() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    let n = store.create(None, "Rust parser error recovery", "about parsers").unwrap();
+    let user = serde_json::json!({"type":"user","message":{"role":"user","content":"how does the parser recover from a missing semicolon"}});
+    let reply = |text: &str| {
+        let a = serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}});
+        format!("{user}\n{a}")
+    };
+    let held = || fs::read_to_string(store.get(n.id).unwrap().file(shift::SHIFT)).unwrap();
+    let done = reply("It skips to the next statement.");
+    let parser = "make the parser recover from a missing semicolon in match arms";
+    let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
+
+    let line = format!("1. {parser}\n2. {dinner}");
+    assert!(hook(&env, n.id, &line, &done).contains("several subjects"));
+    assert!(held().lines().next().unwrap().ends_with(" split 0|1"), "{}", held());
+    assert!(hook(&env, n.id, &format!("{dinner}\n\n{parser}"), &done).contains("several subjects"));
+    assert!(held().lines().next().unwrap().ends_with(" split 1|0"), "{}", held());
+    fs::remove_file(store.get(n.id).unwrap().file(shift::SHIFT)).unwrap();
+
+    // Not split: an answer by number or by yes, a first line, a short part,
+    // one subject in two parts, a paste, one sentence.
+    assert_eq!(hook(&env, n.id, &line, &reply("1. Keep it.\n2. Drop it.")), "");
+    assert_eq!(hook(&env, n.id, &format!("yes, {parser}\n\n{dinner}"), &reply("Shall I?")), "");
+    assert_eq!(hook(&env, n.id, &line, ""), "");
+    assert_eq!(hook(&env, n.id, &format!("{parser}\n\nthanks a lot"), &done), "");
+    assert_eq!(hook(&env, n.id, &format!("{parser}\n\nadd parser tests for a missing semicolon"), &done), "");
+    for m in [format!("{parser}\n\n```\n{dinner}\n```"), format!("{parser}, and {dinner}")] {
+        assert!(!hook(&env, n.id, &m, &done).contains("several subjects"), "{m}");
+    }
+}

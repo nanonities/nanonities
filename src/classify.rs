@@ -15,7 +15,7 @@ use std::sync::OnceLock;
 
 pub const MODEL: &str = "minishlab/blink-8M";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
     /// The line stays in this session.
     Same,
@@ -24,6 +24,8 @@ pub enum Verdict {
     /// Same subject, but the context is over budget: the session writes a
     /// handoff, then the line opens a child seeded with it.
     Budget,
+    /// Several subjects: the line's parts go to different chats.
+    Split(crate::split::Plan),
 }
 
 /// `score` is the cosine, or none when there is nothing to compare with.
@@ -219,8 +221,10 @@ pub fn place(candidates: &[(u32, f32)], above: f32) -> Option<u32> {
 }
 
 /// What a nitty is about, for placement: its title, then its seed without
-/// the lines n8s wrote into it.
+/// the lines n8s wrote into it; of a split line, only its own part.
 pub fn about(title: &str, seed: &str) -> String {
+    let split = crate::split::own(seed);
+    let seed = split.as_deref().unwrap_or(seed);
     let own: Vec<&str> = seed
         .lines()
         .filter(|l| !(l.starts_with("New subject, from nitty") || l.starts_with("Parent: ") || l.starts_with("Continues nitty")))

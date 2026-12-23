@@ -9,12 +9,17 @@
 //! while the context is over budget, waits one second too; then n8s types
 //! the handoff prompt, keeps the line in `handoff-wait`, and once the
 //! session has written `handoff.md` the line opens a child seeded with it.
+//!
+//! A line holding several subjects waits the same way, whole, with its
+//! plan (`split.rs`): then each new part opens a chat, and the parts of the
+//! current subject are typed into the session.
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
-use crate::nitty::{AGENTS, NITTY, Store, WAITING};
+use crate::nitty::{AGENTS, NITTY, Nitty, Store, WAITING};
 use crate::notice;
 use crate::run::{self, Ctx};
+use crate::split::{self, Plan};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -68,7 +73,8 @@ fn sh_quote(s: &str) -> String {
 /// nitty. A closing request is never cut either: it has no subject of its
 /// own. A line that answers the last reply is not cut either, only the
 /// budget can still move it: it names one of the numbered points, says yes
-/// or no to a question, or is similar to one of the reply's lines.
+/// or no to a question, or is similar to one of the reply's lines. Any other
+/// line may be split: see [`split_plan`].
 pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
     let lines: Vec<String> = lines.iter().map(|l| notice::strip(l).to_string()).collect();
     let message = notice::strip(message);
@@ -88,6 +94,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         place_above: Some(settings.place_above),
         join_above: Some(settings.join_above),
         answer_above: Some(settings.answer_above),
+        split_below: Some(settings.split_below),
     };
     let answer = classify::is_answer(message, reply) || classify::is_yes_no(message, reply);
     let score = if answer || classify::words(message) < cfg.min_words() || context.trim().is_empty() {
@@ -101,10 +108,43 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     {
         v = Verdict::Same;
     }
+    if !answer {
+        v = match split_plan(message, &context, reply, &cfg) {
+            // Without a part that stays, a line that belongs here as a whole
+            // is not split.
+            Ok(Some(p)) if p.new.is_empty() => v,
+            Ok(Some(p)) if !p.here.is_empty() || (v == Verdict::Shift && p.new.len() > 1) => Verdict::Split(p),
+            _ => v,
+        };
+    }
     if v == Verdict::Same && over_budget(ctx, &n, settings.budget_cut) {
         return Ok(Verdict::Budget);
     }
     Ok(v)
+}
+
+/// Where the parts of `message` go, or none when it has no parts. A part
+/// stays when it would as a line of its own; it is new only when it is
+/// also under `split_below` for the session's subject and for every part
+/// that stays.
+fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Result<Option<Plan>> {
+    let below = cfg.split_below();
+    let parts = split::parts(message, cfg.min_words());
+    if below <= 0.0 || parts.is_empty() || context.trim().is_empty() {
+        return Ok(None);
+    }
+    let texts: Vec<String> = parts.iter().map(|r| split::unnumbered(&message[r.clone()]).to_string()).collect();
+    let mut stays = Vec::new();
+    let mut alike = Vec::new();
+    for t in &texts {
+        stays.push(
+            classify::is_closing(t)
+                || classify::score(t, context)? >= below.min(cfg.same_above())
+                || classify::reply_score(t, reply, cfg.min_words())? >= cfg.answer_above(),
+        );
+        alike.push(classify::scores(t, &texts)?);
+    }
+    Ok(Some(split::plan(&stays, |i, j| alike[i][j] >= below)))
 }
 
 /// Whether the nitty's context, as its harness last reported it, has
@@ -177,6 +217,10 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
         Verdict::Shift => {
             offer(&ctx.store, id, &s.prompt)?;
             "n8s: new subject. A child opens unless you press alt+shift+s."
+        }
+        Verdict::Split(plan) => {
+            offer_split(&ctx.store, id, &s.prompt, &plan)?;
+            "n8s: several subjects. Each new one opens a chat unless you press alt+shift+s."
         }
         Verdict::Budget => {
             offer_budget(&ctx.store, id, &s.prompt)?;
@@ -253,17 +297,21 @@ fn now_ms() -> u128 {
 
 /// Holds `message` for [`WAIT`]. A second offer replaces the first.
 pub fn offer(store: &Store, id: u32, message: &str) -> Result<()> {
-    hold(store, id, message, false)
+    hold(store, id, message, "")
 }
 
 /// Holds `message` for [`WAIT`], then asks for a handoff.
 pub fn offer_budget(store: &Store, id: u32, message: &str) -> Result<()> {
-    hold(store, id, message, true)
+    hold(store, id, message, " budget")
 }
 
-fn hold(store: &Store, id: u32, message: &str, budget: bool) -> Result<()> {
+/// Holds `message` for [`WAIT`], then sends its parts where `plan` says.
+pub fn offer_split(store: &Store, id: u32, message: &str, plan: &Plan) -> Result<()> {
+    hold(store, id, message, &format!(" split {plan}"))
+}
+
+fn hold(store: &Store, id: u32, message: &str, kind: &str) -> Result<()> {
     let n = store.get(id)?;
-    let kind = if budget { " budget" } else { "" };
     let text = format!("{}{kind}\n{}", now_ms(), message);
     let path = n.file(SHIFT);
     fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
@@ -421,38 +469,99 @@ pub fn waiting(store: &Store, id: u32) -> bool {
     store.get(id).is_ok_and(|n| n.file(SHIFT).is_file() || n.file(HANDOFF_WAIT).is_file())
 }
 
-/// Opens the child and drops the waiting line.
-pub fn commit(ctx: &Ctx, id: u32) -> Result<u32> {
+/// Opens the child, or a split line's, and drops the waiting line.
+pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
     let n = ctx.store.get(id)?;
     let path = n.file(SHIFT);
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let Some((_, message)) = text.split_once('\n') else {
+    let Some((head, message)) = text.split_once('\n') else {
         anyhow::bail!("nitty {id}: shift file has no message");
     };
+    if let Some((_, plan)) = head.split_once(" split ") {
+        return commit_split(ctx, &n, message, plan.parse()?);
+    }
+    let child = new_subject(ctx, &n, message, "", message.trim())?;
+    fs::remove_file(path)?;
+    if let Some(p) = running(ctx, &n)?
+        && is_claude(&n)
+    {
+        // The blocked line is still in claude's input; ctrl+c empties it.
+        ctx.tmux.keys(&p, &["C-c"])?;
+    }
+    start(ctx, &n, child)?;
+    run::show(ctx, child, true)?;
+    Ok(vec![child])
+}
+
+/// A split line's chats: one per new subject, each seeded with the whole
+/// line and its own part marked. The parts that stay are typed into the
+/// session, which keeps the main area; without any, the first new chat is
+/// shown. When the session has ended, they open a chat too.
+fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>> {
+    let message = notice::strip(line);
+    let parts = split::parts(message, ctx.launch_settings()?.min_words);
+    let Plan { here, mut new } = plan;
+    anyhow::ensure!(
+        here.iter().chain(new.iter().flatten()).all(|&i| i < parts.len()),
+        "nitty {}: the split does not match its line",
+        n.id
+    );
+    let pane = running(ctx, n)?;
+    if pane.is_none() && !here.is_empty() {
+        new.insert(0, here.clone());
+    }
+    let mut children = Vec::new();
+    for group in &new {
+        let own = split::text(message, &parts, group);
+        let seed = split::marked(message, &parts, group);
+        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed)?);
+    }
+    fs::remove_file(n.file(SHIFT))?;
+    if let Some(p) = &pane {
+        if is_claude(n) {
+            // The blocked line is still in claude's input; ctrl+c empties it.
+            ctx.tmux.keys(p, &["C-c"])?;
+        }
+        if !here.is_empty() {
+            fs::write(n.file(PASS), "")?;
+            ctx.tmux.literal(p, &split::kept(message, &parts, &here))?;
+            ctx.tmux.keys(p, &["Enter"])?;
+        }
+    }
+    for &c in &children {
+        start(ctx, n, c)?;
+    }
+    if pane.is_none() || here.is_empty() {
+        run::show(ctx, children[0], true)?;
+    }
+    Ok(children)
+}
+
+/// The nitty's pane, when its harness runs.
+fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
+    Ok(ctx.tmux.pane_of(n.id)?.filter(|p| p.state == "running" && !p.dead).map(|p| p.id))
+}
+
+/// Starts a new subject's session, on the harness of the nitty it came from.
+fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
+    let layer = crate::config::Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..crate::config::Layer::default() };
+    run::open(ctx, child, layer).map(drop)
+}
+
+/// Creates the nitty of a new subject: titled and placed by `about`, seeded
+/// with a pointer to `n`, a `note` if any, and `line`.
+fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<u32> {
     let pointer = n.file(AGENTS);
     let pointer = if pointer.exists() { pointer } else { n.file(NITTY) };
     let seed = format!(
-        "New subject, from nitty {} \"{}\".\nParent: {}\n\n{}",
+        "New subject, from nitty {} \"{}\".\nParent: {}{}{note}\n\n{line}",
         n.id,
         n.meta.title,
         pointer.display(),
-        message.trim()
+        if note.is_empty() { "" } else { "\n" },
     );
-    let parent = placement(ctx, &n, message);
-    let child = ctx.store.create(parent, &title_of(message), &seed)?;
-    fs::remove_file(path)?;
-    if is_claude(&n)
-        && let Some(p) = ctx.tmux.pane_of(id)?
-        && p.state == "running"
-    {
-        // The blocked line is still in claude's input; ctrl+c empties it.
-        ctx.tmux.keys(&p.id, &["C-c"])?;
-    }
-    let harness = n.meta.harness.clone();
-    let llm = n.meta.llm.clone();
-    run::open(ctx, child.id, crate::config::Layer { harness, llm, ..crate::config::Layer::default() })?;
-    run::show(ctx, child.id, true)?;
-    Ok(child.id)
+    let parent = placement(ctx, n, about);
+    Ok(ctx.store.create(parent, &title_of(about), &seed)?.id)
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,

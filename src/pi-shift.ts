@@ -33,13 +33,19 @@ export default function (pi) {
       const payload = JSON.stringify({ lines, reply: lastReply(ctx), message: text });
       const ran = spawnSync(exe, ["classify", id], { input: payload, encoding: "utf8" });
       const verdict = String(ran.stdout || "").trim();
-      if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget")) return through();
+      // Several subjects: `split`, then where the parts go.
+      const split = verdict.startsWith("split ") ? verdict.slice(6) : null;
+      if (ran.status !== 0 || (verdict !== "shift" && verdict !== "budget" && split === null)) return through();
       const budget = verdict === "budget";
-      spawnSync(exe, budget ? ["offer", id, "--budget"] : ["offer", id], { input: text });
+      const how = budget ? ["--budget"] : split !== null ? ["--split=" + split] : [];
+      const held = spawnSync(exe, ["offer", id, ...how], { input: text });
+      if (held.status !== 0) return through();
       ctx.ui.notify(
         budget
           ? "over budget: this session writes a handoff, then a child opens unless you press alt+shift+s"
-          : "new subject: a child opens unless you press alt+shift+s",
+          : split !== null
+            ? "several subjects: each new one opens a chat unless you press alt+shift+s"
+            : "new subject: a child opens unless you press alt+shift+s",
         "info",
       );
       return { action: "handled" };
