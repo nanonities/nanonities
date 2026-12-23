@@ -235,11 +235,24 @@ pub fn show(ctx: &Ctx, id: u32, focus: bool) -> Result<String> {
         Some(p) => p.id,
         None => card(ctx, &ctx.store.get(id)?)?,
     };
-    ctx.tmux.show(&pane)?;
-    if focus {
-        ctx.tmux.select(&pane)?;
-    }
+    ctx.tmux.show(&pane, focus)?;
     Ok(pane)
+}
+
+/// Shows the new prompt in the main area and gives it the keyboard.
+/// `other`: on the other harness, or toggled when it is already there.
+pub fn compose(ctx: &Ctx, other: bool) -> Result<()> {
+    let ws = workspace(ctx)?;
+    if ctx.tmux.panes()?.iter().any(|p| p.id == ws.main && p.role == "blank") {
+        ctx.tmux.select(&ws.main)?;
+        return if other { ctx.tmux.keys(&ws.main, &["M-H"]) } else { Ok(()) };
+    }
+    let mut argv = vec![ctx.exe(), "pane".into()];
+    if other {
+        argv.push("--other".into());
+    }
+    let pane = ctx.tmux.launch("new prompt", &ctx.store.root, &argv, &ctx.pane_env(), &[(ROLE, "blank")])?;
+    ctx.tmux.show(&pane, true)
 }
 
 /// A new hidden pane with the nitty's card.

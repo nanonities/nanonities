@@ -9,7 +9,6 @@
 //! is selected. The title bar and the selected row light up only while this
 //! pane has the keyboard: otherwise moving here changes nothing visible.
 
-use crate::config::Layer;
 use crate::nitty::{RETURN, State, WAITING};
 use crate::promptbox;
 use crate::run::{self, Closed, Ctx};
@@ -210,9 +209,8 @@ pub enum Action {
     Show(u32),
     /// Shows the nitty in the main area; the keyboard stays where it is.
     Preview(u32),
-    /// A new chat from a typed prompt. `harness` is set when the user
-    /// toggled it; otherwise the configured default is used.
-    New { text: String, harness: Option<String> },
+    /// The new prompt, in the main area; `other` toggles its harness.
+    Compose { other: bool },
     /// Moves a chat to the topic named; empty for a new one.
     Move { id: u32, to: String },
     Rename { topic: u32, title: String },
@@ -229,7 +227,6 @@ pub enum Action {
 /// What the input being typed is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
-    Prompt,
     Move(u32),
     Rename(u32),
 }
@@ -239,8 +236,6 @@ pub struct Input {
     pub kind: Kind,
     pub label: String,
     pub text: String,
-    /// None: the configured default. Set when Alt+Shift+h toggled it.
-    pub harness: Option<String>,
 }
 
 #[derive(Debug)]
@@ -250,6 +245,9 @@ pub struct App {
     pub in_recent: bool,
     /// The nitty in the main area at the last reread.
     last_shown: Option<u32>,
+    /// The newest chat known when the sidebar started, or whose topic the
+    /// status line told since.
+    told: Option<u32>,
     pub input: Option<Input>,
     pending_x: Option<(u32, Instant)>,
     pub status: String,
@@ -262,8 +260,6 @@ pub struct App {
     /// What each line of the list as last drawn selects: whether it is a
     /// recent one, and the nitty; none on a heading.
     lines: Vec<Option<(bool, u32)>>,
-    /// The harness a new nitty starts on, until Alt+Shift+h toggles it.
-    pub default_harness: String,
     /// Averages and cache reads per day, when any nitty has numbers.
     pub foot: Option<Foot>,
     /// The context percents where a row warns and where the budget cut
@@ -277,6 +273,7 @@ impl Default for App {
             cursor: None,
             in_recent: false,
             last_shown: None,
+            told: None,
             input: None,
             pending_x: None,
             status: String::new(),
@@ -284,7 +281,6 @@ impl Default for App {
             offset: 0,
             list_top: 0,
             lines: Vec::new(),
-            default_harness: "pi".into(),
             foot: None,
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
         }
@@ -318,8 +314,22 @@ impl App {
             self.cursor = shown.or_else(|| rows.first().map(|r| r.id));
             self.in_recent = self.index(rows).is_some_and(|k| recent(rows).contains(&k));
         }
-        if rows.is_empty() && self.input.is_none() {
-            self.input = Some(self.fresh(Kind::Prompt, "Write your first prompt"));
+        self.tell(rows);
+    }
+
+    /// Says once where a new chat went.
+    fn tell(&mut self, rows: &[Item]) {
+        let Some(told) = self.told else {
+            self.told = Some(rows.iter().map(|r| r.id).max().unwrap_or(0));
+            return;
+        };
+        if let Some(r) = rows.iter().find(|r| r.shown && r.parent.is_none() && r.id > told)
+            && let Some((_, topic)) = &r.topic
+        {
+            self.told = Some(r.id);
+            if self.status.is_empty() {
+                self.status = went(r.id, topic);
+            }
         }
     }
 
@@ -336,11 +346,9 @@ impl App {
             match key.code {
                 KeyCode::Esc => self.input = None,
                 // An empty move is a new topic, an empty rename the first title.
-                KeyCode::Enter if input.kind == Kind::Prompt && input.text.trim().is_empty() => {}
                 KeyCode::Enter => {
                     let input = self.input.take().expect("input");
                     return match input.kind {
-                        Kind::Prompt => Action::New { text: input.text, harness: input.harness },
                         Kind::Move(id) => Action::Move { id, to: input.text.trim().to_string() },
                         Kind::Rename(topic) => Action::Rename { topic, title: input.text.trim().to_string() },
                     };
@@ -358,7 +366,7 @@ impl App {
             KeyCode::Down | KeyCode::Char('j') => return self.step(rows, 1),
             KeyCode::Up | KeyCode::Char('k') => return self.step(rows, -1),
             KeyCode::Enter | KeyCode::Right => return sel.map_or(Action::None, |s| Action::Show(s.id)),
-            KeyCode::Char('n') => self.input = Some(self.fresh(Kind::Prompt, "New prompt")),
+            KeyCode::Char('n') => return Action::Compose { other: false },
             KeyCode::Char('m') => match sel {
                 Some(s) if s.parent.is_none() => {
                     self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} to topic (empty: new)", s.id)));
@@ -394,36 +402,20 @@ impl App {
     }
 
     fn fresh(&self, kind: Kind, label: &str) -> Input {
-        Input { kind, label: label.to_string(), text: String::new(), harness: None }
-    }
-
-    /// The harness Enter will start, and the other one Alt+Shift+h switches to.
-    fn shown_harness<'a>(default: &'a str, chosen: Option<&'a str>) -> (&'a str, &'static str) {
-        let current = chosen.unwrap_or(default);
-        let other = if current == "claude" { "pi" } else { "claude" };
-        (current, other)
-    }
-
-    fn toggle_harness(&mut self) {
-        let Some(input) = self.input.as_mut().filter(|i| i.kind == Kind::Prompt) else { return };
-        let (_, other) = Self::shown_harness(&self.default_harness, input.harness.as_deref());
-        input.harness = (other != self.default_harness).then(|| other.to_string());
+        Input { kind, label: label.to_string(), text: String::new() }
     }
 
     /// Alt+Shift+n, x, c, h, s, which tmux sends here from either pane.
-    /// Alt+Shift+h toggles the new chat's harness between pi and claude;
-    /// with no input open it starts that input on the other harness.
+    /// Alt+Shift+h toggles the new prompt's harness between pi and claude;
+    /// when it is not shown, it opens on the other harness.
     fn global(&mut self, c: char, rows: &[Item], now: Instant) -> Action {
         if c == 's' {
             let id = rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor);
             return id.map_or(Action::None, Action::Stay);
         }
-        if c == 'h' {
-            if self.input.is_none() {
-                self.key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE), rows, now);
-            }
-            self.toggle_harness();
-            return Action::None;
+        if c == 'h' && self.input.is_none() {
+            self.status.clear();
+            return Action::Compose { other: true };
         }
         if self.input.is_some() || !matches!(c, 'n' | 'x' | 'c') {
             return Action::None;
@@ -531,11 +523,9 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), head);
     draw_rows(f, app, rows, list);
     if let Some(i) = &app.input {
-        let harness = App::shown_harness(&app.default_harness, i.harness.as_deref()).0;
-        let label = if i.kind == Kind::Prompt { format!("{} · {harness}", i.label) } else { i.label.clone() };
-        let mut text = vec![Line::from(""), Line::from(label.bold())];
+        let mut text = vec![Line::from(""), Line::from(i.label.clone().bold())];
         let typed = promptbox::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
-        // The end of a long prompt stays in view.
+        // The end of a long input stays in view.
         let skip = typed.len().saturating_sub(input.height.saturating_sub(2) as usize);
         text.extend(typed.into_iter().skip(skip).map(Line::from));
         f.render_widget(Paragraph::new(text), input);
@@ -543,13 +533,8 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     if !app.status.is_empty() {
         f.render_widget(Paragraph::new(app.status.clone()).wrap(Wrap { trim: true }).yellow(), status);
     }
-    let help = if let Some(i) = &app.input {
-        if i.kind == Kind::Prompt {
-            let (current, other) = App::shown_harness(&app.default_harness, i.harness.as_deref());
-            vec![Line::from(format!("↵ start {current}   esc cancel")), Line::from(format!("alt+shift+h: {other} instead"))]
-        } else {
-            vec![Line::from("↵ ok   esc cancel")]
-        }
+    let help = if app.input.is_some() {
+        vec![Line::from("↵ ok   esc cancel")]
     } else {
         vec![
             Line::from("↵/→ show  n new prompt"),
@@ -696,16 +681,15 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         Action::None => {}
         Action::Show(id) => drop(run::show(ctx, id, true)?),
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
-        Action::New { text, harness } => {
-            let n = ctx.store.create(None, &title_of(&text), &text)?;
-            app.cursor = Some(n.id);
-            app.in_recent = true;
-            run::open(ctx, n.id, Layer { harness, ..Layer::default() })?;
-            run::show(ctx, n.id, true)?;
-            let (all, topics) = load_topics(ctx)?;
-            if let Some(c) = topics.of(n.id) {
-                app.status = went(n.id, &Topics::title(c, &all));
+        Action::Compose { other } => {
+            // Esc there goes back to the selected chat: the one shown now,
+            // which the last reread may not have seen yet.
+            if let Some(ws) = ctx.tmux.workspace()?
+                && let Some(id) = ctx.tmux.panes()?.into_iter().find(|p| p.id == ws.main).and_then(|p| p.nitty)
+            {
+                app.cursor = Some(id);
             }
+            run::compose(ctx, other)?;
         }
         Action::Move { id, to } => {
             let (all, mut topics) = load_topics(ctx)?;
@@ -768,7 +752,6 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let project = ctx.store.root.file_name().map_or("nanonities".into(), |n| n.to_string_lossy().into_owned());
     let mut app = App::default();
     if let Ok(s) = ctx.launch_settings() {
-        app.default_harness = s.harness;
         app.budget = (s.budget_warn, s.budget_cut);
     }
     let mut rows = Vec::new();
@@ -939,26 +922,20 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_project_asks_for_the_first_prompt() {
+    fn n_asks_for_the_new_prompt_and_its_topic_is_told_once() {
+        let t = Instant::now();
         let mut app = App::default();
         app.settle(&[]);
-        assert_eq!(app.input.as_ref().map(|i| i.kind), Some(Kind::Prompt));
-        for c in "hello".chars() {
-            assert_eq!(app.key(key(c), &[], Instant::now()), Action::None);
-        }
-        app.paste(" there\r\nfriend");
-        assert_eq!(app.key(enter(), &[], Instant::now()), Action::New { text: "hello there\nfriend".into(), harness: None });
-    }
-
-    #[test]
-    fn n_is_a_new_prompt_wherever_the_cursor_is() {
-        let rows = order(vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)]);
-        let t = Instant::now();
-        let mut app = App { cursor: Some(2), ..App::default() };
-        app.key(key('n'), &rows, t);
-        assert_eq!(app.input.take().unwrap().kind, Kind::Prompt);
-        app.key(key('N'), &rows, t);
-        assert!(app.input.is_none(), "there is no new topic by hand");
+        assert!(app.input.is_none(), "the first prompt is written in the main area");
+        assert_eq!(app.key(key('n'), &[], t), Action::Compose { other: false });
+        let mut rows = vec![item(1, None, 1, State::Open, 0)];
+        rows[0].shown = true;
+        rows[0].topic = Some((1, "rust".into()));
+        app.settle(&rows);
+        assert_eq!((app.cursor, app.status.as_str()), (Some(1), "1 → # rust"));
+        assert_eq!(app.key(key('N'), &rows, t), Action::None, "there is no new topic by hand");
+        app.settle(&rows);
+        assert_eq!(app.status, "");
     }
 
     #[test]
@@ -1031,24 +1008,16 @@ mod tests {
         let t = Instant::now();
         let mut app = App { cursor: Some(1), ..App::default() };
 
-        assert_eq!(app.key(alt('N'), &rows, t), Action::None);
-        assert_eq!(app.input.as_ref().unwrap().kind, Kind::Prompt);
-        // Once typing started, alt never types.
+        assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false });
+        assert_eq!(app.key(alt('H'), &rows, t), Action::Compose { other: true });
+        // Alt never types, nor leaves an input being typed.
+        app.cursor = Some(1);
+        app.key(key('m'), &rows, t);
         app.key(key('h'), &rows, t);
-        app.key(alt('N'), &rows, t);
-        app.key(alt('X'), &rows, t);
+        for c in ['N', 'X', 'H'] {
+            assert_eq!(app.key(alt(c), &rows, t), Action::None);
+        }
         assert_eq!(app.input.take().unwrap().text, "h");
-
-        // h: the other harness, toggled back to the default before typing.
-        assert_eq!(app.key(alt('H'), &rows, t), Action::None);
-        assert_eq!(app.input.as_ref().unwrap().harness.as_deref(), Some("claude"));
-        app.key(alt('H'), &rows, t);
-        assert_eq!(app.input.as_ref().unwrap().harness, None);
-        app.input = None;
-        app.default_harness = "claude".into();
-        app.key(alt('H'), &rows, t);
-        app.input.as_mut().unwrap().text.push('x');
-        assert_eq!(app.key(enter(), &rows, t), Action::New { text: "x".into(), harness: Some("pi".into()) });
 
         // x twice, from anywhere, on the shown nitty.
         app.cursor = Some(1);
