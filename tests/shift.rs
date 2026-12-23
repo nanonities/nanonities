@@ -192,9 +192,8 @@ fn a_claude_nitty_over_budget_hands_off() {
     let out = hook_at(&env, 1, "ok go on", &path);
     assert!(out.contains("over budget"), "{out}");
     assert!(shift::waiting(store, 1));
-    // The closing prompt is never cut, even over budget.
-    let closing = nanonities::harness::closing_prompt(&store.get(1).unwrap().file(RETURN));
-    assert_eq!(hook_at(&env, 1, &closing, &path), "");
+    // Asking for the return is never cut, even over budget.
+    assert_eq!(hook_at(&env, 1, "write the return", &path), "");
 
     // The sidebar asks for the handoff: ctrl+c, then the prompt.
     wait_for("the handoff prompt", || lines(store, 1).iter().any(|l| l.starts_with(nanonities::harness::HANDOFF_PREFIX)));

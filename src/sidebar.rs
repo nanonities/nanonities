@@ -24,8 +24,8 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// x pressed twice within this closes without a return.
-pub const DOUBLE_PRESS: Duration = Duration::from_secs(1);
+/// While a turn runs, x pressed again within this cuts it and closes.
+pub const CONFIRM: Duration = Duration::from_secs(3);
 const REFRESH: Duration = Duration::from_secs(1);
 /// How many chats "Recent chats" holds. A starting value.
 pub const RECENT: usize = 7;
@@ -220,9 +220,9 @@ pub enum Action {
     /// Moves a chat to the topic named; empty for a new one.
     Move { id: u32, to: String },
     Rename { topic: u32, title: String },
-    /// The closing prompt, or closes at once if the return is written.
+    /// Closes, unless a turn is running.
     Close(u32),
-    /// Closes without a return.
+    /// Closes even in the middle of a turn.
     CloseNow(u32),
     Continue(u32),
     Detach,
@@ -444,31 +444,25 @@ impl App {
             self.status = format!("{} is not open.", s.id);
             return Action::None;
         }
-        if s.has_return {
+        if s.run != Run::Running || s.waiting || s.has_return {
             self.pending_x = None;
             return Action::Close(s.id);
         }
         if let Some((id, at)) = self.pending_x.take()
             && id == s.id
-            && now.duration_since(at) < DOUBLE_PRESS
+            && now.duration_since(at) < CONFIRM
         {
             return Action::CloseNow(s.id);
         }
-        self.pending_x = Some((s.id, now));
-        self.status = "x again closes without a return.".into();
+        self.status = self.confirm_x(s.id, now);
         Action::None
     }
 
-    /// A single x, once the double press can no longer come, sends the
-    /// closing prompt.
-    pub fn tick(&mut self, now: Instant) -> Action {
-        match self.pending_x {
-            Some((id, at)) if now.duration_since(at) >= DOUBLE_PRESS => {
-                self.pending_x = None;
-                Action::Close(id)
-            }
-            _ => Action::None,
-        }
+    /// A first x while a turn runs: the next one, soon enough, closes.
+    /// Returns what to tell the user.
+    fn confirm_x(&mut self, id: u32, now: Instant) -> String {
+        self.pending_x = Some((id, now));
+        format!("{id}: a turn is running; x again cuts it and closes.")
     }
 
     /// Moves the cursor and shows the nitty it lands on.
@@ -734,14 +728,14 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Close(id) => {
             app.status = match run::close(ctx, id, false)? {
-                Closed::PromptSent => format!("{id}: closing prompt sent; x again once its return is written."),
-                Closed::WithReturn => format!("{id} closed with its return."),
-                Closed::WithoutReturn => format!("{id} closed without a return."),
+                Closed::Done => format!("{id} closed."),
+                // The row was read before the turn began: this x is the first.
+                Closed::Busy => app.confirm_x(id, Instant::now()),
             }
         }
         Action::CloseNow(id) => {
             run::close(ctx, id, true)?;
-            app.status = format!("{id} closed without a return.");
+            app.status = format!("{id} closed.");
         }
         Action::Continue(id) => {
             let n = ctx.store.continue_from(id, None)?;
@@ -830,9 +824,6 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
         if action == Action::None {
-            action = app.tick(Instant::now());
-        }
-        if action == Action::None {
             if let Ok(due) = crate::shift::due(&ctx.store) {
                 for (id, _, budget) in due {
                     let done = if budget {
@@ -849,6 +840,15 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     app.status = match crate::shift::commit_handoff(ctx, id) {
                         Ok(child) => format!("{id}: handed off to {child}."),
                         Err(e) => format!("{e:#}"),
+                    };
+                    loaded = None;
+                }
+            }
+            if let Ok(ready) = crate::closing::builds_ready(&ctx.store) {
+                for id in ready {
+                    app.status = match crate::closing::start_build(ctx, id) {
+                        Ok(child) => format!("{id} closed; {child} builds it."),
+                        Err(e) => format!("{id}: the build did not start: {e:#}"),
                     };
                     loaded = None;
                 }
@@ -994,21 +994,22 @@ mod tests {
     }
 
     #[test]
-    fn x_once_prompts_after_the_double_press_window_x_twice_closes_now() {
-        let rows = vec![item(1, None, 1, State::Open, 0)];
+    fn x_closes_an_idle_chat_at_once_and_a_running_turn_on_the_second_press() {
         let t = Instant::now();
+        let mut rows = vec![item(1, None, 1, State::Open, 0)];
         let mut app = App { cursor: Some(1), ..App::default() };
         assert_eq!(app.key(key('x'), &rows, t), Action::None);
-        assert_eq!(app.tick(t + Duration::from_millis(500)), Action::None);
-        assert_eq!(app.tick(t + DOUBLE_PRESS), Action::Close(1));
-
-        assert_eq!(app.key(key('x'), &rows, t), Action::None);
+        assert!(app.status.contains("turn is running"));
         assert_eq!(app.key(key('x'), &rows, t + Duration::from_millis(300)), Action::CloseNow(1));
-        assert_eq!(app.tick(t + DOUBLE_PRESS * 2), Action::None);
+        // Too late: it asks again.
+        assert_eq!(app.key(key('x'), &rows, t), Action::None);
+        assert_eq!(app.key(key('x'), &rows, t + CONFIRM), Action::None);
 
-        let mut written = rows.clone();
-        written[0].has_return = true;
-        assert_eq!(app.key(key('x'), &written, t), Action::Close(1));
+        rows[0].waiting = true;
+        assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
+        rows[0].waiting = false;
+        rows[0].run = Run::Ended;
+        assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
     }
 
     #[test]

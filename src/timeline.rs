@@ -339,13 +339,7 @@ impl Reader {
         if let Some(p) = self.paths.get(&n.id) {
             return Some(p.clone());
         }
-        let root = store.root.canonicalize().ok()?;
-        let session = n.meta.session.as_deref()?;
-        let path = match n.meta.harness.as_deref()? {
-            "claude" => crate::usage::claude_transcript(&root, session),
-            "pi" => thread::pi_transcript(&root, session),
-            _ => None,
-        }?;
+        let path = thread::path_of(&store.root, n)?;
         self.paths.insert(n.id, path.clone());
         Some(path)
     }
@@ -360,7 +354,7 @@ impl Reader {
             return turns.clone();
         }
         let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let entries = if n.meta.harness.as_deref() == Some("pi") { thread::pi_timed(&text) } else { thread::claude_timed(&text) };
+        let entries = thread::timed(n, &text);
         let turns = Rc::new(turns(n, entries));
         self.seen.insert(n.id, (stamp.0, stamp.1, turns.clone()));
         turns

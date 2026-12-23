@@ -6,7 +6,8 @@
 //! deeper a reply. Each folder holds:
 //! - `nitty.md`: TOML front matter between `+++` lines, then the seed;
 //! - `AGENTS.md`: the summary for everything below, written by sessions;
-//! - `return.md`: written by the session, when it is asked to close;
+//! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
+//!   by the session when the user asks for it;
 //! - `log.md`: only appended to: the seed, the events, every return.
 
 use crate::clock;
@@ -23,8 +24,10 @@ pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
 /// When the user last wrote in the nitty, in milliseconds since the epoch.
 pub const WROTE: &str = "wrote";
-/// Present once the session's turn ended, until the user writes.
+/// Present once the session's turn ended, until the user writes. Empty when
+/// a turn ended; [`RESUMED`] when a session was resumed with nothing to do.
 pub const WAITING: &str = "waiting";
+pub const RESUMED: &str = "resumed";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -98,7 +101,7 @@ impl Nitty {
             .unwrap_or_else(|| clock::parse(&self.meta.created).unwrap_or(0) * 1000)
     }
 
-    /// The return the session wrote, if any.
+    /// The return, if any.
     pub fn read_return(&self) -> Result<Option<String>> {
         let path = self.file(RETURN);
         if !path.exists() {
@@ -237,7 +240,7 @@ impl Store {
         Ok(n)
     }
 
-    /// Closes a nitty, with the return the session wrote if there is one.
+    /// Closes a nitty, with its return if there is one.
     /// The return is copied into the log; `return.md` stays while closed.
     pub fn close(&self, id: u32) -> Result<Nitty> {
         let mut n = self.get(id)?;

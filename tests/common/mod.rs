@@ -1,7 +1,7 @@
 //! What the end-to-end tests share: a private tmux server, a project, and a
 //! fake harness in place of pi and claude. The fake writes its arguments
 //! next to the return file, and every line it reads (`INT` for ctrl+c), writes a
-//! return when it reads the closing prompt, and exits when it reads `exit`.
+//! return when it is asked to, ends its turn with a `Next` when told to build, and exits when it reads `exit`.
 #![allow(dead_code)]
 
 use nanonities::nitty::{RETURN, Store};
@@ -24,7 +24,8 @@ while :; do
   [ $st -ne 0 ] && exit 0
   printf '%s\n' "$line" >> "$N8S_RETURN.lines"
   case "$line" in
-    "Close this nitty"*) printf -- '- Decided: fake %s\n' "$N8S_NITTY" > "$N8S_RETURN" ;;
+    "write the return"*) printf -- '- Decided: fake %s\n' "$N8S_NITTY" > "$N8S_RETURN" ;;
+    "y, build it"*) printf -- '- Decided: fake %s\n\n## Next\n\nBuild the thing\n' "$N8S_NITTY" > "$N8S_RETURN"; : > "${N8S_RETURN%return.md}waiting" ;;
     exit) exit 0 ;;
   esac
 done

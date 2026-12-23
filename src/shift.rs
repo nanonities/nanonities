@@ -134,7 +134,7 @@ pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
         fs::remove_file(waiting)?;
     }
     let line = line.trim_start();
-    let typed = ["[nanonities]", crate::harness::CLOSING_PREFIX, crate::harness::HANDOFF_PREFIX];
+    let typed = ["[nanonities]", crate::harness::HANDOFF_PREFIX];
     if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) {
         store.wrote(&n)?;
     }
@@ -474,7 +474,7 @@ pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u3
     }
 }
 
-fn title_of(text: &str) -> String {
+pub fn title_of(text: &str) -> String {
     let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("untitled");
     if line.chars().count() <= 60 {
         return line.to_string();

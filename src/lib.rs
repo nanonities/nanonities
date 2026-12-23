@@ -3,6 +3,7 @@
 pub mod topics;
 pub mod classify;
 pub mod clock;
+pub mod closing;
 pub mod compose;
 pub mod config;
 pub mod shift;
