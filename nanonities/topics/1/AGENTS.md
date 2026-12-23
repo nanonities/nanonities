@@ -131,6 +131,10 @@ otherwise.
    creation order with the newest at the bottom, replies under their chat.
    Closed chats stay in place, greyed. Activity shows only as a mark:
    running, waiting for you, or done.
+   Decided (2026-12-23, nitty 47): the marks show the harness's network
+   traffic. While bytes flow, `●` is a cyan spinner; `◆` and `↩` keep
+   their shape and turn cyan. Real bytes, not the turn: a still `●` may
+   be a local tool or a silent model. Built and merged (`src/net.rs`).
 3. The full prompt of the selected chat is shown in a box across the top
    of both panes (a third tmux pane). It follows the cursor and clicks,
    grows up to a third of the height, then scrolls inside. If resizing the
@@ -625,6 +629,11 @@ that need `minishlab/blink-8M` run with `cargo test -- --ignored`).
   `<synthetic>` skipped), turns, cache reads, the window; cached by the
   file's size and time. The sidebar row's `%` uses it for claude nitties.
 - `src/stats.rs`: the status bar's two lines, the sidebar's averages.
+- `src/net.rs`: which nitties have traffic: the bytes of each TCP socket
+  from `ss` (Linux only; without it the marks never move), once a second,
+  given to the pane whose process is an ancestor of the socket's. Under
+  200 bytes a sample is ignored, and a mark moves 2.5 s after the last
+  bytes (starting values). Tested by `tests/net.rs`.
 - `src/thread.rs`: a nitty's prompts, replies and folded tool calls,
   from its claude transcript. `src/view.rs`: `n8s view`.
 - `src/pi-shift.ts`: pi's hook, written to `.nanonities/pi-shift.ts`
