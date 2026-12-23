@@ -135,7 +135,21 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
     let tags = [(ID, id_text.as_str()), (ROLE, "nitty"), (STATE, "running")];
     // A pane left from the harness's own screen shows a card: it goes.
     let old = ctx.tmux.pane_of(id)?;
-    let pane = ctx.tmux.launch(&run::window_name(&n), &ctx.store.root, &argv, &env, &tags)?;
+    let pane = match ctx.tmux.launch(&run::window_name(&n), &ctx.store.root, &argv, &env, &tags) {
+        Ok(p) => p,
+        // A process that ended at once took its pane with it. The line is
+        // kept, as after any end; the timeline says why.
+        Err(e) => {
+            let mut live = Live::load(&n);
+            if live.note.is_empty() {
+                let (unread, read) = drive::requests(&n.dir, 0);
+                live.queue = unread.into_iter().filter_map(|r| if let Request::Line(l) = r { Some(l) } else { None }).collect();
+                (live.read, live.note) = (read, format!("the session did not start: {e:#}"));
+                live.save(&n.dir)?;
+            }
+            String::new()
+        }
+    };
     if let Some(p) = old {
         if ctx.tmux.workspace()?.is_some_and(|w| w.main == p.id) {
             home(ctx, true)?;
@@ -144,7 +158,7 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
     }
     // Held by the lock, not by the pane: a harness that ends at once has
     // left its reason in the chat's folder.
-    wait("starting the session", || Ok(driven(&n) || ctx.tmux.pane_of(id)?.is_none()))?;
+    wait("starting the session", || Ok(pane.is_empty() || driven(&n) || ctx.tmux.pane_of(id)?.is_none()))?;
     Ok((opened, pane))
 }
 

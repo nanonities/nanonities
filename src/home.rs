@@ -217,10 +217,12 @@ impl Home {
         let Target::Chat(chat) = self.aim() else { return Act::None };
         let (Some((id, since, _)), true) = (&self.asked, self.ask().is_some()) else { return Act::None };
         if now.duration_since(*since) < SEEN {
+            self.status = "this just came up: read it, then press again".into();
             return Act::None;
         }
         let id = id.clone();
         self.answered = Some(id.clone());
+        self.status.clear();
         Act::Tell(chat, Request::Answer { id, answer })
     }
 
@@ -229,6 +231,7 @@ impl Home {
         let Some(count) = self.ask().map(|a| a.questions.len()) else { return Act::None };
         let Some((_, since, replies)) = &mut self.asked else { return Act::None };
         if now.duration_since(*since) < SEEN {
+            self.status = "this just came up: read it, then press again".into();
             return Act::None;
         }
         replies.push(text);

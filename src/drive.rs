@@ -406,9 +406,7 @@ pub fn run(ctx: &Ctx, id: u32, argv: Vec<String>) -> Result<()> {
     let mut child = match spawn(&argv) {
         Ok(c) => c,
         Err(e) => {
-            s.ended(Some(format!("{e:#}")));
-            // What was asked for stays in the inbox, unread.
-            return s.live.save(&n.dir);
+            return leave(s, &n.dir, Some(format!("{e:#}")));
         }
     };
     let mut to = child.stdin.take();
@@ -470,8 +468,17 @@ pub fn run(ctx: &Ctx, id: u32, argv: Vec<String>) -> Result<()> {
         "" => format!("the session ended ({status}); write to resume it"),
         e => format!("the session ended ({status}): {e}"),
     });
+    leave(s, &n.dir, why)
+}
+
+/// The last thing the process writes: why it ended, and every line it never
+/// sent, also those that came while it was ending.
+fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
     s.ended(why);
-    s.live.save(&n.dir)
+    let (last, read) = requests(dir, s.live.read);
+    s.live.read = read;
+    s.live.queue.extend(last.into_iter().filter_map(|r| if let Request::Line(l) = r { Some(l) } else { None }));
+    s.live.save(dir)
 }
 
 #[cfg(test)]

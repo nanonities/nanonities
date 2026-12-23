@@ -226,6 +226,12 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "out of credit");
     sees(&env, "not sent yet: die early");
     wait_for("no pane", || t.pane_of(3).unwrap().is_none());
+    // One that cannot even start says so too, and keeps both lines.
+    fs::rename(&fake, fake.with_extension("gone")).unwrap();
+    t.type_line(&home, "hello").unwrap();
+    sees(&env, "could not run");
+    sees(&env, "not sent yet: die early ⏎ hello");
+    fs::rename(fake.with_extension("gone"), &fake).unwrap();
     // Not sent again: the test's harness would end again.
     fs::remove_file(store.get(3).unwrap().file(drive::LIVE)).unwrap();
     fs::remove_file(store.get(3).unwrap().file(drive::INBOX)).unwrap();
