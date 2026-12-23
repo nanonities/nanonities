@@ -8,6 +8,7 @@
 //! - `AGENTS.md`: the summary for everything below, written by sessions;
 //! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
 //!   by the session when the user asks for it;
+//! - `above.md`: after a subject cut, the last reply the user saw above it;
 //! - `log.md`: only appended to: the seed, the events, every return.
 
 use crate::clock;
@@ -22,6 +23,8 @@ pub const NITTY: &str = "nitty.md";
 pub const AGENTS: &str = "AGENTS.md";
 pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
+/// The last reply of the chat a subject cut's line was typed in.
+pub const ABOVE: &str = "above.md";
 /// When the user last wrote in the nitty, in milliseconds since the epoch.
 pub const WROTE: &str = "wrote";
 /// Present once the session's turn ended, until the user writes. Empty when
@@ -318,6 +321,14 @@ impl Store {
                 out.push_str(&format!("- {}\n", s.display()));
             }
         }
+        // Not in the seed, which placement and titles are made from.
+        let above = n.file(ABOVE);
+        if above.exists() {
+            out.push_str(&format!(
+                "The last reply the user saw before writing this, from another session. Read it only if the text below refers back to it (\"do it as you said\"): {}\n",
+                above.display()
+            ));
+        }
         out.push('\n');
         out.push_str(&n.seed);
         out
@@ -470,6 +481,11 @@ mod tests {
         assert!(!m.contains("nitties/1/2/AGENTS.md"));
         assert!(m.ends_with("\n\nDo the thing."));
         assert!(!m.contains("nanonities/topics/"), "no topic file yet");
+        assert!(!m.contains(ABOVE));
+        fs::write(reply.file(ABOVE), "1. do x").unwrap();
+        let m = store.first_message(&reply);
+        assert!(m.contains("nitties/1/2/3/above.md\n\nDo the thing."), "a pointer, before the seed: {m}");
+        assert!(!m.contains("1. do x"), "not its text");
 
         let mut ch = crate::topics::Topics::default();
         ch.list.push(crate::topics::Topic { id: 7, title: None, nitties: vec![1] });
