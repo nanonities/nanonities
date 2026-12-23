@@ -39,10 +39,12 @@ fn three_in_parallel_close_continue_reopen() {
     let (opened, w) = run::open(&ctx, 1, Layer::default()).unwrap();
     assert_eq!((opened, &w), (Opened::Live, &panes[0]));
 
-    // One closes with a return: the prompt first, then the close.
-    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::PromptSent);
+    // One closes with the return its session was asked for. Until that is
+    // written its turn is running, so it does not close.
+    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::Busy);
+    ctx.tmux.type_line(&panes[0], "write the return").unwrap();
     wait_for("the return", || store.get(1).unwrap().file(RETURN).exists());
-    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::WithReturn);
+    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::Done);
     assert_eq!(store.get(1).unwrap().meta.state, State::Closed);
     assert!(!ctx.tmux.live().unwrap().contains_key(&1));
 
@@ -53,9 +55,11 @@ fn three_in_parallel_close_continue_reopen() {
     wait_for("the continuation", || !args(store, 4).is_empty());
     assert!(args(store, 4).join("\n").contains("- Decided: fake 1"));
 
-    // Another closes without a return and reopens its own session.
+    // Another closes in the middle of a turn, with a collected return, and
+    // reopens its own session.
     let session = store.get(2).unwrap().meta.session.unwrap();
-    assert_eq!(run::close(&ctx, 2, true).unwrap(), Closed::WithoutReturn);
+    assert_eq!(run::close(&ctx, 2, true).unwrap(), Closed::Done);
+    assert!(store.get(2).unwrap().read_return().unwrap().unwrap().contains("Seed of two."));
     fs::remove_file(args_file(store, 2)).unwrap();
     let (opened, _) = run::open(&ctx, 2, Layer::default()).unwrap();
     assert_eq!(opened, Opened::Resumed);

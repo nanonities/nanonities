@@ -43,11 +43,11 @@ enum Cmd {
         #[arg(long)]
         llm: Option<String>,
     },
-    /// Close a nitty: ask its session for the return, or close at once if
-    /// the return is written.
+    /// Close a nitty and write its return from the transcript, unless its
+    /// session wrote one.
     Close {
         id: u32,
-        /// Close without a return.
+        /// Close even in the middle of a turn.
         #[arg(long)]
         now: bool,
     },
@@ -180,11 +180,8 @@ fn main() -> Result<()> {
         Cmd::Close { id, now } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
             match run::close(&ctx, id, now)? {
-                Closed::WithReturn => println!("nitty {id}: closed with its return"),
-                Closed::WithoutReturn => println!("nitty {id}: closed without a return"),
-                Closed::PromptSent => println!(
-                    "nitty {id}: closing prompt sent; once the return is written, `n8s close {id}` closes it"
-                ),
+                Closed::Done => println!("nitty {id}: closed with its return"),
+                Closed::Busy => println!("nitty {id}: a turn is running; `n8s close --now {id}` cuts it and closes"),
             }
         }
         Cmd::Continue { id, title } => {

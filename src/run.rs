@@ -8,7 +8,7 @@
 use crate::config::{self, CONFIG_ENV, Layer, Settings};
 use crate::harness::{self, Harness, Launch, Spec};
 use crate::shift;
-use crate::nitty::{Nitty, RETURN, State, Store, WAITING};
+use crate::nitty::{Nitty, RESUMED, RETURN, State, Store, WAITING};
 use crate::tmux::{self, ID, ROLE, STATE, Tmux, Workspace};
 use anyhow::{Result, bail};
 use std::fs;
@@ -151,7 +151,7 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
         ctx.store.wrote(&n)?;
     } else if resume {
         // Resumed with nothing to do: it waits for the user.
-        fs::write(n.file(WAITING), "")?;
+        fs::write(n.file(WAITING), RESUMED)?;
     }
     let name = format!("n8s {}: {}", n.id, n.meta.title);
     let return_path = n.file(RETURN);
@@ -262,48 +262,39 @@ fn card(ctx: &Ctx, n: &Nitty) -> Result<String> {
 
 #[derive(Debug, PartialEq)]
 pub enum Closed {
-    /// Closed, with the return the session wrote.
-    WithReturn,
-    /// Closed without a return (`--now`).
-    WithoutReturn,
-    /// The closing prompt was typed into the session; close again once the
-    /// return is written.
-    PromptSent,
+    /// Closed, with its return.
+    Done,
+    /// Nothing done: its session is in the middle of a turn, which closing
+    /// would cut.
+    Busy,
 }
 
-/// `n8s close`: closes at once if the session has written its return or
-/// `now` is set; otherwise types the closing prompt into the running
-/// session. Closing ends the harness: a pane in the main area then shows
-/// the card with the return; a hidden pane is ended.
+/// `n8s close`: writes the return (see `closing.rs`), closes the nitty and
+/// ends its harness. A session in the middle of a turn is left alone unless
+/// `now` is set or it has written its return. A pane in the main area then
+/// shows the card with the return; a hidden pane is ended.
 pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
     let n = ctx.store.get(id)?;
     if n.meta.state != State::Open {
         bail!("nitty {id} is not open");
     }
     let pane = ctx.tmux.pane_of(id)?;
-    let has_return = n.read_return()?.is_some();
-    if now || has_return {
-        ctx.store.close(id)?;
-        if let Some(p) = pane {
-            let main = ctx.tmux.workspace()?.is_some_and(|ws| ws.main == p.id);
-            if main {
-                let argv = [ctx.exe(), "pane".into(), id.to_string()];
-                ctx.tmux.respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])?;
-            } else {
-                ctx.tmux.kill(&p.id)?;
-            }
-        }
-        return Ok(if has_return { Closed::WithReturn } else { Closed::WithoutReturn });
+    let running = pane.as_ref().is_some_and(|p| p.state == "running" && !p.dead);
+    if running && !now && !n.file(WAITING).exists() && n.read_return()?.is_none() {
+        return Ok(Closed::Busy);
     }
-    match pane {
-        Some(p) if p.state == "running" && !p.dead => {
-            ctx.tmux.type_line(&p.id, &harness::closing_prompt(&n.file(RETURN)))?;
-            Ok(Closed::PromptSent)
+    crate::closing::write(&ctx.store.root, &n)?;
+    ctx.store.close(id)?;
+    if let Some(p) = pane {
+        let main = ctx.tmux.workspace()?.is_some_and(|ws| ws.main == p.id);
+        if main {
+            let argv = [ctx.exe(), "pane".into(), id.to_string()];
+            ctx.tmux.respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])?;
+        } else {
+            ctx.tmux.kill(&p.id)?;
         }
-        _ => bail!(
-            "nitty {id} has no running session: `n8s open {id}` resumes it, `n8s close --now {id}` closes it without a return"
-        ),
     }
+    Ok(Closed::Done)
 }
 
 /// The hidden window's name: the id and the start of the title.

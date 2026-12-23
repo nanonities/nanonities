@@ -179,11 +179,11 @@ fn the_sidebar_drives_the_workspace() {
     t.select(&ws.sidebar).unwrap();
     assert_eq!(t.live().unwrap().len(), 3);
 
-    // x once: after the double-press window, the closing prompt; the return
-    // is written; x again closes. It is in the main area: it shows the card.
+    // The session is asked for its return; then x closes at once and keeps
+    // it. It is in the main area: it shows the card.
     select(&env, "A message");
     wait_for("3 shown", || shown(&env, 3));
-    t.keys(&ws.sidebar, &["x"]).unwrap();
+    t.type_line(&main_pane(&env), "write the return").unwrap();
     wait_for("the return of 3", || store.get(3).unwrap().file(RETURN).exists());
     wait_for("the ↩ mark", || screen(&env, &ws.sidebar).lines().any(|l| l.contains("A message") && l.contains('↩')));
     t.keys(&ws.sidebar, &["x"]).unwrap();
@@ -227,13 +227,12 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("3 resumed", || args(store, 3).last().map(String::as_str) == Some("back"));
     wait_for("3 running", || t.live().unwrap().contains_key(&3));
 
-    // x twice closes without a return, and no closing prompt is sent. The
+    // x twice closes in the middle of a turn, with a collected return. The
     // pane was in the main area: it shows the card.
     t.keys(&ws.sidebar, &["x", "x"]).unwrap();
     wait_for("3 closed again", || state(&env, 3) == State::Closed);
-    std::thread::sleep(nanonities::sidebar::DOUBLE_PRESS);
-    assert!(!store.get(3).unwrap().file(RETURN).exists());
-    wait_for("the closed card", || screen(&env, &main_pane(&env)).contains("Closed without a return"));
+    assert!(store.get(3).unwrap().read_return().unwrap().unwrap().contains("Collected by n8s"));
+    wait_for("the closed card", || screen(&env, &main_pane(&env)).contains("Collected by n8s"));
     assert!(shown(&env, 3));
 
     // `n8s open` from the command line shows the nitty in the same place.
@@ -253,4 +252,19 @@ fn the_sidebar_drives_the_workspace() {
     t.type_line(&main_pane(&env), "On claude").unwrap();
     wait_for("nitty 5 on claude", || store.get(5).map(|n| n.meta.harness.as_deref() == Some("claude")).unwrap_or(false));
     assert_eq!(store.get(5).unwrap().parent(), None);
+
+    // A yes to a build: its return has a `Next`; when the turn ends the chat
+    // closes and the build starts under it, shown in its place.
+    wait_for("5 shown", || shown(&env, 5));
+    wait_for("the fake of 5", || !args(store, 5).is_empty());
+    t.type_line(&main_pane(&env), "y, build it").unwrap();
+    wait_for("the build", || store.get(6).is_ok_and(|n| n.meta.state == State::Open) && shown(&env, 6));
+    assert_eq!(state(&env, 5), State::Closed);
+    let build = store.get(6).unwrap();
+    assert_eq!((build.parent(), build.meta.title.as_str(), build.meta.harness.as_deref()), (Some(5), "Build the thing", Some("claude")));
+    wait_for("the fake of 6", || !args(store, 6).is_empty());
+    let first = args(store, 6).last().unwrap().clone();
+    assert!(first.contains("- Decided: fake 5") && first.ends_with("Build this now:\n\nBuild the thing"), "{first}");
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(store.all().unwrap().len(), 6, "one build only");
 }

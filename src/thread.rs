@@ -3,7 +3,7 @@
 //! line each.
 
 use crate::nitty::Nitty;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
@@ -121,17 +121,29 @@ fn fold(name: &str, input: &serde_json::Value) -> String {
     if hint.is_empty() { name.to_string() } else { format!("{name}: {hint}") }
 }
 
+/// Where the transcript of a nitty's session is, for the harnesses n8s can
+/// read.
+pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
+    let root = root.canonicalize().ok()?;
+    let session = n.meta.session.as_deref()?;
+    match n.meta.harness.as_deref()? {
+        "claude" => crate::usage::claude_transcript(&root, session),
+        "pi" => pi_transcript(&root, session),
+        _ => None,
+    }
+}
+
+/// The entries of a nitty's transcript, each with its time.
+pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
+    if n.meta.harness.as_deref() == Some("pi") { pi_timed(transcript) } else { claude_timed(transcript) }
+}
+
 /// A nitty's thread: its transcript if n8s can read it, else its seed as
 /// the first prompt, then its return if it has one.
 pub fn of(root: &Path, n: &Nitty) -> Vec<Entry> {
     let mut entries = Vec::new();
-    if n.meta.harness.as_deref() == Some("claude")
-        && let Some(session) = &n.meta.session
-        && let Ok(root) = root.canonicalize()
-        && let Some(path) = crate::usage::claude_transcript(&root, session)
-        && let Ok(text) = std::fs::read_to_string(path)
-    {
-        entries = claude(&text);
+    if let Some(text) = path_of(root, n).and_then(|p| std::fs::read_to_string(p).ok()) {
+        entries = timed(n, &text).into_iter().map(|(_, e)| e).collect();
     }
     if entries.is_empty() {
         entries.push(Entry::User(n.seed.clone()));
