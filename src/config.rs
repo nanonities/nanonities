@@ -30,11 +30,10 @@ pub struct Layer {
     /// The program to run per harness, when it is not the harness's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,
-    /// The subject cut. Unset keys keep the starting values, which are
-    /// not a measurement.
+    /// The subject cut. Unset keys keep the values in `ShiftCfg`.
     #[serde(default)]
     pub shift: ShiftCfg,
-    /// The budget cut. Unset keys keep the starting values.
+    /// The budget cut. Unset keys keep the values in `BudgetCfg`.
     #[serde(default)]
     pub budget: BudgetCfg,
     /// Ending idle harness processes. Unset keys keep the starting values.
@@ -42,19 +41,22 @@ pub struct Layer {
     pub idle: IdleCfg,
 }
 
-/// The context fractions, in percent of the window, where a nitty's row
-/// warns and where the next line is cut with a handoff. Starting values,
-/// not a measurement (open point 13). A cut of 0 turns the cut off.
+/// The context sizes, in tokens, where a nitty's row warns and where the
+/// next line is cut with a handoff. Tokens and not percent: the cost goes
+/// with the size of the context, and past 200k the window is taken as 1M,
+/// so a percent would never be reached. Measured on 442 claude transcripts
+/// (nitty 62): a cut at 100k saves about 44% of the context sent. A cut of
+/// 0 turns the cut off.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BudgetCfg {
-    pub warn: Option<u8>,
-    pub cut: Option<u8>,
+    pub warn: Option<u64>,
+    pub cut: Option<u64>,
 }
 
 impl BudgetCfg {
-    pub const WARN: u8 = 50;
-    pub const CUT: u8 = 70;
+    pub const WARN: u64 = 70_000;
+    pub const CUT: u64 = 100_000;
 }
 
 /// When the harness process of an idle chat ends (`idle.rs`). An idle claude
@@ -78,8 +80,9 @@ impl IdleCfg {
     pub const QUIET: f64 = 5.0;
 }
 
-/// Starting values for the subject cut. Not measured; a count on real
-/// transcripts replaces them.
+/// The subject cut. `same_above`, `place_above`, `join_above` and
+/// `answer_above` were measured on real transcripts; the rest are starting
+/// values.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShiftCfg {
@@ -109,9 +112,14 @@ impl Default for ShiftCfg {
 
 impl ShiftCfg {
     pub const MIN_WORDS: usize = 4;
-    pub const SAME_ABOVE: f32 = 0.55;
+    /// Measured on 94 claude transcripts (nitty 62): it cuts 61% of the
+    /// lines of their own session, real changes of subject included, and
+    /// keeps 12% of the lines of another session of the project.
+    pub const SAME_ABOVE: f32 = 0.35;
     pub const WINDOW: usize = 8;
-    pub const PLACE_ABOVE: f32 = 0.40;
+    /// 7% of the lines of other projects still find a parent (nitty 62).
+    pub const PLACE_ABOVE: f32 = 0.45;
+    /// 4% of the lines of other projects join a topic (nitty 62).
     pub const JOIN_ABOVE: f32 = 0.40;
     /// Measured on this project's own chats (nitty 54): 2% of the lines
     /// paired with an unrelated reply reach it.
@@ -208,9 +216,9 @@ pub struct Settings {
     pub join_above: f32,
     pub answer_above: f32,
     pub split_below: f32,
-    /// Percent of the window: the row's warning, and the budget cut.
-    pub budget_warn: u8,
-    pub budget_cut: u8,
+    /// Tokens of context: the row's warning, and the budget cut.
+    pub budget_warn: u64,
+    pub budget_cut: u64,
     pub idle: crate::idle::Limits,
 }
 
@@ -332,11 +340,11 @@ mod tests {
     }
 
     #[test]
-    fn the_budget_has_starting_values_and_layers() {
+    fn the_budget_has_defaults_and_layers() {
         let s = resolve([]);
         assert_eq!((s.budget_warn, s.budget_cut), (BudgetCfg::WARN, BudgetCfg::CUT));
-        let s = resolve([layer("[budget]\nwarn = 40\ncut = 60"), layer("[budget]\ncut = 0")]);
-        assert_eq!((s.budget_warn, s.budget_cut), (40, 0));
+        let s = resolve([layer("[budget]\nwarn = 40_000\ncut = 60_000"), layer("[budget]\ncut = 0")]);
+        assert_eq!((s.budget_warn, s.budget_cut), (40_000, 0));
     }
 
     #[test]

@@ -40,6 +40,12 @@ impl Usage {
     pub fn percent(&self) -> Option<u8> {
         (self.window > 0 && self.context > 0).then(|| (self.context * 100 / self.window).min(100) as u8)
     }
+
+    /// The tokens held, for the budget. When only a percent is known (a
+    /// window of 100), it is taken as a percent of a 200k window.
+    pub fn held(&self) -> u64 {
+        if self.window == 100 { self.context * WINDOW / 100 } else { self.context }
+    }
 }
 
 /// Where claude keeps a session's transcript: `<config>/projects/<cwd with
@@ -210,6 +216,7 @@ mod tests {
         assert_eq!(pi(r#"{"percent":25,"tokens":50000}"#).unwrap().window, 200_000);
         assert_eq!(pi("42").unwrap().percent(), Some(42));
         assert_eq!(pi("nonsense"), None);
+        assert_eq!((u.held(), pi("42").unwrap().held()), (54_000, 84_000));
     }
 
     #[test]

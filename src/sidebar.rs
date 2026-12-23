@@ -69,6 +69,8 @@ pub struct Item {
     pub shown: bool,
     /// Context fraction, 0–100: a claude transcript's, or a pi turn's.
     pub usage: Option<u8>,
+    /// The tokens of context it holds, for the color of `usage`.
+    pub held: u64,
     /// The numbers for the status bar and the sidebar's foot.
     pub stats: crate::stats::Row,
     /// The topic its top-level nitty is in: its id and title.
@@ -183,6 +185,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                     || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id)),
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
                 usage: usage.as_ref().and_then(|u| u.percent()),
+                held: usage.as_ref().map_or(0, |u| u.held()),
                 stats: crate::stats::Row {
                     live: run == Run::Running,
                     open: n.meta.state == State::Open,
@@ -325,9 +328,9 @@ pub struct App {
     lines: Vec<Option<(bool, u32)>>,
     /// Averages and cache reads per day, when any nitty has numbers.
     pub foot: Option<Foot>,
-    /// The context percents where a row warns and where the budget cut
-    /// falls (open point 13).
-    pub budget: (u8, u8),
+    /// The tokens of context where a row warns and where the budget cut
+    /// falls.
+    pub budget: (u64, u64),
     /// The nitties whose session has network traffic now (`net.rs`).
     pub moving: BTreeSet<u32>,
     /// Which of `MOVING` is drawn; it only grows.
@@ -817,8 +820,8 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             }
             let (warn, cut) = app.budget;
             let meter = match r.usage {
-                Some(p) if cut > 0 && p >= cut => style.red(),
-                Some(p) if p >= warn => style.yellow(),
+                Some(_) if cut > 0 && r.held >= cut => style.red(),
+                Some(_) if r.held >= warn => style.yellow(),
                 _ => style,
             };
             // Traffic turns the running mark; the others say something of
@@ -1162,6 +1165,7 @@ mod tests {
             waiting: false,
             shown: false,
             usage: None,
+            held: 0,
             stats: crate::stats::Row::default(),
             topic: None,
         }
@@ -1385,10 +1389,11 @@ mod tests {
     #[test]
     fn the_meter_warns_then_marks_the_cut() {
         let mut rows = vec![item(1, None, 1, State::Open, 3), item(2, None, 1, State::Open, 2), item(3, None, 1, State::Open, 1)];
-        rows[0].usage = Some(10);
-        rows[1].usage = Some(55);
-        rows[2].usage = Some(80);
-        let mut app = App { budget: (50, 70), ..App::default() };
+        // By tokens, not by the percent: the last one has a 1M window.
+        (rows[0].usage, rows[0].held) = (Some(30), 60_000);
+        (rows[1].usage, rows[1].held) = (Some(40), 80_000);
+        (rows[2].usage, rows[2].held) = (Some(21), 210_000);
+        let mut app = App { budget: (70_000, 100_000), ..App::default() };
         let mut term = Terminal::new(TestBackend::new(30, 16)).unwrap();
         term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
         let color = |y: u16| term.backend().buffer()[(26, y)].style().fg;

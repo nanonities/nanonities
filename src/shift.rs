@@ -154,10 +154,9 @@ fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Resu
 }
 
 /// Whether the nitty's context, as its harness last reported it, has
-/// reached `cut` percent of its window. A cut of 0 is off.
-pub fn over_budget(ctx: &Ctx, n: &crate::nitty::Nitty, cut: u8) -> bool {
-    cut > 0
-        && crate::usage::of(&ctx.store.root, n).and_then(|u| u.percent()).is_some_and(|p| p >= cut)
+/// reached `cut` tokens. A cut of 0 is off.
+pub fn over_budget(ctx: &Ctx, n: &crate::nitty::Nitty, cut: u64) -> bool {
+    cut > 0 && crate::usage::of(&ctx.store.root, n).is_some_and(|u| u.held() >= cut)
 }
 
 /// Takes the `shift-pass` marker: true once after Alt+Shift+s.

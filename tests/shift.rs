@@ -174,7 +174,8 @@ fn a_claude_nitty_over_budget_hands_off() {
     run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
     wait_for("the fake of 1", || !args(store, 1).is_empty());
 
-    // The transcript claude would write: 150k of a 200k window, 75%.
+    // The transcript claude would write: past 200k the window is taken as
+    // 1M, so this is 21% of it and still over the budget.
     let session = store.get(1).unwrap().meta.session.unwrap();
     let path = nanonities::usage::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
     let path = env.dir.path().join("claude").join(path.strip_prefix(path.ancestors().nth(3).unwrap()).unwrap());
@@ -182,7 +183,7 @@ fn a_claude_nitty_over_budget_hands_off() {
     let t = [
         serde_json::json!({"type":"user","message":{"role":"user","content":"how does the parser handle errors"}}),
         serde_json::json!({"type":"assistant","message":{"id":"m","model":"claude-opus-5-5","usage":{
-            "input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 150_000}}}),
+            "input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 210_000}}}),
     ]
     .map(|v| v.to_string())
     .join("\n");
