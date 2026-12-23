@@ -8,7 +8,7 @@
 //! Those arrive only with `--permission-prompt-tool stdio`, a value that
 //! `--help` does not list: without it claude denies what it would ask for.
 
-use crate::drive::{Answer, Ask, Driver, Event, Question};
+use crate::drive::{Answer, Ask, Driver, Event, Question, command};
 use crate::thread::fold;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -22,12 +22,6 @@ pub struct Claude {
     /// The user cut the turn.
     cut: bool,
     requests: u32,
-}
-
-/// `/name` of a slash command, not of a path.
-pub fn command(line: &str) -> Option<&str> {
-    let name = line.trim_start().strip_prefix('/')?.split_whitespace().next()?;
-    name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':')).then_some(name)
 }
 
 impl Claude {

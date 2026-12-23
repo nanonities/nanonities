@@ -2,16 +2,19 @@
 // A new subject is withheld; n8s opens a child unless Alt+Shift+s stays.
 // A turn's context (tokens, window, percent, turns, model, curve) is written
 // for the sidebar and the status bar.
+// Driven (headless, `--mode rpc`), n8s judged the line before it sent it, and
+// its driver writes the `waiting` mark: one line may take several agent runs.
 
 export default function (pi) {
   const exe = process.env.N8S_EXE;
   const id = process.env.N8S_NITTY;
   const ret = process.env.N8S_RETURN;
   if (!exe || !id || !ret) return;
+  const driven = !!process.env.N8S_DRIVEN;
   const dir = ret.replace(/[/\\][^/\\]*$/, "");
 
   pi.on("input", async (event, ctx) => {
-    if (event.source !== "interactive") return;
+    if (event.source !== (driven ? "rpc" : "interactive")) return;
     const text = event.text ?? "";
     if (!text.trim() || text.startsWith("/")) return;
     try {
@@ -25,6 +28,7 @@ export default function (pi) {
         const note = ran.status === 0 ? String(ran.stdout || "").trim() : "";
         return note ? { action: "transform", text: text + "\n\n" + note } : { action: "continue" };
       };
+      if (driven) return through();
       if (fs.existsSync(pass)) {
         fs.unlinkSync(pass);
         return through();
@@ -72,6 +76,7 @@ export default function (pi) {
 
   // The turn ended: the session waits for the user.
   pi.on("agent_end", async () => {
+    if (driven) return;
     try {
       const fs = await import("node:fs");
       fs.writeFileSync(dir + "/waiting", "");

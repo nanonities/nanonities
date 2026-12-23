@@ -61,11 +61,18 @@ pub trait Driver {
     fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>);
 }
 
+/// `/name` of a slash command, not of a path. The same for every harness so
+/// far; which ones run is for its driver to say.
+pub fn command(line: &str) -> Option<&str> {
+    let name = line.trim_start().strip_prefix('/')?.split_whitespace().next()?;
+    name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':')).then_some(name)
+}
+
 /// The driver of a harness, if n8s can drive it headless.
 pub fn driver(h: Harness) -> Option<Box<dyn Driver>> {
     match h {
         Harness::Claude => Some(Box::new(crate::drive_claude::Claude::default())),
-        Harness::Pi => None,
+        Harness::Pi => Some(Box::new(crate::drive_pi::Pi::default())),
     }
 }
 
@@ -76,6 +83,9 @@ pub enum Event {
     /// A turn began: the last line has arrived, or the harness goes on by
     /// itself.
     Began,
+    /// The last line did not get into the session, and why. It is kept,
+    /// and sent again with the user's next one.
+    Rejected(String),
     /// More of the text being written.
     Text(String),
     /// That text, whole: it replaces the pieces.
@@ -209,6 +219,8 @@ struct Session {
     driver: Box<dyn Driver>,
     live: Live,
     ready: bool,
+    /// A line was rejected: nothing goes before the user writes again.
+    held: bool,
     /// Sent, and no sign of it yet: it is kept if the harness ends now.
     unseen: Option<String>,
     /// The last entry is a text still being written.
@@ -219,12 +231,12 @@ struct Session {
 
 impl Session {
     fn new(driver: Box<dyn Driver>) -> Session {
-        Session { driver, live: Live::default(), ready: false, unseen: None, writing: false, mark: None }
+        Session { driver, live: Live::default(), ready: false, held: false, unseen: None, writing: false, mark: None }
     }
 
     /// Sends the next queued line, when no turn runs.
     fn next(&mut self) -> Vec<String> {
-        while self.ready && !self.live.busy {
+        while self.ready && !self.held && !self.live.busy {
             let Some(line) = self.live.queue.pop_front() else { break };
             if let Some(why) = self.driver.refuse(&line) {
                 self.live.note = why;
@@ -258,6 +270,17 @@ impl Session {
             Event::Began => {
                 self.live.busy = true;
                 self.mark = Some(None);
+            }
+            Event::Rejected(why) => {
+                self.live.busy = false;
+                self.live.asks.clear();
+                self.held = true;
+                if let Some(t) = self.live.turn.take() {
+                    self.live.queue.push_front(t.prompt);
+                }
+                self.live.note = why;
+                // No turn ended.
+                self.mark = Some(Some(RESUMED));
             }
             Event::Text(more) => {
                 if self.writing
@@ -294,7 +317,10 @@ impl Session {
 
     fn request(&mut self, r: Request) -> Vec<String> {
         match r {
-            Request::Line(l) => self.live.queue.push_back(l),
+            Request::Line(l) => {
+                self.held = false;
+                self.live.queue.push_back(l);
+            }
             Request::Answer { id, answer } => {
                 if let Some(i) = self.live.asks.iter().position(|a| a.id == id) {
                     let ask = self.live.asks.remove(i);
@@ -425,12 +451,17 @@ pub fn run(ctx: &Ctx, id: u32, argv: Vec<String>) -> Result<()> {
         };
         // All that is there, then one write of the state.
         lines.extend(out.try_iter().take(500));
+        let starting = !s.ready;
         for l in lines {
             let back = s.read(&l);
             send(&mut to, back);
         }
         if let Some(l) = err.try_iter().filter(|l| !l.trim().is_empty()).last() {
             last_error = l;
+        }
+        // It started: what it warned of on the way is not why it ends.
+        if starting && s.ready {
+            last_error.clear();
         }
         let (requests, read) = requests(&n.dir, s.live.read);
         s.live.read = read;
@@ -512,6 +543,7 @@ mod tests {
             let e = match line.split_once(' ').unwrap_or((line, "")) {
                 ("ready", _) => Event::Ready,
                 ("began", _) => Event::Began,
+                ("rejected", why) => Event::Rejected(why.into()),
                 ("text", t) => Event::Text(t.into()),
                 ("said", t) => Event::Said(t.into()),
                 ("tool", t) => Event::Tool(t.into()),
@@ -586,6 +618,22 @@ mod tests {
         s.read("began");
         s.ended(None);
         assert!(s.live.queue.is_empty());
+    }
+
+    #[test]
+    fn a_rejected_line_is_kept_and_goes_with_the_next_one() {
+        let mut s = session();
+        s.read("ready");
+        s.request(Request::Line("a".into()));
+        assert_eq!(s.next(), ["a"]);
+        s.read("rejected no key");
+        assert_eq!(s.mark.take(), Some(Some(RESUMED)));
+        assert!(s.next().is_empty() && s.live.turn.is_none(), "not again by itself");
+        assert_eq!((s.live.queue.len(), s.live.note.as_str(), s.live.busy), (1, "no key", false));
+        s.request(Request::Line("b".into()));
+        assert_eq!(s.next(), ["a"]);
+        s.read("end");
+        assert_eq!(s.next(), ["b"]);
     }
 
     #[test]

@@ -6,8 +6,8 @@
 //!
 //! A session is never in two processes. A chat has one pane, a driver holds
 //! the chat's lock while it runs, and a change ends one process before the
-//! other starts. A harness without a driver keeps its own screen, as with
-//! `headless = false`.
+//! other starts. A harness without a driver would keep its own screen, as
+//! with `headless = false`; claude and pi both have one.
 
 use crate::classify::Verdict;
 use crate::config::Layer;
@@ -107,7 +107,7 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
         return Ok((Opened::Live, p.id));
     }
     // A slash command goes alone: nothing is added to it.
-    let alone = message.filter(|m| n.meta.state != State::Proposed && crate::drive_claude::command(m).is_some());
+    let alone = message.filter(|m| n.meta.state != State::Proposed && drive::command(m).is_some());
     let known = thread::path_of(&ctx.store.root, &n).is_some_and(|p| p.is_file());
     let (opened, mut spec) = run::prepare(ctx, id, cli, message.filter(|_| alone.is_none()))?;
     let n = ctx.store.get(id)?;
@@ -301,7 +301,7 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
         ctx.tmux.paste(&pane, text)?;
         return Ok(Sent::Screen(id));
     }
-    if n.meta.state != State::Proposed && crate::drive_claude::command(text).is_none() {
+    if n.meta.state != State::Proposed && drive::command(text).is_none() {
         if shift::waiting(&ctx.store, id) {
             bail!("the line before this one still waits for its new chat");
         }

@@ -107,9 +107,8 @@ fn chats_run_headless_under_one_input() {
     let fake = env.dir.path().join("fake-claude");
     fs::write(&fake, FAKE).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-    let pi = env.dir.path().join("fake-pi");
     let config = env.ctx.global_path.clone().unwrap();
-    let text = format!("harness = \"claude\"\nheadless = true\n[commands]\npi = \"{}\"\nclaude = \"{}\"\n", pi.display(), fake.display());
+    let text = format!("harness = \"claude\"\nheadless = true\n[commands]\nclaude = \"{}\"\n", fake.display());
     fs::write(&config, &text).unwrap();
     let ctx = nanonities::run::Ctx::with(
         nanonities::nitty::Store { root: env.ctx.store.root.clone() },
@@ -259,15 +258,16 @@ fn chats_run_headless_under_one_input() {
     assert_eq!(store.get(2).unwrap().meta.state, State::Open);
     assert_eq!(one_at_a_time(&env, 2).len(), 2);
 
-    // A chat on a harness without a driver keeps its own screen.
-    let pi = store.create(None, "On pi", "on pi").unwrap();
-    let layer = nanonities::config::Layer { harness: Some("pi".into()), ..Default::default() };
-    run::open(ctx, pi.id, layer).unwrap();
-    run::show(ctx, pi.id, true).unwrap();
-    sees(&env, "fake harness of nitty 5");
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
-    wait_for("the timeline", || main_pane(&env) == home);
-    assert!(t.live().unwrap().contains_key(&5), "it only went out of view");
+    // A chat whose harness has its own screen keeps it, as one without a
+    // driver would: a line for it is typed there, and nothing is driven.
+    let own = store.create(None, "On its own", "on its own").unwrap();
+    run::open_screen(ctx, own.id, Default::default()).unwrap();
+    headless::show(ctx, headless::Target::Chat(own.id), true).unwrap();
+    assert_eq!(main_pane(&env), home);
+    assert_eq!(headless::submit(ctx, headless::Target::Chat(own.id), "typed there").unwrap(), headless::Sent::Screen(own.id));
+    assert_ne!(main_pane(&env), home);
+    sees(&env, "typed there");
+    assert!(!headless::driven(&store.get(own.id).unwrap()));
 
     // A line of several subjects: the kept part goes to the driven session.
     let split = store.create(None, "Parsers", "about parsers").unwrap();

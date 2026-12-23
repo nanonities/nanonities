@@ -17,6 +17,7 @@ pub mod lock;
 pub mod idle;
 pub mod drive;
 pub mod drive_claude;
+pub mod drive_pi;
 pub mod headless;
 pub mod home;
 pub mod net;
