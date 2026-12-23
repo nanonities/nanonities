@@ -65,6 +65,13 @@ enum Cmd {
         #[command(subcommand)]
         cmd: TopicCmd,
     },
+    /// Run a command while holding the project's lock of that name; a second
+    /// one waits for the first, from any of the project's git worktrees.
+    Lock {
+        name: String,
+        #[arg(last = true, required = true)]
+        command: Vec<std::ffi::OsString>,
+    },
     /// The workspace's sidebar.
     #[command(hide = true)]
     Sidebar,
@@ -265,6 +272,7 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Cmd::Lock { name, command } => std::process::exit(nanonities::lock::run(&cwd, &name, &command)?),
         Cmd::Sidebar => sidebar::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Pane { id, other, argv } => pane::run(&Ctx::new(Store::find(&cwd)?)?, id, other, argv)?,
     }

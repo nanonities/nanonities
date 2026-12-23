@@ -29,6 +29,8 @@ pub const CONFIRM: Duration = Duration::from_secs(3);
 const REFRESH: Duration = Duration::from_secs(1);
 /// How many chats "Recent chats" holds. A starting value.
 pub const RECENT: usize = 7;
+/// How many lines the chats waiting for a lock may take. A starting value.
+const LOCK_LINES: usize = 3;
 const INDENT_STEPS: usize = 3;
 /// The mark of a running session with network traffic, one per `FRAME`.
 const MOVING: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -275,6 +277,8 @@ pub struct App {
     pub moving: BTreeSet<u32>,
     /// Which of `MOVING` is drawn; it only grows.
     pub frame: usize,
+    /// The chats waiting for a lock (`n8s lock`), and the lock's name.
+    pub locks: Vec<(u32, String)>,
 }
 
 impl Default for App {
@@ -295,6 +299,7 @@ impl Default for App {
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
             moving: BTreeSet::new(),
             frame: 0,
+            locks: Vec::new(),
         }
     }
 }
@@ -507,10 +512,11 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         2 + promptbox::wrap(&format!("{}▏", i.text), width).len().min(area.height as usize / 2) as u16
     });
     let foot_height = if app.foot.is_some() && app.input.is_none() { 3 } else { 0 };
-    let [head, list, input, status, foot, keys] = Layout::vertical([
+    let [head, list, input, locks, status, foot, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(input_height),
+        Constraint::Length(app.locks.len().min(LOCK_LINES) as u16),
         Constraint::Length(if app.status.is_empty() { 0 } else { 2 }),
         Constraint::Length(foot_height),
         Constraint::Length(4),
@@ -536,6 +542,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         text.extend(typed.into_iter().skip(skip).map(Line::from));
         f.render_widget(Paragraph::new(text), input);
     }
+    f.render_widget(Paragraph::new(lock_lines(&app.locks, locks.width as usize)).yellow(), locks);
     if !app.status.is_empty() {
         f.render_widget(Paragraph::new(app.status.clone()).wrap(Wrap { trim: true }).yellow(), status);
     }
@@ -551,6 +558,22 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     };
     let hint = if app.focused { Style::default().dim() } else { Style::default().dark_gray() };
     f.render_widget(Paragraph::new(help).style(hint), keys);
+}
+
+/// One line per chat waiting for a lock; the last one counts the rest.
+fn lock_lines(locks: &[(u32, String)], width: usize) -> Vec<Line<'static>> {
+    let line = |(k, (id, name)): (usize, &(u32, String))| {
+        let text = if k + 1 == LOCK_LINES && locks.len() > LOCK_LINES {
+            format!("{} more wait for a lock", locks.len() - k)
+        } else {
+            format!("{id}: waiting for lock {name}")
+        };
+        if text.chars().count() <= width {
+            return Line::from(text);
+        }
+        Line::from(text.chars().take(width.saturating_sub(1)).chain(['…']).collect::<String>())
+    };
+    locks.iter().enumerate().take(LOCK_LINES).map(line).collect()
 }
 
 /// A row's indent under its topic's heading: at most `INDENT_STEPS` steps;
@@ -780,6 +803,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 Err(e) => app.status = format!("{e:#}"),
             }
             app.foot = foot(&rows, 30);
+            app.locks = crate::lock::waiting(&ctx.store);
             app.moving = net.moving(&rows.iter().filter_map(|r| Some((r.pid?, r.id))).collect());
             if let Err(e) = publish(ctx, &rows, &mut sent) {
                 app.status = format!("{e:#}");
@@ -929,6 +953,19 @@ mod tests {
         assert_eq!(recent, [2, 4, 3, 1, 5]);
         let many: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
         assert_eq!(super::recent(&many).len(), RECENT);
+    }
+
+    #[test]
+    fn chats_waiting_for_a_lock_have_a_line_each() {
+        let rows = vec![item(1, None, 1, State::Open, 0)];
+        let mut app = App { locks: vec![(1, "db".into())], ..App::default() };
+        let has = |s: &[String], t: &str| s.iter().any(|l| l.trim_end() == t);
+        assert!(has(&screen(&mut app, &rows, 20), "1: waiting for lock db"));
+        app.locks = (1..=5).map(|i| (i, "db".into())).collect();
+        let s = screen(&mut app, &rows, 20);
+        assert!(has(&s, "2: waiting for lock db") && has(&s, "3 more wait for a lock"), "{s:?}");
+        app.locks.clear();
+        assert!(!screen(&mut app, &rows, 20).iter().any(|l| l.contains("lock")));
     }
 
     #[test]
