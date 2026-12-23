@@ -12,6 +12,7 @@ pub mod thread;
 pub mod view;
 pub mod harness;
 pub mod moves;
+pub mod lock;
 pub mod net;
 pub mod nitty;
 pub mod notice;
