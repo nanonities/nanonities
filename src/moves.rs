@@ -1,0 +1,155 @@
+//! `n8s move`: a chat placed wrongly goes under another one, or to the top,
+//! with its replies (Subject shift point 14). No session is changed.
+//!
+//! Folders nest as the tree, so a move renames the chat's folder. But a
+//! session was told absolute paths when it started: its return file, in its
+//! first message and in `N8S_RETURN`, beside which the hooks write; seeds
+//! point to their parent's files. So the old path stays as a link to the new
+//! folder, and everything written there arrives. The links are kept: a closed
+//! chat that is reopened still knows its first path. The store skips them.
+
+use crate::nitty::{Nitty, Store, log};
+use crate::topics::{Topic, Topics};
+use anyhow::{Context, Result, bail};
+use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+
+/// Moves chat `id` and its replies under `parent`, or to the top without
+/// one, in the topic it was in. Returns the chat at its new place.
+pub fn to(store: &Store, id: u32, parent: Option<u32>) -> Result<Nitty> {
+    let lock = fs::File::create(store.dir().join("lock"))?;
+    lock.lock()?;
+    let n = store.get(id)?;
+    let base = match parent {
+        None => store.nitties_dir(),
+        Some(p) => {
+            let p = store.get(p)?;
+            if p.id == id || p.ancestors.contains(&id) {
+                bail!("chat {id} cannot go under itself or its own reply");
+            }
+            p.dir
+        }
+    };
+    let place = |p: Option<u32>| p.map_or("the top level".to_string(), |p| format!("under {p}"));
+    if n.parent() == parent {
+        bail!("chat {id} is already {}", parent.map_or("a top-level chat".to_string(), |p| format!("under {p}")));
+    }
+    relocate(&n.dir, &base.join(id.to_string()))?;
+    let moved = store.get(id)?;
+    log(&moved, &format!("moved: from {} to {}", place(n.parent()), place(parent)), None)?;
+
+    let mut topics = Topics::load(store)?;
+    if regroup(&mut topics, id, n.ancestors.first().copied(), parent.is_none()) {
+        topics.save(store)?;
+    }
+    Ok(moved)
+}
+
+/// Renames the folder and leaves a link in its place.
+fn relocate(from: &Path, to: &Path) -> Result<()> {
+    // Back to a place it was in before: its own old link is there.
+    if to.is_symlink() {
+        fs::remove_file(to).with_context(|| format!("removing the link {}", to.display()))?;
+    }
+    fs::rename(from, to).with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
+    // Absolute: a relative link would break when the folder holding it moves.
+    let linked = to.canonicalize().and_then(|target| symlink(target, from));
+    if let Err(e) = linked {
+        fs::rename(to, from)?;
+        return Err(e).with_context(|| format!("linking {}", from.display()));
+    }
+    Ok(())
+}
+
+/// Only top-level chats are listed in a topic: one that became a reply
+/// leaves it, a reply that became one joins the topic of `old_top`, the
+/// chat it was under. Whether anything changed.
+fn regroup(topics: &mut Topics, id: u32, old_top: Option<u32>, is_top: bool) -> bool {
+    let before = topics.clone();
+    if is_top {
+        let joins = |t: &&mut Topic| old_top.is_some_and(|top| t.nitties.contains(&top));
+        if let Some(t) = topics.list.iter_mut().find(joins) {
+            t.nitties.push(id);
+        }
+    } else {
+        for t in &mut topics.list {
+            t.nitties.retain(|m| *m != id);
+        }
+        topics.list.retain(|t| !t.nitties.is_empty());
+    }
+    *topics != before
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::nitty::{AGENTS, LOG, RETURN};
+
+    /// 1 > 2 > 3, and 4 at the top.
+    fn store() -> (tempfile::TempDir, Store) {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        for (parent, title) in [(None, "a"), (Some(1), "b"), (Some(2), "c"), (None, "d")] {
+            store.create(parent, title, "").unwrap();
+        }
+        (dir, store)
+    }
+
+    fn tree(store: &Store) -> Vec<(u32, Vec<u32>)> {
+        store.all().unwrap().into_iter().map(|n| (n.id, n.ancestors)).collect()
+    }
+
+    #[test]
+    fn replies_go_along_and_every_old_path_still_arrives() {
+        let (_d, store) = store();
+        let olds: Vec<Nitty> = store.all().unwrap();
+        // Out, elsewhere, under its own old reply, and back.
+        for (id, parent) in [(2, Some(4)), (3, None), (2, Some(3)), (4, Some(2)), (1, Some(4)), (2, None), (2, Some(3))] {
+            to(&store, id, parent).unwrap();
+            assert_eq!(tree(&store).len(), 4, "links are not chats: {:?}", tree(&store));
+            for old in &olds {
+                fs::write(old.file(RETURN), format!("{id} {}", old.id)).unwrap();
+                let now = store.get(old.id).unwrap().read_return().unwrap();
+                assert_eq!(now, Some(format!("{id} {}", old.id)));
+            }
+        }
+        assert_eq!(tree(&store), [(1, vec![3, 2, 4]), (2, vec![3]), (3, vec![]), (4, vec![3, 2])]);
+        let log = fs::read_to_string(store.get(2).unwrap().file(LOG)).unwrap();
+        assert!(log.contains("moved: from under 1 to under 4") && log.contains("moved: from under 3 to the top level"), "{log}");
+        assert_eq!(store.create(Some(2), "new", "").unwrap().id, 5);
+    }
+
+    #[test]
+    fn wrong_moves_are_refused() {
+        let (_d, store) = store();
+        let before = tree(&store);
+        for (id, parent) in [(1, Some(1)), (1, Some(3)), (9, Some(1)), (1, Some(9)), (2, Some(1)), (4, None)] {
+            assert!(to(&store, id, parent).is_err(), "{id} {parent:?}");
+        }
+        assert_eq!(tree(&store), before);
+    }
+
+    #[test]
+    fn the_topic_follows() {
+        let (_d, store) = store();
+        let topic = |id, nitties| Topic { id, title: None, nitties };
+        Topics { list: vec![topic(1, vec![1]), topic(2, vec![4])] }.save(&store).unwrap();
+        to(&store, 3, None).unwrap();
+        assert_eq!(Topics::load(&store).unwrap().list, [topic(1, vec![1, 3]), topic(2, vec![4])]);
+        to(&store, 4, Some(3)).unwrap();
+        assert_eq!(Topics::load(&store).unwrap().list, [topic(1, vec![1, 3])]);
+    }
+
+    #[test]
+    fn a_moved_parents_summary_is_not_news_but_the_new_parents_is() {
+        let (_d, store) = store();
+        fs::write(store.get(2).unwrap().file(AGENTS), "known\n").unwrap();
+        fs::write(store.get(4).unwrap().file(AGENTS), "other\n").unwrap();
+        crate::notice::snapshot(&store, &store.get(3).unwrap()).unwrap();
+        to(&store, 2, Some(4)).unwrap();
+        let note = crate::notice::take(&store, &store.get(3).unwrap()).unwrap().unwrap();
+        assert!(note.contains("+other") && !note.contains("known"), "{note}");
+        assert_eq!(crate::notice::take(&store, &store.get(3).unwrap()).unwrap(), None);
+    }
+}

@@ -85,7 +85,7 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
     };
     let mut parts = Vec::new();
     for (path, new) in &now {
-        let old = seen.get(path).map(String::as_str).unwrap_or("");
+        let old = seen.get(path).or_else(|| before_move(&seen, path)).map(String::as_str).unwrap_or("");
         if old != new {
             parts.push(file_note(path, old, new));
         }
@@ -95,6 +95,15 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
     }
     store_seen(n, &now)?;
     Ok(Some(format!("{MARK} {}", parts.join("\n\n"))))
+}
+
+/// What the session saw of a chat's summary under the path it had before a
+/// move: the same id, in another folder.
+fn before_move<'a>(seen: &'a Seen, path: &str) -> Option<&'a String> {
+    let nitties = format!("{}/nitties/", crate::nitty::DIR);
+    let id = path.strip_prefix(&nitties)?.rsplit('/').nth(1)?;
+    let end = format!("/{id}/{AGENTS}");
+    seen.iter().find(|(p, _)| p.starts_with(&nitties) && p.ends_with(&end)).map(|(_, text)| text)
 }
 
 /// The user's own line, without a note the hook appended to it.

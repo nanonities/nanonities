@@ -57,6 +57,9 @@ enum Cmd {
         #[arg(long)]
         title: Option<String>,
     },
+    /// Move a chat, with its replies, under another one; without a parent,
+    /// to the top level, in the topic it was in. Sessions go on unchanged.
+    Move { id: u32, parent: Option<u32> },
     /// The conversations, read-only: one row per nitty; Enter opens its
     /// thread from its transcript.
     View,
@@ -187,6 +190,13 @@ fn main() -> Result<()> {
         Cmd::Continue { id, title } => {
             let n = Store::find(&cwd)?.continue_from(id, title.as_deref())?;
             println!("{} {}", n.id, n.meta.title);
+        }
+        Cmd::Move { id, parent } => {
+            nanonities::moves::to(&Store::find(&cwd)?, id, parent)?;
+            match parent {
+                Some(p) => println!("{id} is under {p}"),
+                None => println!("{id} is a top-level chat"),
+            }
         }
         Cmd::Classify { id } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;

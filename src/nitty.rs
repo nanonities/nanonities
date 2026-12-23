@@ -3,7 +3,7 @@
 //! One folder per nitty, nested as the tree: `.nanonities/nitties/1/4/9/`.
 //! A folder is named by the nitty's id, a sequence number for the whole
 //! project; its depth is the level, with no limit: 1 a chat, 2 and
-//! deeper a reply. Each folder holds:
+//! deeper a reply. `n8s move` leaves a link at the old place. Each folder holds:
 //! - `nitty.md`: TOML front matter between `+++` lines, then the seed;
 //! - `AGENTS.md`: the summary for everything below, written by sessions;
 //! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
@@ -334,6 +334,10 @@ fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
         let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
             continue;
         };
+        // A link is where a moved chat was (`moves.rs`).
+        if entry.file_type()?.is_symlink() {
+            continue;
+        }
         let sub = entry.path();
         let file = sub.join(NITTY);
         if !file.is_file() {
@@ -349,7 +353,7 @@ fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
 }
 
 /// Appends one event to the nitty's `log.md`.
-fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
+pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
     let path = n.file(LOG);
     let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
     let mut entry = format!("## {} {event}\n\n", clock::now());
