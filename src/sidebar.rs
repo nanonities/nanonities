@@ -21,7 +21,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Paragraph, Wrap};
 use ratatui::{Frame, crossterm::execute};
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// x pressed twice within this closes without a return.
@@ -30,6 +30,9 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// How many chats "Recent chats" holds. A starting value.
 pub const RECENT: usize = 7;
 const INDENT_STEPS: usize = 3;
+/// The mark of a running session with network traffic, one per `FRAME`.
+const MOVING: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const FRAME: Duration = Duration::from_millis(100);
 
 /// Whether a nitty's harness runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,8 @@ pub struct Item {
     pub title: String,
     pub state: State,
     pub run: Run,
+    /// Its pane's process, while its harness runs.
+    pub pid: Option<u32>,
     pub has_return: bool,
     /// When the user last wrote in it, in milliseconds since the epoch.
     pub wrote: u64,
@@ -146,6 +151,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 title: n.meta.title.clone(),
                 state: n.meta.state,
                 run,
+                pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
                 wrote: n.last_write(),
                 waiting: n.file(WAITING).exists(),
@@ -265,6 +271,10 @@ pub struct App {
     /// The context percents where a row warns and where the budget cut
     /// falls (open point 13).
     pub budget: (u8, u8),
+    /// The nitties whose session has network traffic now (`net.rs`).
+    pub moving: BTreeSet<u32>,
+    /// Which of `MOVING` is drawn; it only grows.
+    pub frame: usize,
 }
 
 impl Default for App {
@@ -283,6 +293,8 @@ impl Default for App {
             lines: Vec::new(),
             foot: None,
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
+            moving: BTreeSet::new(),
+            frame: 0,
         }
     }
 }
@@ -639,10 +651,17 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
                 Some(p) if p >= warn => style.yellow(),
                 _ => style,
             };
+            // Traffic turns the running mark; the others say something of
+            // their own, so they keep their shape and only take the color.
+            let (mark, tint) = match r.mark() {
+                "●" if app.moving.contains(&r.id) => (MOVING[app.frame % MOVING.len()], style.cyan()),
+                m if app.moving.contains(&r.id) => (m, style.cyan()),
+                m => (m, style),
+            };
             Line::from(vec![
                 Span::styled(format!("{lead}{indent}{title}"), style),
                 Span::styled(usage, meter),
-                Span::styled(format!(" {}", r.mark()), style),
+                Span::styled(format!(" {mark}"), tint),
             ])
         })
         .collect();
@@ -758,6 +777,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
     let mut boxed = promptbox::Shown::default();
+    let mut net = crate::net::Net::default();
+    let started = Instant::now();
     loop {
         if loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
             match gather(ctx) {
@@ -765,6 +786,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 Err(e) => app.status = format!("{e:#}"),
             }
             app.foot = foot(&rows, 30);
+            app.moving = net.moving(&rows.iter().filter_map(|r| Some((r.pid?, r.id))).collect());
             if let Err(e) = publish(ctx, &rows, &mut sent) {
                 app.status = format!("{e:#}");
             }
@@ -786,6 +808,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 };
             }
         }
+        app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
         if let Err(e) = boxed.update(ctx, app.cursor) {
             app.status = format!("{e:#}");
@@ -855,6 +878,7 @@ mod tests {
             title: format!("t{id}"),
             state,
             run: if state == State::Open { Run::Running } else { Run::None },
+            pid: None,
             has_return: false,
             wrote,
             waiting: false,
@@ -919,6 +943,20 @@ mod tests {
         assert_eq!(i.mark(), "↩");
         i.state = State::Proposed;
         assert_eq!(i.mark(), "○");
+    }
+
+    #[test]
+    fn traffic_turns_the_running_mark_and_only_colors_the_others() {
+        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, None, 1, State::Open, 0), item(3, None, 1, State::Open, 0)];
+        rows[1].waiting = true;
+        let mut app = App { moving: BTreeSet::from([1, 2]), ..App::default() };
+        let marks = |app: &mut App| -> Vec<String> {
+            let lines = screen(app, &rows, 20);
+            (1..=3).map(|i| lines.iter().rfind(|l| l.contains(&format!("t{i}"))).unwrap().trim_end().chars().last().unwrap().to_string()).collect()
+        };
+        assert_eq!(marks(&mut app), [MOVING[0], "◆", "●"]);
+        app.frame = 11;
+        assert_eq!(marks(&mut app), [MOVING[1], "◆", "●"]);
     }
 
     #[test]

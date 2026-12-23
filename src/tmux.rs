@@ -58,6 +58,8 @@ pub struct Pane {
     /// is too old to say.
     pub activity: u64,
     pub dead: bool,
+    /// The process tmux started in it: `n8s pane`, the harness's parent.
+    pub pid: Option<u32>,
 }
 
 /// The workspace window: the sidebar, the pane in the main area, and the
@@ -125,7 +127,7 @@ impl Tmux {
     /// Every pane of the project's session; none without a server or session.
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let format = format!(
-            "#{{pane_id}}\t#{{window_id}}\t#{{{ID}}}\t#{{{ROLE}}}\t#{{{STATE}}}\t#{{pane_last_output_time}}\t#{{pane_dead}}"
+            "#{{pane_id}}\t#{{window_id}}\t#{{{ID}}}\t#{{{ROLE}}}\t#{{{STATE}}}\t#{{pane_last_output_time}}\t#{{pane_dead}}\t#{{pane_pid}}"
         );
         let Ok(out) = self.run(&["list-panes", "-s", "-t", &self.target(), "-F", &format]) else {
             return Ok(Vec::new());
@@ -134,7 +136,7 @@ impl Tmux {
             .lines()
             .filter_map(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
-                let [id, window, nitty, role, state, activity, dead] = f[..] else { return None };
+                let [id, window, nitty, role, state, activity, dead, pid] = f[..] else { return None };
                 Some(Pane {
                     id: id.into(),
                     window: window.into(),
@@ -143,6 +145,7 @@ impl Tmux {
                     state: state.into(),
                     activity: activity.parse().unwrap_or(0),
                     dead: dead == "1",
+                    pid: pid.parse().ok(),
                 })
             })
             .collect())

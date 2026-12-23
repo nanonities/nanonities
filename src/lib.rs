@@ -10,6 +10,7 @@ pub mod stats;
 pub mod thread;
 pub mod view;
 pub mod harness;
+pub mod net;
 pub mod nitty;
 pub mod notice;
 pub mod pane;
