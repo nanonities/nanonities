@@ -1048,11 +1048,11 @@ impl Home {
         // A proposal has nothing to close.
         let closes = self.chat().filter(|k| k.nitty.meta.state != State::Proposed).map(|k| k.nitty.id);
         self.cross = closes.map(|id| (Rect::new(input.right().saturating_sub(CROSS_WIDTH + 1), input.y, CROSS_WIDTH, 1), id));
-        let room = width.saturating_sub(4 + if closes.is_some() { usize::from(CROSS_WIDTH) } else { 0 });
-        let title: String = self.title(harnesses).chars().take(room).collect();
-        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title(title);
+        // On the lower edge; the cross stays on the upper one.
+        let title: String = self.title(harnesses).chars().take(width.saturating_sub(4)).collect();
+        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title_bottom(title);
         if closes.is_some() {
-            block = block.title(Line::from(CROSS).right_aligned());
+            block = block.title_top(Line::from(CROSS).right_aligned());
         }
         f.render_widget(Paragraph::new(body).block(block), input);
 
