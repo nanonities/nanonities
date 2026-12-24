@@ -53,7 +53,8 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 
 /// The claude hook's settings, given with `--settings`: `n8s
 /// claude-submit` on every prompt, `n8s claude-stop` at the end of every
-/// turn, `n8s claude-ask` when it asks the user, `n8s edited` after every file edit. Written at each launch, since the path
+/// turn, `n8s claude-ask` when it asks the user, `n8s claude-gate` before
+/// every shell command, `n8s edited` after every file edit. Written at each launch, since the path
 /// of the binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
@@ -61,8 +62,13 @@ pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let hook = |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
     let mut edited = hook("edited");
     edited[0]["matcher"] = "Edit|Write".into();
+    // claude goes on when a hook fails: a gate that cannot run asks.
+    let unsure = sh_quote(&crate::approve::asks("n8s could not check this command"));
+    let mut gate = hook("claude-gate");
+    gate[0]["matcher"] = "Bash".into();
+    gate[0]["hooks"][0]["command"] = format!("{exe} claude-gate || echo {unsure}").into();
     let json = serde_json::json!({
-        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PostToolUse": edited }
+        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PreToolUse": gate, "PostToolUse": edited }
     });
     fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
@@ -810,6 +816,13 @@ mod tests {
         let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
         assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
         assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' claude-ask"#);
+        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+        // The binary is not there: the gate asks.
+        let gate = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
+        assert!(gate.starts_with(r#"'/opt/it'\''s/n8s' claude-gate || "#), "{gate}");
+        let out = std::process::Command::new("sh").args(["-c", gate]).output().unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success() && said["hookSpecificOutput"]["permissionDecision"] == "ask");
         assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
         assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' edited"#);
     }

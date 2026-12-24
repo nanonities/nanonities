@@ -373,6 +373,23 @@ pub fn always_asked(text: &str, root: &Path) -> Option<String> {
     None
 }
 
+/// What a `PreToolUse` hook of claude's prints to have the user asked.
+pub fn asks(why: &str) -> String {
+    serde_json::json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": why } }).to_string()
+}
+
+/// The answer to claude's `PreToolUse` hook, given its JSON: ask, for what
+/// is always asked, or nothing, which leaves it to claude's own rules. It
+/// never allows. What cannot be read is asked.
+pub fn gate(raw: &str, root: Option<&Path>) -> Option<String> {
+    let call: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    let why = match (call["tool_input"]["command"].as_str(), root) {
+        (Some(command), Some(root)) => format!("always asked: {}", always_asked(command, root)?),
+        _ => "n8s could not check this command".into(),
+    };
+    Some(asks(&why))
+}
+
 /// Whether git's own command, after its options, is `push`.
 fn pushes(args: &[&Word]) -> Option<String> {
     let mut rest = args.iter();
@@ -606,6 +623,35 @@ mod tests {
         ] {
             assert_eq!(always_asked(text, Path::new("/p")), None, "{text:?}");
         }
+    }
+
+    #[test]
+    fn the_gate_asks_or_says_nothing() {
+        let root = Some(Path::new("/p"));
+        let call = |c: &str| serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": c } }).to_string();
+        let why = |raw: &str, root| {
+            gate(raw, root).map(|out| {
+                let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+                let h = &v["hookSpecificOutput"];
+                assert_eq!((h["hookEventName"].as_str(), h["permissionDecision"].as_str()), (Some("PreToolUse"), Some("ask")));
+                h["permissionDecisionReason"].as_str().unwrap().to_string()
+            })
+        };
+        for (command, reason) in [
+            ("cargo test && git push", Some("always asked: git push")),
+            ("sudo -n true", Some("always asked: sudo")),
+            ("rm -r /tmp/x", Some("always asked: rm -r outside the project")),
+            ("rm -r /p/target", None),
+            ("rm -r target", None),
+            ("ls -l", None),
+        ] {
+            assert_eq!(why(&call(command), root).as_deref(), reason, "{command}");
+        }
+        // Not read, no command in it, or no project: asked.
+        for raw in ["", "not json", "{}", r#"{"tool_input":{"command":7}}"#] {
+            assert!(why(raw, root).unwrap().contains("could not check"), "{raw}");
+        }
+        assert!(why(&call("ls"), None).is_some());
     }
 
     fn marked(a: &Approvals, command: &str) -> Ask {
