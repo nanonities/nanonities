@@ -13,6 +13,18 @@ pub const DEFAULT_FOCUS_KEY: &str = "M-s";
 /// in every pane, so the sidebar and the panes read the same file.
 pub const CONFIG_ENV: &str = "N8S_CONFIG";
 
+/// What `n8s` shows on the right when it starts, with `headless` on (The
+/// composer, point 20).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Start {
+    /// Nothing, with a new prompt.
+    #[default]
+    Empty,
+    /// What was there when it was left.
+    Last,
+}
+
 /// One layer of configuration. Every key is optional.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -27,6 +39,9 @@ pub struct Layer {
     /// Drive the harness headless, with n8s's own input under the timeline
     /// (`headless.rs`); off when unset.
     pub headless: Option<bool>,
+    /// `empty` or `last`: the right side when `n8s` starts; `empty` when
+    /// unset. Only with `headless`.
+    pub start: Option<Start>,
     /// claude's `--permission-mode`: what it allows before it asks. Unset,
     /// claude's own default holds.
     pub permission_mode: Option<String>,
@@ -186,6 +201,7 @@ impl Layer {
             self.focus_key = top.focus_key;
         }
         self.headless = top.headless.or(self.headless);
+        self.start = top.start.or(self.start);
         self.permission_mode = top.permission_mode.or(self.permission_mode);
         self.commands.extend(top.commands);
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
@@ -213,6 +229,7 @@ pub struct Settings {
     pub command: Option<String>,
     pub focus_key: String,
     pub headless: bool,
+    pub start: Start,
     pub permission_mode: Option<String>,
     pub min_words: usize,
     pub same_above: f32,
@@ -265,6 +282,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         command,
         focus_key,
         headless: merged.headless.unwrap_or(false),
+        start: merged.start.unwrap_or_default(),
         permission_mode: merged.permission_mode,
         min_words: merged.shift.min_words(),
         same_above: merged.shift.same_above(),
@@ -365,6 +383,14 @@ mod tests {
         assert!(!resolve([]).headless);
         assert!(resolve([layer("headless = true"), layer("llm = \"opus\"")]).headless);
         assert!(!resolve([layer("headless = true"), layer("headless = false")]).headless);
+    }
+
+    #[test]
+    fn a_start_is_empty_unless_a_layer_says_last() {
+        assert_eq!(resolve([]).start, Start::Empty);
+        assert_eq!(resolve([layer("start = \"last\""), layer("headless = true")]).start, Start::Last);
+        assert_eq!(resolve([layer("start = \"last\""), layer("start = \"empty\"")]).start, Start::Empty);
+        assert!(toml::from_str::<Layer>("start = \"ask\"").is_err());
     }
 
     #[test]

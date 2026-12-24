@@ -22,7 +22,9 @@ use crate::thread::{self, Entry};
 use crate::tmux::{BUILD, ID, Pane, ROLE, STATE, Workspace, build_of};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -31,6 +33,8 @@ use std::time::{Duration, Instant};
 pub const HOME: &str = "home";
 /// Where the next line goes: written by the sidebar and by the pane itself.
 const TARGET: &str = "target";
+/// The last empty start: when it was, then a line for each chat chosen since.
+const START: &str = "start";
 /// How long a process may take to start or to end.
 const PATIENCE: Duration = Duration::from_secs(5);
 /// While a turn runs, asked again within this, a close cuts it.
@@ -61,7 +65,40 @@ pub fn target(store: &Store) -> Option<Target> {
     }
 }
 
+/// An empty start of `n8s` (The composer, point 20). The right side shows
+/// only the conversations written in or chosen since.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Start {
+    /// In milliseconds since the epoch, as [`Nitty::last_write`].
+    pub at: u64,
+    pub chosen: BTreeSet<u32>,
+}
+
+/// None when n8s never started empty here: every conversation is shown.
+pub fn started(store: &Store) -> Option<Start> {
+    let text = fs::read_to_string(store.dir().join(START)).ok()?;
+    let mut lines = text.lines();
+    let at = lines.next()?.parse().ok()?;
+    Some(Start { at, chosen: lines.filter_map(|l| l.parse().ok()).collect() })
+}
+
+/// Starts empty: a new prompt, and nothing chosen. The panes may be running;
+/// they see it by its time. The target goes first: whoever sees the start
+/// finds the new prompt there.
+pub fn begin(store: &Store) -> Result<()> {
+    set_target(store, Target::New { other: false })?;
+    crate::prompt::select(store, None)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    crate::nitty::replace(&store.dir().join(START), &format!("{now}\n"))
+}
+
 pub fn set_target(store: &Store, t: Target) -> Result<()> {
+    // Every choice of a chat comes through here.
+    if let Target::Chat(id) = t
+        && started(store).is_some_and(|s| !s.chosen.contains(&id))
+    {
+        writeln!(fs::File::options().append(true).open(store.dir().join(START))?, "{id}")?;
+    }
     let text = match t {
         Target::Chat(id) => id.to_string(),
         Target::New { other: false } => "new".into(),
@@ -540,6 +577,24 @@ mod tests {
             set_target(&store, t).unwrap();
             assert_eq!(target(&store), Some(t));
         }
+    }
+
+    #[test]
+    fn a_start_forgets_what_was_chosen_and_the_target_adds_to_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        set_target(&store, Target::Chat(7)).unwrap();
+        assert_eq!(started(&store), None, "never started empty: nothing is hidden");
+        begin(&store).unwrap();
+        assert_eq!(target(&store), Some(Target::New { other: false }));
+        let first = started(&store).unwrap();
+        assert!(first.chosen.is_empty() && first.at > 0);
+        for id in [7, 9, 7] {
+            set_target(&store, Target::Chat(id)).unwrap();
+        }
+        assert_eq!(started(&store), Some(Start { chosen: [7, 9].into(), ..first }));
+        begin(&store).unwrap();
+        assert!(started(&store).unwrap().chosen.is_empty());
     }
 
     #[test]

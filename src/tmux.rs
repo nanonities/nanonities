@@ -142,6 +142,11 @@ impl Tmux {
             .is_ok_and(|s| s.success())
     }
 
+    /// Whether a terminal shows the project's session now.
+    pub fn attached(&self) -> bool {
+        self.run(&["list-clients", "-t", &self.target()]).is_ok_and(|clients| !clients.is_empty())
+    }
+
     /// Every pane of the project's session; none without a server or session.
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let format = format!(

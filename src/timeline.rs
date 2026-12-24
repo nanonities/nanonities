@@ -276,6 +276,9 @@ pub struct App {
     pub unfolded: BTreeSet<u32>,
     /// Which chats are one conversation.
     pub flows: Flows,
+    /// The chats whose conversations are here, the others being hidden whole;
+    /// none hides nothing (The composer, point 20).
+    pub visible: Option<BTreeSet<u32>>,
     /// Conversations fold to one line; those in `open` do not.
     pub accordion: bool,
     pub open: BTreeSet<u32>,
@@ -301,9 +304,31 @@ impl App {
         !self.accordion || self.open.contains(&self.flows.of(id))
     }
 
+    /// Whether the conversation of `id` is not shown at all.
+    pub(crate) fn hidden(&self, id: u32) -> bool {
+        self.visible.as_ref().is_some_and(|v| !v.iter().any(|o| self.flows.together(*o, id)))
+    }
+
+    /// Brings a hidden conversation in.
+    pub(crate) fn bring(&mut self, id: u32) {
+        if let Some(v) = &mut self.visible {
+            v.insert(id);
+        }
+    }
+
+    /// Whether nothing is shown, though there are conversations.
+    pub(crate) fn all_hidden(&self) -> bool {
+        self.rows.is_empty() && self.turns.keys().any(|id| self.hidden(*id))
+    }
+
+    /// The conversations shown.
+    fn blocks(&self) -> Vec<Vec<Key>> {
+        self.all_blocks().into_iter().filter(|b| !self.hidden(b[0].0)).collect()
+    }
+
     /// The conversations, by the last line the user wrote in them: the turns
     /// of all their chats, in the order of the user's lines.
-    fn blocks(&self) -> Vec<Vec<Key>> {
+    fn all_blocks(&self) -> Vec<Vec<Key>> {
         let mut all: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
         for (id, turns) in self.turns.iter().filter(|(id, _)| self.chats.contains_key(id)) {
             all.entry(self.flows.of(*id)).or_default().extend((0..turns.len()).map(|k| (*id, k)));
@@ -363,9 +388,10 @@ impl App {
 
     /// The chat that takes the next line `by` blocks below this one (above,
     /// if negative). Without one, as for a new prompt, the count starts under
-    /// the last block.
+    /// the last block. The hidden ones are above all that is shown.
     pub(crate) fn neighbour(&self, id: Option<u32>, by: isize) -> Option<u32> {
-        let blocks = self.blocks();
+        let mut blocks = self.all_blocks();
+        blocks.sort_by_key(|b| !self.hidden(b[0].0));
         let at = id.and_then(|id| blocks.iter().position(|b| self.flows.together(b[0].0, id))).unwrap_or(blocks.len());
         let id = blocks.get(at.checked_add_signed(by)?)?[0].0;
         self.merged(id).map(|m| m.0)
@@ -841,6 +867,33 @@ mod tests {
         assert_eq!(t[4..], ["› a", "A", "› b", "B", "› d", "D"]);
         assert_eq!((a.neighbour(Some(1), -1), a.neighbour(Some(1), 1), a.neighbour(Some(2), -1)), (Some(2), None, None));
         assert_eq!((a.neighbour(None, -1), a.neighbour(None, 1)), (Some(1), None), "from a new prompt");
+    }
+
+    #[test]
+    fn hidden_conversations_are_reached_from_above_the_latest_first() {
+        let block = |id: u32| (id, vec![turn(&format!("T{id}"), &format!("p{id}"), "r")]);
+        let mut a = accordion((1..=4).map(block).collect(), &[]);
+        a.visible = Some(BTreeSet::new());
+        a.layout(40);
+        assert!(a.rows.is_empty() && a.all_hidden() && a.last_chat().is_none());
+        assert_eq!((a.neighbour(None, -1), a.neighbour(None, 1)), (Some(4), None));
+        // An older one was chosen: the hidden ones are above it.
+        a.bring(2);
+        a.layout(40);
+        assert!(text(&a).len() == 1 && text(&a)[0].contains("2 · p2") && !a.all_hidden(), "{:?}", text(&a));
+        assert_eq!((a.neighbour(None, -1), a.neighbour(Some(2), -1), a.neighbour(Some(2), 1)), (Some(2), Some(4), None));
+        a.bring(4);
+        assert_eq!((a.neighbour(Some(4), -1), a.neighbour(Some(2), -1)), (Some(2), Some(3)));
+    }
+
+    #[test]
+    fn a_conversation_is_hidden_or_shown_whole() {
+        let mut a = one_flow(true, &[1], &[]);
+        a.visible = Some([2].into());
+        a.layout(44);
+        let t = text(&a);
+        assert!(t[0].starts_with("── 1 ·") && t[1..] == ["› one", "ONE", "› two", "TWO", "› one again", "AGAIN", "› three", "THREE"], "{t:?}");
+        assert!(a.hidden(9) && !a.hidden(3));
     }
 
     fn accordion(turns: Vec<(u32, Vec<Turn>)>, open: &[u32]) -> App {

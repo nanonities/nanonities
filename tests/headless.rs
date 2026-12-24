@@ -8,68 +8,6 @@ use common::{Env, args, lines, wait_for};
 use nanonities::nitty::{State, WAITING};
 use nanonities::{approve, drive, headless, run, shift, thread};
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
-
-const FAKE: &str = r#"#!/bin/sh
-printf '%s\0' "$@" > "$N8S_RETURN.args"
-for a in "$@"; do
-  case "$last" in --session-id|--resume) sid=$a ;; esac
-  [ "$a" = -p ] && headless=1
-  last=$a
-done
-echo "start $$ ${headless:-screen}" >> "$N8S_RETURN.runs"
-trap 'echo "end $$" >> "$N8S_RETURN.runs"' EXIT
-trap 'exit 143' TERM HUP
-folder=$(pwd -P | sed 's/[^a-zA-Z0-9]/-/g')
-mkdir -p "$CLAUDE_CONFIG_DIR/projects/$folder"
-t="$CLAUDE_CONFIG_DIR/projects/$folder/$sid.jsonl"
-at() { date -u +%Y-%m-%dT%H:%M:%S.%3NZ; }
-if [ -z "$headless" ]; then
-  echo "fake screen of $sid"
-  while IFS= read -r line; do
-    printf '%s\n' "$line" >> "$N8S_RETURN.lines"
-    [ "$line" = exit ] && exit 0
-  done
-  exit 0
-fi
-say() { printf '%s\n' "$1"; }
-tokens=1000
-reply() {
-  m="{\"type\":\"assistant\",\"timestamp\":\"$(at)\",\"parent_tool_use_id\":null,\"message\":{\"id\":\"m$(date +%N)\",\"model\":\"claude-fake\",\"content\":[{\"type\":\"text\",\"text\":\"$1\"}],\"usage\":{\"input_tokens\":$tokens}}}"
-  printf '%s\n' "$m" >> "$t"; say "$m"
-}
-end() { say '{"type":"result","subtype":"success","is_error":false,"result":""}'; }
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$N8S_RETURN.lines"
-  case "$line" in
-    *'"initialize"'*)
-      say '{"type":"control_response","response":{"subtype":"success","request_id":"n8s-1","response":{"commands":[{"name":"context"}]}}}'
-      continue ;;
-    *'"type":"user"'*) ;;
-    *) continue ;;
-  esac
-  text=$(printf '%s\n' "$line" | sed 's/.*"content":"\(.*\)","role":"user".*/\1/')
-  [ "$text" = "die early" ] && { echo "out of credit" >&2; exit 3; }
-  printf '%s\n' "{\"type\":\"user\",\"timestamp\":\"$(at)\",\"message\":{\"role\":\"user\",\"content\":\"$text\"}}" >> "$t"
-  say '{"type":"system","subtype":"init","terminal_slash_commands":[]}'
-  case "$text" in
-    *"count slowly")
-      say '{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"one two"}}}'
-      while IFS= read -r line; do case "$line" in *'"interrupt"'*) break ;; esac; done
-      say '{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["cut"]}'
-      continue ;;
-    *"make a file")
-      say '{"type":"control_request","request_id":"R1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"touch a.txt"}}}'
-      IFS= read -r line; printf '%s\n' "$line" >> "$N8S_RETURN.lines"
-      case "$line" in *'"behavior":"allow"'*) reply "made it" ;; *) reply "did not" ;; esac ;;
-    "Hand this nitty off:"*) echo "handoff of $N8S_NITTY" > "${N8S_RETURN%return.md}handoff.md"; reply "handed off" ;;
-    "fill the context") tokens=190000; reply "full" ;;
-    "yes, build") printf -- '- Decided: x\n\n## Next\n\nBuild the thing\n' > "$N8S_RETURN"; reply "it builds" ;;
-    *) reply "you said $text" ;;
-  esac
-  end
-done
-"#;
 
 fn main_pane(env: &Env) -> String {
     env.ctx.tmux.workspace().unwrap().unwrap().main
@@ -102,22 +40,9 @@ fn one_at_a_time(env: &Env, id: u32) -> Vec<String> {
 #[test]
 fn chats_run_headless_under_one_input() {
     let Some(env) = common::setup() else { return };
-    // SAFETY: the only test of this binary, before any thread or server.
-    unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", env.dir.path().join("claude")) };
-    let fake = env.dir.path().join("fake-claude");
-    fs::write(&fake, FAKE).unwrap();
-    fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
+    let (env, fake) = common::headless(env);
     let config = env.ctx.global_path.clone().unwrap();
-    let text = format!("harness = \"claude\"\nheadless = true\n[commands]\nclaude = \"{}\"\n", fake.display());
-    fs::write(&config, &text).unwrap();
-    let ctx = nanonities::run::Ctx::with(
-        nanonities::nitty::Store { root: env.ctx.store.root.clone() },
-        nanonities::tmux::Tmux { socket: env.ctx.tmux.socket.clone(), session: env.ctx.tmux.session.clone() },
-        Some(config.clone()),
-        env.ctx.exe.clone(),
-    )
-    .unwrap();
-    let env = Env { ctx, ..env };
+    let text = fs::read_to_string(&config).unwrap();
     let ctx = &env.ctx;
     let (store, t) = (&ctx.store, &ctx.tmux);
     let waiting = |id: u32| store.get(id).unwrap().file(WAITING).exists();
