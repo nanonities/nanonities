@@ -137,7 +137,7 @@ fn chats_run_headless_under_one_input() {
     assert!(!store.get(2).unwrap().file(shift::PASS).exists());
     let recent = || {
         let s = t.capture(&ws.sidebar).unwrap();
-        s.lines().skip_while(|l| !l.contains("RECENT CHATS")).skip(1).filter(|l| l.contains(['●', '◆', '✓', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])).map(String::from).collect::<Vec<_>>()
+        s.lines().skip_while(|l| !l.contains(" CHATS")).skip(1).filter(|l| l.contains(['●', '◆', '✓', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])).map(String::from).collect::<Vec<_>>()
     };
     wait_for("one recent row", || recent().len() == 1 && recent()[0].contains("plan the trip"));
 
