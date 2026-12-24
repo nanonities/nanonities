@@ -479,7 +479,7 @@ otherwise.
     - Decided (nitty 113): a conversation that came out of another is
       indented under it, and the group is placed by the newest line written
       in any of it. Apart from each other, the two looked unrelated.
-    - Decided (nitty 119; built on branch `w-closed-chats`, not merged):
+    - Decided (nitty 119; built on branch `w-closed-chats`, merged):
       Recent chats holds only the open ones; the closed ones are below, in
       a section **Closed chats**.
       As built, not discussed: a conversation is closed when all its chats
