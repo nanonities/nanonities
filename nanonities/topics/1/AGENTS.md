@@ -922,6 +922,10 @@ Decided (2026-12-24, nitties 123 and 125), the map:
     its newest end after `‹ N earlier`. A closed chat has a dim title and
     no mark. A window under 30 rows does not show it. On or off is the
     file `.nanonities/map`, off at first.
+    Decided (nitty 137; built and merged into main): a switch at the right
+    end of the left pane's first heading (`map ○─`, `map ─●`) turns the map
+    on and off with a click. As built, not discussed: the file is the only
+    state, both panes read it; the switch scrolls away with its heading.
 
 Proposed: no dollar cost (prices differ by model and change); the
 budget cut is settled in open point 13.
