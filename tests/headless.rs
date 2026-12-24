@@ -239,16 +239,18 @@ fn chats_run_headless_under_one_input() {
     wait_for("the turn's end", || waiting(3));
 
     // Alt+Shift+up, as tmux forwards it: the conversation above opens, the
-    // input writes there, and the left pane follows. Both stay open.
+    // input writes there, and the left pane follows. The other one folds.
     let keys = std::process::Command::new("tmux").args(["-S", &env.server.0, "list-keys", "-T", "root", "M-S-Up"]).output().unwrap();
     let keys = String::from_utf8(keys.stdout).unwrap();
     assert!(keys.contains("home") && keys.contains("{bottom-right}"), "{keys}");
     t.keys(&home, &["M-S-Up"]).unwrap();
     sees(&env, "→ 2 · plan the trip");
     sees(&env, "you said one more");
+    assert!(line("› Second talk").is_none(), "one open at a time: {}", screen(&env));
     wait_for("the left pane on 2", || selected() == "2");
     t.keys(&home, &["M-S-Down"]).unwrap();
     sees(&env, "→ 3 · Second talk");
+    sees(&env, "› Second talk");
     wait_for("the left pane on 3", || selected() == "3");
     t.keys(&home, &["M-S-Up"]).unwrap();
     sees(&env, "→ 2 · plan the trip");

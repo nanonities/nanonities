@@ -355,7 +355,7 @@ impl App {
         (self.accordion && row.kind == Kind::Divider && (from..self.width).contains(&usize::from(x))).then_some(row.key.0)
     }
 
-    /// The user wrote: every other conversation folds.
+    /// The user wrote, or chose a chat: every other conversation folds.
     pub(crate) fn fold_all_but(&mut self, id: Option<u32>) {
         self.open = id.map(|id| self.flows.of(id)).into_iter().collect();
         self.layout(self.width);
@@ -495,18 +495,31 @@ impl App {
     }
 
     /// The chat to give the keyboard to, if the click was on its divider or
-    /// its folded line, which opens where it is.
+    /// its folded line, which opens where it is. In the accordion every other
+    /// chat folds, and what was clicked stays under the mouse if it can.
     pub fn click(&mut self, y: u16) -> Option<u32> {
-        let row = self.rows.get(self.top + usize::from(y)).filter(|_| usize::from(y) < self.height)?;
-        let id = row.key.0;
-        match row.kind {
-            // The heading is the conversation's: where its next line goes.
-            Kind::Divider => return self.merged(id).map(|m| m.0),
-            Kind::Asks => return Some(id),
-            Kind::Folded => {
-                // Not carried away by the end of the scroll moving down.
-                self.follow = false;
-                self.unfold(id);
+        let at = self.top + usize::from(y);
+        let row = self.rows.get(at).filter(|_| usize::from(y) < self.height)?;
+        let (id, kind) = (row.key.0, row.kind);
+        match kind {
+            Kind::Divider | Kind::Asks | Kind::Folded => {
+                if self.accordion && (kind == Kind::Folded || self.open.len() > 1) {
+                    // Its conversation's first row: a folded line has the
+                    // latest chat's id, the heading the first one's.
+                    let first = |a: &App| a.rows.iter().position(|r| a.flows.together(r.key.0, id)).unwrap_or(0);
+                    let into = at - first(self);
+                    self.fold_all_but(Some(id));
+                    // A folded line becomes the heading, under an empty line.
+                    let now = first(self) + if kind == Kind::Folded { 1 } else { into };
+                    self.top = now.saturating_sub(usize::from(y)).min(self.end());
+                    // An opened chat is not carried away by the end of the
+                    // scroll moving down.
+                    self.follow = kind != Kind::Folded && self.top >= self.end();
+                }
+                // The heading is the conversation's: where its next line goes.
+                if kind == Kind::Divider {
+                    return self.merged(id).map(|m| m.0);
+                }
                 return Some(id);
             }
             Kind::Live => {
@@ -846,10 +859,10 @@ mod tests {
         assert_eq!(t[1], "! 2 · c            waits for your answer");
         assert!(t[2].starts_with("── 3 ·"), "{t:?}");
         assert_eq!(a.rows[2].line().to_string(), "", "an open chat keeps its distance");
-        // Opened, its heading is where the line was, and 3 stays open.
+        // Opened, its heading is where the line was, and 3 folds.
         assert_eq!(a.click(1), Some(2));
-        assert_eq!((a.rows[2].kind, a.rows[2].key.0, a.follow), (Kind::Divider, 2, false));
-        assert!(text(&a).contains(&"C".to_string()) && text(&a).contains(&"D".to_string()));
+        assert_eq!((a.rows[2].kind, a.rows[2].key.0, a.top, a.follow), (Kind::Divider, 2, 0, false));
+        assert!(text(&a).contains(&"C".to_string()) && !text(&a).contains(&"D".to_string()));
         // The heading ends with its ✕, in columns 37 to 39.
         assert!(a.rows[2].line().to_string().ends_with("─ ✕ ") && a.rows[2].line().width() == 40, "{}", a.rows[2].line());
         assert_eq!([(36, 2), (37, 2), (39, 2), (40, 2), (38, 0), (38, 3)].map(|(x, y)| a.cross(x, y)), [None, Some(2), Some(2), None, None, None]);
@@ -863,6 +876,23 @@ mod tests {
         assert!(t.last().unwrap().starts_with("◆ 3 · d"), "{t:?}");
         a.go_to(1);
         assert!(text(&a).contains(&"of a prompt that goes on and on".to_string()) || text(&a).iter().any(|l| l.contains("goes on")), "open, the whole prompt");
+    }
+
+    #[test]
+    fn a_clicked_chat_stays_under_the_mouse_when_one_above_folds() {
+        let long = "x\n".repeat(50);
+        let mut a = accordion(vec![(1, vec![turn("T1", "a", &long)]), (2, vec![turn("T2", "b", &long)]), (3, vec![turn("T3", "c", &long)])], &[1, 3]);
+        a.layout(40);
+        a.height = 10;
+        let at = |a: &App, id, kind| a.rows.iter().position(|r| r.key.0 == id && r.kind == kind).unwrap();
+        a.top = at(&a, 2, Kind::Folded) - 1;
+        assert_eq!(a.click(1), Some(2));
+        assert_eq!((a.open.clone(), at(&a, 2, Kind::Divider) - a.top), ([2].into(), 1));
+        // The same on the heading of a chat that is open already.
+        a.unfold(1);
+        a.top = at(&a, 2, Kind::Divider) - 1;
+        assert_eq!(a.click(1), Some(2));
+        assert_eq!((a.open.clone(), at(&a, 2, Kind::Divider) - a.top), ([2].into(), 1));
     }
 
     #[test]
@@ -921,7 +951,8 @@ mod tests {
         // Any of its chats stands for it.
         assert_eq!((a.neighbour(Some(2), -1), a.neighbour(Some(9), 1), a.neighbour(None, -1)), (Some(9), Some(3), Some(3)));
         let heading = a.rows.iter().rposition(|r| r.kind == Kind::Divider).unwrap() as u16;
-        assert_eq!((a.click(heading), a.cross(42, heading)), (Some(3), Some(1)));
+        assert_eq!((a.cross(42, heading), a.click(heading)), (Some(1), Some(3)));
+        assert_eq!(a.open, [1].into(), "the other conversation folds");
         a.fold(2);
         assert_eq!(text(&a).last().unwrap().trim_end(), "◆ 3 · three                  waiting for you");
         a.fold_all_but(Some(1));
@@ -932,6 +963,21 @@ mod tests {
         let mut a = one_flow(false, &[], &[]);
         a.layout(44);
         assert_eq!(a.rows.iter().filter(|r| r.kind == Kind::Divider).count(), 2);
+    }
+
+    #[test]
+    fn a_clicked_conversation_of_several_chats_stays_under_the_mouse() {
+        let mut a = one_flow(true, &[9], &[]);
+        a.turns.insert(9, Rc::new(vec![turn("T0", "other", &"x\n".repeat(50))]));
+        a.layout(44);
+        a.height = 6;
+        // The folded line has the latest chat's id, the heading the first one's.
+        let at = a.rows.iter().position(|r| r.kind == Kind::Folded).unwrap();
+        assert_eq!(a.rows[at].key.0, 3);
+        a.top = at - 1;
+        assert_eq!((a.click(1), a.open.clone(), a.follow), (Some(3), [1].into(), false));
+        let row = &a.rows[a.top + 1];
+        assert_eq!((row.kind, row.key.0), (Kind::Divider, 1));
     }
 
     #[test]
