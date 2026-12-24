@@ -224,14 +224,14 @@ fn chats_run_headless_under_one_input() {
     assert!(line("you said stay with it").is_none(), "folded");
 
     // Alt+Shift+up, as tmux forwards it: the chat above opens, the input
-    // writes there, and the left pane follows. Both stay open.
+    // writes there, and the left pane follows. The other one folds.
     let keys = std::process::Command::new("tmux").args(["-S", &env.server.0, "list-keys", "-T", "root", "M-S-Up"]).output().unwrap();
     let keys = String::from_utf8(keys.stdout).unwrap();
     assert!(keys.contains("home") && keys.contains("{bottom-right}"), "{keys}");
     t.keys(&home, &["M-S-Up"]).unwrap();
     sees(&env, "→ 2 · plan the trip");
     sees(&env, "you said stay with it");
-    assert!(line("you said one more").is_some());
+    assert!(line("you said one more").is_none(), "one open at a time: {}", screen(&env));
     let selected = || fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap_or_default();
     wait_for("the left pane on 2", || selected() == "2");
     t.keys(&home, &["M-S-Down"]).unwrap();

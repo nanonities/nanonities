@@ -2,10 +2,10 @@
 //! timeline of all chats, and under it one input that names its target
 //! (The composer, point 1).
 //!
-//! The timeline is an accordion (point 12): the chat the input writes to is
-//! always open, a line the user sends folds every other one, and a folded
-//! chat opens with a click or with Alt+Shift+↑/↓. A subject cut moves the
-//! input, which opens the new chat and folds nothing.
+//! The timeline is an accordion (point 12): only the chat the input writes to
+//! is open. A line the user sends folds every other one, and so does choosing
+//! a chat, with a click, with Alt+Shift+↑/↓ or in the left pane. A subject cut
+//! alone keeps two open: the new chat, and the one the line came from.
 //!
 //! The conversation comes from the transcripts, as in the timeline alone; the
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
@@ -125,6 +125,9 @@ pub struct Home {
     editor: Editor,
     /// None: the last block's chat.
     target: Option<Target>,
+    /// The chat the last line was for, and the newest chat then, until the
+    /// input moves.
+    from: Option<(u32, u32)>,
     known: BTreeMap<u32, Known>,
     usage: HashMap<u32, u8>,
     status: String,
@@ -498,12 +501,19 @@ impl Home {
         self.sync(Instant::now());
     }
 
-    /// The input's target, chosen by the user or by the sidebar.
+    /// The input's target, chosen by the user or by the sidebar, or moved by
+    /// a subject cut.
     fn set(&mut self, t: Target) {
+        let from = self.from.take();
         self.target = Some(t);
         self.status.clear();
         self.report = None;
         if let Target::Chat(id) = t {
+            self.app.fold_all_but(Some(id));
+            // A chat made after the line was sent: a cut.
+            if let Some((from, _)) = from.filter(|(_, newest)| id > *newest) {
+                self.app.unfold(from);
+            }
             self.app.go_to(id);
             self.pick(id);
         } else {
@@ -539,7 +549,9 @@ impl Home {
         self.sending = true;
         self.report = None;
         self.status.clear();
-        self.app.fold_all_but(if let Target::Chat(id) = self.aim() { Some(id) } else { None });
+        let id = if let Target::Chat(id) = self.aim() { Some(id) } else { None };
+        self.from = id.zip(self.known.keys().next_back().copied());
+        self.app.fold_all_but(id);
         self.app.follow = true;
     }
 
@@ -750,6 +762,7 @@ impl Home {
             self.pick(id);
         }
         self.target = Some(Target::Chat(id));
+        self.from = None;
         self.status.clear();
         self.report = None;
         Act::Aim(id)
@@ -1426,15 +1439,19 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("● 1 · about parsers") && s.contains("running") && s.contains("◆ 2 · prompt 2"), "{s}");
         assert!(s.contains("3 · new chat") && s.contains("reply 3"), "the last one is where the input writes: {s}");
-        // A line for 2 is a new subject: it opens 3, and the input moves.
         h.set(Target::Chat(2));
-        assert!(h.app.open.contains(&2) && h.app.open.contains(&3));
+        assert_eq!(h.app.open, [2].into(), "one at a time");
+        // A line for 2 is a new subject: it opens 3, and the input moves.
+        let new = h.known.remove(&3).unwrap();
         h.sent();
+        h.known.insert(3, new);
         assert_eq!(h.app.open, [2].into());
         h.set(Target::Chat(3));
         assert_eq!(h.app.open, [2, 3].into(), "the chat the line came from stays open");
         h.sent();
         assert_eq!(h.app.open, [3].into(), "until the next line");
+        h.set(Target::Chat(1));
+        assert_eq!(h.app.open, [1].into(), "an older chat, chosen after a line, is no cut");
         // A new prompt has no block yet.
         h.set(Target::New { other: false });
         h.sent();
@@ -1446,6 +1463,7 @@ mod tests {
     fn a_cross_on_the_box_and_on_open_headings_closes() {
         let (mut h, _d) = three(Live::default());
         h.set(Target::Chat(2));
+        h.app.unfold(3);
         let s = screen(&mut h);
         let at = |s: &str| -> Vec<(u16, u16)> {
             s.lines().enumerate().filter_map(|(y, l)| Some((l.chars().position(|c| c == '✕')? as u16, y as u16))).collect()
@@ -1465,7 +1483,7 @@ mod tests {
         let s = screen(&mut h);
         assert_eq!(h.aim(), Target::New { other: false });
         assert!(s.contains("  3 · prompt 3") && !s.contains("reply 3") && s.contains("3 closed"), "{s}");
-        assert_eq!(at(&s).len(), 1, "only 2 is open: {s}");
+        assert_eq!(at(&s).len(), 0, "none is open: 2 folded at the click on 3: {s}");
         // The next key takes the report off; both sides have the same hint.
         press(&mut h, 'a', KeyModifiers::NONE);
         assert!(screen(&mut h).contains("alt+shift: n new  x close  c continue"));
@@ -1487,7 +1505,7 @@ mod tests {
         let y = s.lines().position(|l| l.starts_with("! 1 · about parsers") && l.trim_end().ends_with("waits for your answer")).expect(&s);
         assert_eq!(h.click(y as u16), Act::Aim(1));
         let s = screen(&mut h);
-        assert!(s.contains("! 1 wants to run a command") && s.contains("reply 3"), "open, with its answers under the timeline: {s}");
+        assert!(s.contains("! 1 wants to run a command") && !s.contains("reply 3"), "open alone, with its answers under the timeline: {s}");
     }
 
     /// [`three`], where 1 to 3 run and ask, in the order 2, 3, 1.
@@ -1618,7 +1636,7 @@ mod tests {
         // Two at once: each one counts.
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(1));
-        assert_eq!((h.aim(), h.app.open.clone()), (Target::Chat(1), [1, 2, 3].into()));
+        assert_eq!((h.aim(), h.app.open.clone()), (Target::Chat(1), [1].into()));
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::None);
         assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::Step(2));
         assert_eq!(arrow(&mut h, KeyCode::Down, KeyModifiers::NONE), Act::None);
