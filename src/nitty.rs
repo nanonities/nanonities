@@ -442,6 +442,9 @@ const PROJECT_CONFIG: &str = "\
 # focus_key = \"M-s\"            # moves between the sidebar and the session
 # [commands]
 # pi = \"pi\"
+# [claude]                      # what a claude chat starts without
+# connectors = true            # load the claude.ai connectors; off when unset
+# without = []                 # tools left out; unset: Skill, Cron*, ScheduleWakeup, RemoteTrigger
 ";
 
 fn write_if_missing(path: &Path, text: &str) -> Result<()> {
