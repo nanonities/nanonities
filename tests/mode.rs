@@ -25,7 +25,7 @@ fn alt_m_switches_the_project_and_its_running_chats() {
 
     sees("asks (alt+m)");
     t.type_line(&ws.main, "First subject").unwrap();
-    sees("→ 1 · First subject · claude");
+    sees("→ First subject · claude");
     wait_for("the turn's end", || waiting(1));
     assert_eq!(mode_of(args(store, 1)), None);
 
