@@ -1,8 +1,8 @@
 //! `n8s sidebar`: the list on the left of the workspace.
 //!
-//! One list: the conversations (`flow.rs`), the one the user wrote in last
-//! on top, each with its state on a second line. One that came out of
-//! another is indented under it. Activity moves nothing: it only changes the
+//! The conversations (`flow.rs`), the one the user wrote in last on top, each
+//! with its state on a second line: first those with an open chat, then the
+//! closed ones. One that came out of another is indented under it. Activity moves nothing: it only changes the
 //! mark and the second line. It
 //! rereads the store and tmux every second and holds no state of its own
 //! beyond the cursor, whether it has the keyboard and an input being typed.
@@ -129,10 +129,12 @@ pub(crate) fn urgency(mark: &str) -> usize {
     ["!", "●", "◆", "✓", "○", "◌", "↩"].iter().rev().position(|m| *m == mark).map_or(0, |i| i + 1)
 }
 
-/// The rows of "Recent chats", each with its depth: of each conversation the
-/// chat the user wrote in last. A conversation that came out of another is
-/// under it, and the whole group stands where its newest line puts it.
-pub fn recent(rows: &[Item]) -> Vec<(usize, usize)> {
+/// The rows of "Recent chats" and of "Closed chats", each with its depth: of
+/// each conversation the chat the user wrote in last. One is closed when all
+/// its chats are. A conversation that came out of another is under it, or
+/// under the nearest one above it in the same section, and the whole group
+/// stands where its newest line puts it.
+fn sections(rows: &[Item]) -> [Vec<(usize, usize)>; 2] {
     let when = |k: usize| (rows[k].wrote, rows[k].id);
     let mut heads: BTreeMap<u32, usize> = BTreeMap::new();
     for k in 0..rows.len() {
@@ -141,7 +143,11 @@ pub fn recent(rows: &[Item]) -> Vec<(usize, usize)> {
             *head = k;
         }
     }
-    let above = |flow: u32| rows[heads[&flow]].under.filter(|u| *u < flow && heads.contains_key(u));
+    let live: BTreeSet<u32> = rows.iter().filter(|r| r.state != State::Closed).map(|r| r.flow).collect();
+    let above = |flow: u32| {
+        let up = |f: u32| rows[heads[&f]].under.filter(|u| *u < f && heads.contains_key(u));
+        std::iter::successors(up(flow), |f| up(*f)).find(|f| live.contains(f) == live.contains(&flow))
+    };
     // The newest line in each conversation and all those under it. What came
     // out of another has the higher id, so it is counted before it.
     let mut newest: BTreeMap<u32, (u64, u32)> = heads.iter().map(|(f, k)| (*f, when(*k))).collect();
@@ -157,13 +163,18 @@ pub fn recent(rows: &[Item]) -> Vec<(usize, usize)> {
         // The first one last: they are taken off the end.
         flows.sort_by_key(|f| newest[f]);
     }
-    let mut out = Vec::with_capacity(heads.len());
+    let mut out = [Vec::new(), Vec::new()];
     let mut next: Vec<(u32, usize)> = under.remove(&None).unwrap_or_default().into_iter().map(|f| (f, 0)).collect();
     while let Some((flow, depth)) = next.pop() {
-        out.push((heads[&flow], depth));
+        out[usize::from(!live.contains(&flow))].push((heads[&flow], depth));
         next.extend(under.remove(&Some(flow)).unwrap_or_default().into_iter().map(|f| (f, depth + 1)));
     }
     out
+}
+
+/// The rows of both sections in one list, as the cursor walks them.
+pub fn listed(rows: &[Item]) -> Vec<(usize, usize)> {
+    sections(rows).concat()
 }
 
 /// How long after claude's hook its question may take to be on screen.
@@ -640,7 +651,7 @@ impl App {
 
     /// Moves the cursor and shows the nitty it lands on.
     pub fn step(&mut self, rows: &[Item], by: isize) -> Action {
-        let list = recent(rows);
+        let list = listed(rows);
         // None is selected: the first one is.
         let at = self.position(rows, &list);
         let to = at.map_or(0, |i| i.saturating_add_signed(by).min(list.len().saturating_sub(1)));
@@ -798,40 +809,58 @@ pub fn indent(depth: usize) -> String {
     if depth <= INDENT_STEPS { "  ".repeat(depth) } else { format!("{}↳{depth} ", "  ".repeat(INDENT_STEPS)) }
 }
 
-/// The lines above the first conversation: the heading and a blank one.
-const HEADING: usize = 2;
-/// The lines of each conversation: mark and title, its state, a blank one.
-const ENTRY: usize = 3;
+/// The headings of the two sections; a section without chats has none.
+const HEADINGS: [&str; 2] = [" RECENT CHATS", " CLOSED CHATS"];
+
+/// One line of the list.
+#[derive(Clone, Copy)]
+enum Slot {
+    Heading(&'static str),
+    Blank,
+    /// A conversation's place in the list, and which of its two lines.
+    Entry(usize, usize),
+}
 
 fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
-    let list = recent(rows);
+    let parts = sections(rows);
+    let mut slots: Vec<Slot> = Vec::new();
+    let mut before = 0;
+    for (part, heading) in parts.iter().zip(HEADINGS).filter(|(p, _)| !p.is_empty()) {
+        if !slots.is_empty() {
+            slots.push(Slot::Blank);
+        }
+        slots.push(Slot::Heading(heading));
+        for i in before..before + part.len() {
+            slots.extend([Slot::Blank, Slot::Entry(i, 0), Slot::Entry(i, 1)]);
+        }
+        before += part.len();
+    }
+    let list = parts.concat();
     let height = area.height as usize;
     let cursor = app.position(rows, &list);
-    let total = if list.is_empty() { 0 } else { HEADING + list.len() * ENTRY - 1 };
-    if let Some(i) = cursor {
-        // Both its lines in view; with the first one, the heading too.
-        let top = HEADING + i * ENTRY;
-        app.offset = app.offset.max((top + 2).saturating_sub(height)).min(if i == 0 { 0 } else { top });
+    if let Some(top) = slots.iter().position(|s| matches!(s, Slot::Entry(i, 0) if Some(*i) == cursor)) {
+        // Both its lines in view; with the first of a section, the heading too.
+        let from = if matches!(slots[top - 2], Slot::Heading(_)) { top - 2 } else { top };
+        app.offset = app.offset.max((top + 2).saturating_sub(height)).min(from);
     }
-    app.offset = app.offset.min(total.saturating_sub(height));
+    app.offset = app.offset.min(slots.len().saturating_sub(height));
     app.list_top = area.y;
     let width = area.width as usize;
     let now = crate::clock::seconds();
     app.lines.clear();
     let mut lines: Vec<Line> = Vec::new();
-    for at in app.offset..total.min(app.offset + height) {
-        let (i, part) = match at.checked_sub(HEADING) {
-            Some(k) if k % ENTRY < 2 => (k / ENTRY, k % ENTRY),
-            _ => {
-                app.lines.push(None);
-                lines.push(if at == 0 { Line::from(" RECENT CHATS".bold()) } else { Line::default() });
-                continue;
+    for slot in slots.into_iter().skip(app.offset).take(height) {
+        let (id, line) = match slot {
+            Slot::Heading(text) => (None, Line::from(text.bold())),
+            Slot::Blank => (None, Line::default()),
+            Slot::Entry(i, part) => {
+                let (k, depth) = list[i];
+                let [title, state] = draw_entry(app, rows, k, depth, cursor == Some(i), width, now);
+                (Some(rows[k].id), if part == 0 { title } else { state })
             }
         };
-        let (k, depth) = list[i];
-        app.lines.push(Some(rows[k].id));
-        let entry = draw_entry(app, rows, k, depth, cursor == Some(i), width, now);
-        lines.extend(entry.into_iter().nth(part));
+        app.lines.push(id);
+        lines.push(line);
     }
     f.render_widget(Paragraph::new(lines), area);
 }
@@ -1265,8 +1294,8 @@ mod tests {
     }
 
     /// The list's ids, each with its depth.
-    fn listed(rows: &[Item]) -> Vec<(u32, usize)> {
-        recent(rows).into_iter().map(|(k, d)| (rows[k].id, d)).collect()
+    fn ids(rows: &[Item]) -> Vec<(u32, usize)> {
+        listed(rows).into_iter().map(|(k, d)| (rows[k].id, d)).collect()
     }
 
     fn screen(app: &mut App, rows: &[Item], height: u16) -> Vec<String> {
@@ -1317,10 +1346,10 @@ mod tests {
     #[test]
     fn the_list_follows_the_users_writing_and_has_no_limit() {
         let rows: Vec<Item> = [(1, 10), (2, 99), (3, 20), (4, 50)].map(|(id, wrote)| item(id, None, 1, State::Open, wrote)).into();
-        assert_eq!(listed(&rows), [(2, 0), (4, 0), (3, 0), (1, 0)]);
+        assert_eq!(ids(&rows), [(2, 0), (4, 0), (3, 0), (1, 0)]);
         let many: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
-        assert_eq!(listed(&many).len(), 20);
-        assert!(listed(&[]).is_empty());
+        assert_eq!(ids(&many).len(), 20);
+        assert!(ids(&[]).is_empty());
     }
 
     #[test]
@@ -1330,12 +1359,43 @@ mod tests {
         for (id, under) in [(3, 1), (4, 1), (5, 3), (6, 99)] {
             rows[id - 1].under = Some(under);
         }
-        assert_eq!(listed(&rows), [(1, 0), (3, 1), (5, 2), (4, 1), (2, 0), (6, 0)], "5's line takes the whole group up");
+        assert_eq!(ids(&rows), [(1, 0), (3, 1), (5, 2), (4, 1), (2, 0), (6, 0)], "5's line takes the whole group up");
         let s = screen(&mut App::default(), &rows, 24);
         let at = |y: usize| (s[y].trim_end(), s[y + 1].trim_end());
         assert!(at(3).0.starts_with(" ● t1") && at(3).1.starts_with("   running"), "{s:?}");
         assert!(at(6).0.starts_with("   ● t3") && at(6).1.starts_with("     running"), "{s:?}");
         assert!(at(9).0.starts_with("     ● t5") && at(9).1.starts_with("       running"), "{s:?}");
+    }
+
+    #[test]
+    fn closed_conversations_have_their_own_section_below() {
+        let mut rows: Vec<Item> = [(1, 90), (2, 10), (3, 20), (4, 30), (5, 80)].map(|(id, wrote)| item(id, None, 1, State::Open, wrote)).into();
+        // 2 came out of 1, 3 out of 2, 4 out of 3; 5 is a later chat of 2's.
+        for (id, under) in [(2, 1), (3, 2), (4, 3)] {
+            rows[id - 1].under = Some(under);
+        }
+        (rows[4].flow, rows[4].under) = (2, Some(1));
+        (rows[4].state, rows[2].state) = (State::Closed, State::Closed);
+        assert_eq!(ids(&rows), [(1, 0), (5, 1), (4, 2), (3, 0)], "2 is open, so its conversation is; 4 goes under it past 3");
+        let s = screen(&mut App::default(), &rows, 24);
+        assert!(s[12].starts_with(" CLOSED CHATS") && s[14].starts_with("   t3"), "{s:?}");
+
+        // Nothing open, or nothing closed: one heading.
+        rows.iter_mut().for_each(|r| r.state = State::Closed);
+        let s = screen(&mut App::default(), &rows, 24);
+        assert!(s[1].starts_with(" CLOSED CHATS") && !s.iter().any(|l| l.contains("RECENT")), "{s:?}");
+        rows.iter_mut().for_each(|r| r.state = State::Open);
+        assert!(!screen(&mut App::default(), &rows, 24).iter().any(|l| l.contains("CLOSED")));
+
+        // The section's first one brings its heading into view, coming up.
+        let mut rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, if i <= 10 { State::Closed } else { State::Open }, u64::from(i))).collect();
+        rows[0].wrote = 0;
+        let mut app = App { cursor: Some(1), ..App::default() };
+        screen(&mut app, &rows, 11);
+        app.cursor = Some(10);
+        let s = screen(&mut app, &rows, 11);
+        assert!(s[1].starts_with(" CLOSED CHATS") && s[3].starts_with("›  t10"), "{s:?}");
+        assert_eq!((app.click(1, &rows), app.click(3, &rows)), (Action::None, Action::Show(10)));
     }
 
     #[test]
@@ -1401,7 +1461,7 @@ mod tests {
             (r.flow, r.waiting) = (1, true);
         }
         rows[3].waiting = true;
-        assert_eq!(listed(&rows), [(3, 0), (4, 0)]);
+        assert_eq!(ids(&rows), [(3, 0), (4, 0)]);
         let line = |rows: &[Item], y: usize| screen(&mut App::default(), rows, 24)[y].trim_end().to_string();
         assert_eq!((line(&rows, 3).as_str(), line(&rows, 6).as_str()), (" ✓ t3", " ✓ t4"));
         assert!((8..24).all(|y| line(&rows, y).is_empty()), "nothing below them");
@@ -1540,11 +1600,11 @@ mod tests {
         let t = Instant::now();
         let mut app = App::default();
         app.settle(&rows);
-        // 2, then 1.
+        // 1, then 2 among the closed ones.
         assert_eq!(app.cursor, Some(1));
-        assert_eq!(app.key(key('j'), &rows, t), Action::None, "at the end");
-        assert_eq!(app.key(key('k'), &rows, t), Action::Preview(2));
         assert_eq!(app.key(key('k'), &rows, t), Action::None, "at the top");
+        assert_eq!(app.key(key('j'), &rows, t), Action::Preview(2));
+        assert_eq!(app.key(key('j'), &rows, t), Action::None, "at the end");
         assert_eq!(app.key(key('c'), &rows, t), Action::None);
         rows[1].has_return = true;
         assert_eq!(app.key(key('c'), &rows, t), Action::Continue(2));
@@ -1556,7 +1616,7 @@ mod tests {
         assert_eq!(app.cursor, Some(3), "a cut's reply takes the cursor");
         app.key(key('j'), &rows, t);
         app.settle(&rows);
-        assert_eq!(app.cursor, Some(2), "and it stays where the user moves it");
+        assert_eq!(app.cursor, Some(1), "and it stays where the user moves it");
     }
 
     #[test]
@@ -1682,7 +1742,7 @@ mod tests {
     }
 
     #[test]
-    fn renders_only_recent_chats() {
+    fn renders_the_open_chats_then_the_closed_ones() {
         let mut rows = vec![item(1, None, 1, State::Closed, 1), item(2, Some(1), 2, State::Open, 3), item(3, None, 1, State::Proposed, 2)];
         rows[0].topic = Some((1, "rust".into()));
         (rows[1].shown, rows[1].usage) = (true, Some(12));
@@ -1697,10 +1757,10 @@ mod tests {
         assert!(line(3).starts_with("›● t2") && line(3).ends_with(" 12%"), "{:?}", line(3));
         assert!(line(4).starts_with("   running"), "{:?}", line(4));
         assert_eq!((line(6).trim_end(), line(7).trim_end()), (" ○ t3", "   not started"));
-        assert_eq!((line(9).trim_end(), line(10).trim_end()), ("   t1", "   closed"));
-        assert!((11..18).chain([2, 5, 8]).all(|y| line(y).trim().is_empty()), "no topics; the keys are on the key bar");
+        assert_eq!((line(9).trim_end(), line(11).trim_end(), line(12).trim_end()), (" CLOSED CHATS", "   t1", "   closed"));
+        assert!((13..18).chain([2, 5, 8, 10]).all(|y| line(y).trim().is_empty()), "no topics; the keys are on the key bar");
         assert!(has(3, Modifier::BOLD) && !has(6, Modifier::BOLD), "the open chat is bold");
         assert!(has(3, Modifier::REVERSED) && has(4, Modifier::REVERSED) && !has(6, Modifier::REVERSED));
-        assert_eq!(style(9).fg, Some(ratatui::style::Color::DarkGray), "closed");
+        assert_eq!(style(11).fg, Some(ratatui::style::Color::DarkGray), "closed");
     }
 }
