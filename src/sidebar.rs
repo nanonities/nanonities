@@ -252,6 +252,8 @@ pub enum Action {
     Show(u32),
     /// Shows the nitty in the main area; the keyboard stays where it is.
     Preview(u32),
+    /// An answer to what the chats ask, as a tmux key for the timeline.
+    Answer(String),
     /// The new prompt, in the main area; `other` toggles its harness.
     Compose { other: bool },
     /// Moves a chat to the topic named; empty for a new one.
@@ -417,6 +419,13 @@ impl App {
         if key.modifiers.contains(KeyModifiers::ALT)
             && let KeyCode::Char(c) = key.code
         {
+            // Before the shifted keys: alt+n is an answer, alt+shift+n a new prompt.
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase();
+            if self.input.is_none() && answers(c, shift) {
+                self.status.clear();
+                let c = if shift { c.to_ascii_uppercase() } else { c };
+                return Action::Answer(format!("M-{c}"));
+            }
             return self.global(c.to_ascii_lowercase(), rows, now);
         }
         if self.searching() {
@@ -592,6 +601,16 @@ impl App {
             }
             _ => Action::None,
         }
+    }
+}
+
+/// Whether Alt with this key answers what the chats ask (`home.rs`): the
+/// timeline shows the question whichever pane has the keyboard.
+fn answers(c: char, shift: bool) -> bool {
+    match c.to_ascii_lowercase() {
+        'a' | 'v' => true,
+        'y' | 'n' | 'g' | 'o' | 'l' | '1'..='9' => !shift,
+        _ => false,
     }
 }
 
@@ -917,6 +936,13 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         Action::None => {}
         Action::Show(id) => drop(run::show(ctx, id, true)?),
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
+        Action::Answer(key) => {
+            if headless::in_main(ctx)?
+                && let Some(ws) = ctx.tmux.workspace()?
+            {
+                ctx.tmux.keys(&ws.main, &[&key])?;
+            }
+        }
         Action::Compose { other } => {
             // Esc there goes back to the selected chat: the one shown now,
             // which the last reread may not have seen yet.
@@ -1189,6 +1215,20 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(30, height)).unwrap();
         term.draw(|f| draw(f, app, rows, "proj")).unwrap();
         (0..height).map(|y| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect()).collect()
+    }
+
+    #[test]
+    fn answers_go_to_the_timeline_from_here_too() {
+        let rows = vec![item(1, None, 1, State::Open, 10)];
+        let mut app = App { cursor: Some(1), ..App::default() };
+        let t = Instant::now();
+        for c in "yangolv19".chars() {
+            assert_eq!(app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), &rows, t), Action::Answer(format!("M-{c}")));
+        }
+        assert_eq!(app.key(alt('A'), &rows, t), Action::Answer("M-A".into()));
+        assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false }, "alt+shift+n is still the new prompt");
+        app.key(key('m'), &rows, t);
+        assert_eq!(app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), &rows, t), Action::None, "while something is typed here");
     }
 
     #[test]
