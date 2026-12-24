@@ -500,8 +500,8 @@ otherwise.
       the same marks. An older chat of a conversation has no row: `/` finds
       it.
     - Later, not approved for building: a big view of the same list over the
-      whole window, on a key; then a map of which chat came from which, as
-      its second tab.
+      whole window, on a key. The map of which chat came from which is a
+      band above the conversation instead (UI point 21).
 
 Built (nitty 43; merged into main): all of the above. Keys: `m` moves the
 selected chat (by topic name or number, empty for a new topic; a reply
@@ -874,6 +874,22 @@ Decided (2026-12-22), the status bar:
     the sidebar's foot shows the average turns and peak context, and a
     sparkline of cache reads per day. pi's hook writes JSON (tokens,
     window, percent, turns, model, curve) to the nitty's `usage` file.
+
+Decided (2026-12-24, nitties 123 and 125), the map:
+
+21. A band of at most 12 rows above the conversation shows which chat came
+    out of which, as lanes from left to right; `alt+shift+m` shows or hides
+    it, from either pane. Built (nitties 125 and 126, `src/map.rs`;
+    merged into main); tried in a real tmux with a copy of this
+    project's chats.
+    As built, not discussed: no ids, a click opens a chat, the wheel
+    scrolls. `home.rs` draws it, not a tmux pane, so it is not there with
+    `headless` off or on a harness's own screen. It shows all chats but
+    proposals, also those a start hides. The first chat that came out of
+    another continues its lane, the others drop below; a long lane keeps
+    its newest end after `‹ N earlier`. A closed chat has a dim title and
+    no mark. A window under 30 rows does not show it. On or off is the
+    file `.nanonities/map`, off at first.
 
 Proposed: no dollar cost (prices differ by model and change); the
 budget cut is settled in open point 13.
