@@ -275,6 +275,17 @@ into main in nitty 84):
       claude then decides alone and does not ask n8s: `git push` and
       `rm -rf` outside the project ran without a question. The always-asked
       list holds only for what claude asks.
+    - Decided (nitty 106; built in nitty 107, merged into main; auto mode
+      itself not set yet): auto mode is turned on for this project, and a
+      `PreToolUse` hook for `Bash` (`n8s claude-gate`, `approve::gate`) that
+      n8s installs in its claude chats answers "ask" for the always-asked
+      commands, so those still come to the queue. It never allows; what it
+      cannot read, or a hook that cannot run, is asked. Checked with real
+      claude 2.1.357 in auto mode: `git push`, `sudo` and `rm -r` outside
+      were asked, a harmless command was not. The process that opens a chat
+      writes the hook, so `permission_mode = "auto"` is set only after the
+      merge, a build and a restart of n8s. Left for later: a question at
+      n8s's first start in a project that offers auto mode.
     - Back in a chat that asks (nitty 81): a click on "waits for your
       answer" aims the input at that chat, the timeline shows the model's
       question whole with its options, and going back to the chat scrolls
