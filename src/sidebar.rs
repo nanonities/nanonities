@@ -2,7 +2,7 @@
 //!
 //! The conversations (`flow.rs`), the one the user wrote in last on top, each
 //! with its state on a second line: first those that work, ask or did not
-//! start, then the finished, stopped and closed ones. One that came out of another is indented under it. Activity moves nothing: it only changes the
+//! start, then the finished, stopped and closed ones. Activity moves nothing: it only changes the
 //! mark and the second line. It
 //! rereads the store and tmux every second and holds no state of its own
 //! beyond the cursor, whether it has the keyboard and an input being typed.
@@ -30,7 +30,6 @@ use std::time::{Duration, Instant};
 const REFRESH: Duration = Duration::from_secs(1);
 /// How many lines the chats waiting for a lock may take. A starting value.
 const LOCK_LINES: usize = 3;
-const INDENT_STEPS: usize = 3;
 /// A search hit's excerpt: what fits after `  return ` in 30 columns.
 const EXCERPT: usize = 21;
 /// The mark of a running session with network traffic, one per `FRAME`.
@@ -82,8 +81,6 @@ pub struct Item {
     pub topic: Option<(u32, String)>,
     /// Its conversation: the id of the first chat of it.
     pub flow: u32,
-    /// The conversation that one came out of.
-    pub under: Option<u32>,
 }
 
 impl Item {
@@ -138,9 +135,15 @@ impl Item {
 }
 
 /// The chat whose state stands for the whole conversation of `r`, its latest
-/// one: the most urgent, else `r`.
+/// one: the most urgent, else `r`. An older one counts only in the middle of
+/// a turn: a question its last turn ended with was left behind.
 fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
-    rows.iter().filter(|o| o.flow == r.flow).max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote)).unwrap_or(r)
+    rows.iter().filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark()))).max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote)).unwrap_or(r)
+}
+
+/// Whether a chat with this mark works, or cannot go on without the user.
+pub(crate) fn midturn(mark: &str) -> bool {
+    matches!(mark, "!" | "●")
 }
 
 /// How much a mark matters among those of one conversation: what cannot go on
@@ -149,12 +152,10 @@ pub(crate) fn urgency(mark: &str) -> usize {
     ["!", "●", "◆", "✓", "○", "◌", "↩"].iter().rev().position(|m| *m == mark).map_or(0, |i| i + 1)
 }
 
-/// The rows of "Recent chats" and of "Closed chats", each with its depth: of
+/// The rows of "Recent chats" and of "Closed chats", the newest line on top: of
 /// each conversation the chat the user wrote in last. The state its row shows
-/// decides the section (`Item::current`). A conversation that came out of another is under it, or
-/// under the nearest one above it in the same section, and the whole group
-/// stands where its newest line puts it.
-fn sections(rows: &[Item]) -> [Vec<(usize, usize)>; 2] {
+/// decides the section (`Item::current`).
+fn sections(rows: &[Item]) -> [Vec<usize>; 2] {
     let when = |k: usize| (rows[k].wrote, rows[k].id);
     let mut heads: BTreeMap<u32, usize> = BTreeMap::new();
     for k in 0..rows.len() {
@@ -163,37 +164,14 @@ fn sections(rows: &[Item]) -> [Vec<(usize, usize)>; 2] {
             *head = k;
         }
     }
-    let live: BTreeSet<u32> = heads.iter().filter(|(_, k)| speaks(rows, &rows[**k]).current()).map(|(f, _)| *f).collect();
-    let above = |flow: u32| {
-        let up = |f: u32| rows[heads[&f]].under.filter(|u| *u < f && heads.contains_key(u));
-        std::iter::successors(up(flow), |f| up(*f)).find(|f| live.contains(f) == live.contains(&flow))
-    };
-    // The newest line in each conversation and all those under it. What came
-    // out of another has the higher id, so it is counted before it.
-    let mut newest: BTreeMap<u32, (u64, u32)> = heads.iter().map(|(f, k)| (*f, when(*k))).collect();
-    let mut under: BTreeMap<Option<u32>, Vec<u32>> = BTreeMap::new();
-    for &flow in heads.keys().rev() {
-        let up = above(flow);
-        under.entry(up).or_default().push(flow);
-        if let Some(up) = up {
-            newest.insert(up, newest[&up].max(newest[&flow]));
-        }
-    }
-    for flows in under.values_mut() {
-        // The first one last: they are taken off the end.
-        flows.sort_by_key(|f| newest[f]);
-    }
-    let mut out = [Vec::new(), Vec::new()];
-    let mut next: Vec<(u32, usize)> = under.remove(&None).unwrap_or_default().into_iter().map(|f| (f, 0)).collect();
-    while let Some((flow, depth)) = next.pop() {
-        out[usize::from(!live.contains(&flow))].push((heads[&flow], depth));
-        next.extend(under.remove(&Some(flow)).unwrap_or_default().into_iter().map(|f| (f, depth + 1)));
-    }
-    out
+    let mut heads: Vec<usize> = heads.into_values().collect();
+    heads.sort_by_key(|k| std::cmp::Reverse(when(*k)));
+    let (live, done) = heads.into_iter().partition(|k| speaks(rows, &rows[*k]).current());
+    [live, done]
 }
 
 /// The rows of both sections in one list, as the cursor walks them.
-pub fn listed(rows: &[Item]) -> Vec<(usize, usize)> {
+pub fn listed(rows: &[Item]) -> Vec<usize> {
     sections(rows).concat()
 }
 
@@ -283,7 +261,6 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 },
                 topic: topic_of(n),
                 flow: flows.of(n.id),
-                under: flows.under(n.id),
             };
             item.stats.waiting = item.mark() == "◆";
             item
@@ -470,9 +447,9 @@ impl App {
     }
 
     /// The cursor's place in the list: that of its conversation.
-    fn position(&self, rows: &[Item], list: &[(usize, usize)]) -> Option<usize> {
+    fn position(&self, rows: &[Item], list: &[usize]) -> Option<usize> {
         let flow = self.selected(rows)?.flow;
-        list.iter().position(|(k, _)| rows[*k].flow == flow)
+        list.iter().position(|k| rows[*k].flow == flow)
     }
 
     /// `n8s` started empty (The composer, point 20).
@@ -682,7 +659,7 @@ impl App {
         // None is selected: the first one is.
         let at = self.position(rows, &list);
         let to = at.map_or(0, |i| i.saturating_add_signed(by).min(list.len().saturating_sub(1)));
-        let Some(&(k, _)) = list.get(to) else { return Action::None };
+        let Some(&k) = list.get(to) else { return Action::None };
         if at == Some(to) {
             return Action::None;
         }
@@ -837,12 +814,6 @@ fn lock_lines(locks: &[(u32, String)], width: usize) -> Vec<Line<'static>> {
     locks.iter().enumerate().take(LOCK_LINES).map(line).collect()
 }
 
-/// A conversation's indent under the one it came out of: at most
-/// `INDENT_STEPS` steps; deeper ones also carry `↳N`, N the depth.
-pub fn indent(depth: usize) -> String {
-    if depth <= INDENT_STEPS { "  ".repeat(depth) } else { format!("{}↳{depth} ", "  ".repeat(INDENT_STEPS)) }
-}
-
 /// The headings of the two sections; a section without chats has none.
 const HEADINGS: [&str; 2] = [" RECENT CHATS", " CLOSED CHATS"];
 
@@ -891,8 +862,8 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             Slot::Heading(text) => (None, Line::from(text.bold())),
             Slot::Blank => (None, Line::default()),
             Slot::Entry(i, part) => {
-                let (k, depth) = list[i];
-                let [title, state] = draw_entry(app, rows, k, depth, cursor == Some(i), width, now);
+                let k = list[i];
+                let [title, state] = draw_entry(app, rows, k, cursor == Some(i), width, now);
                 (Some(rows[k].id), if part == 0 { title } else { state })
             }
         };
@@ -911,7 +882,7 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
 }
 
 /// The two lines of the conversation whose latest chat is `rows[k]`.
-fn draw_entry(app: &App, rows: &[Item], k: usize, depth: usize, selected: bool, width: usize, now: u64) -> [Line<'static>; 2] {
+fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, now: u64) -> [Line<'static>; 2] {
     let r = &rows[k];
     let wide = |s: &str| Span::raw(s.to_string()).width();
     let whole: Vec<&Item> = rows.iter().filter(|o| o.flow == r.flow).collect();
@@ -946,15 +917,15 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, depth: usize, selected: bool, 
         "✓" => ("✓", style.dim()),
         m => (m, style),
     };
-    let lead = format!("{}{}", if selected { "›" } else { " " }, indent(depth));
+    let lead = if selected { "›" } else { " " };
     let usage = r.usage.map(|p| format!(" {p}%")).unwrap_or_default();
     let fit = |text: &str, room: usize| {
         let text = cut(text, room);
         let pad = " ".repeat(room.saturating_sub(wide(&text)));
         text + &pad
     };
-    let title = fit(&r.title, width.saturating_sub(wide(&lead) + 2 + usage.len()));
-    let blank = " ".repeat(wide(&lead) + 2);
+    let title = fit(&r.title, width.saturating_sub(wide(lead) + 2 + usage.len()));
+    let blank = " ".repeat(wide(lead) + 2);
     let state = fit(&speaks.says(now), width.saturating_sub(blank.len()));
     [
         Line::from(vec![Span::styled(lead, style), Span::styled(mark, tint), Span::styled(format!(" {title}"), style), Span::styled(usage, meter)]),
@@ -1340,7 +1311,6 @@ mod tests {
             stats: crate::stats::Row::default(),
             topic: None,
             flow: id,
-            under: None,
         }
     }
 
@@ -1356,9 +1326,9 @@ mod tests {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT | KeyModifiers::SHIFT)
     }
 
-    /// The list's ids, each with its depth.
-    fn ids(rows: &[Item]) -> Vec<(u32, usize)> {
-        listed(rows).into_iter().map(|(k, d)| (rows[k].id, d)).collect()
+    /// The list's ids.
+    fn ids(rows: &[Item]) -> Vec<u32> {
+        listed(rows).into_iter().map(|k| rows[k].id).collect()
     }
 
     fn screen(app: &mut App, rows: &[Item], height: u16) -> Vec<String> {
@@ -1409,37 +1379,19 @@ mod tests {
     #[test]
     fn the_list_follows_the_users_writing_and_has_no_limit() {
         let rows: Vec<Item> = [(1, 10), (2, 99), (3, 20), (4, 50)].map(|(id, wrote)| item(id, None, 1, State::Open, wrote)).into();
-        assert_eq!(ids(&rows), [(2, 0), (4, 0), (3, 0), (1, 0)]);
+        assert_eq!(ids(&rows), [2, 4, 3, 1]);
         let many: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
         assert_eq!(ids(&many).len(), 20);
         assert!(ids(&[]).is_empty());
     }
 
     #[test]
-    fn a_conversation_that_came_out_of_another_is_indented_under_it() {
-        let mut rows: Vec<Item> = [(1, 10), (2, 40), (3, 20), (4, 30), (5, 50), (6, 5)].map(|(id, wrote)| item(id, None, 1, State::Open, wrote)).into();
-        // 3 and 4 came out of 1, 5 out of 3; 6 out of one that is not here.
-        for (id, under) in [(3, 1), (4, 1), (5, 3), (6, 99)] {
-            rows[id - 1].under = Some(under);
-        }
-        assert_eq!(ids(&rows), [(1, 0), (3, 1), (5, 2), (4, 1), (2, 0), (6, 0)], "5's line takes the whole group up");
-        let s = screen(&mut App::default(), &rows, 24);
-        let at = |y: usize| (s[y].trim_end(), s[y + 1].trim_end());
-        assert!(at(3).0.starts_with(" ● t1") && at(3).1.starts_with("   running"), "{s:?}");
-        assert!(at(6).0.starts_with("   ● t3") && at(6).1.starts_with("     running"), "{s:?}");
-        assert!(at(9).0.starts_with("     ● t5") && at(9).1.starts_with("       running"), "{s:?}");
-    }
-
-    #[test]
     fn closed_conversations_have_their_own_section_below() {
         let mut rows: Vec<Item> = [(1, 90), (2, 10), (3, 20), (4, 30), (5, 80)].map(|(id, wrote)| item(id, None, 1, State::Open, wrote)).into();
-        // 2 came out of 1, 3 out of 2, 4 out of 3; 5 is a later chat of 2's.
-        for (id, under) in [(2, 1), (3, 2), (4, 3)] {
-            rows[id - 1].under = Some(under);
-        }
-        (rows[4].flow, rows[4].under) = (2, Some(1));
+        // 5 is a later chat of 2's.
+        rows[4].flow = 2;
         (rows[4].state, rows[2].state) = (State::Closed, State::Closed);
-        assert_eq!(ids(&rows), [(1, 0), (5, 1), (4, 2), (3, 0)], "2 is open, so its conversation is; 4 goes under it past 3");
+        assert_eq!(ids(&rows), [1, 5, 4, 3], "2 is open, so its conversation is");
         let s = screen(&mut App::default(), &rows, 24);
         assert!(s[12].starts_with(" CLOSED CHATS") && s[14].starts_with("   t3"), "{s:?}");
 
@@ -1477,7 +1429,7 @@ mod tests {
         (rows[5].state, rows[5].run) = (State::Proposed, Run::None);
         done(&mut rows[7]);
         rows[7].asks = true;
-        let split = |rows: &[Item]| sections(rows).map(|s| s.into_iter().map(|(k, _)| rows[k].id).collect::<Vec<_>>());
+        let split = |rows: &[Item]| sections(rows).map(|s| s.into_iter().map(|k| rows[k].id).collect::<Vec<_>>());
         assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8], vec![1, 2, 3]]);
         // The state the row shows decides: 1 works on in an older chat of 3's.
         rows[2].flow = 1;
@@ -1566,17 +1518,20 @@ mod tests {
             (r.flow, r.waiting) = (1, true);
         }
         rows[3].waiting = true;
-        assert_eq!(ids(&rows), [(3, 0), (4, 0)]);
+        assert_eq!(ids(&rows), [3, 4]);
         let line = |rows: &[Item], y: usize| screen(&mut App::default(), rows, 24)[y].trim_end().to_string();
         assert_eq!((line(&rows, 3).as_str(), line(&rows, 6).as_str()), (" ✓ t3", " ✓ t4"));
         assert!((8..24).all(|y| line(&rows, y).is_empty()), "nothing below them");
         // The second line is of the chat that has the mark.
-        rows[0].question = Some("red?".into());
+        // A question that an older one ended with was left behind.
+        rows[0].question = Some("blue?".into());
+        assert_eq!((line(&rows, 3).as_str(), line(&rows, 4).as_str()), (" ✓ t3", "   waiting for you"));
+        rows[2].question = Some("red?".into());
         assert_eq!((line(&rows, 3).as_str(), line(&rows, 4).as_str()), (" ◆ t3", "   asks: red?"));
         rows[1].waiting = false;
         assert!(line(&rows, 3).starts_with(" ● t3") && line(&rows, 4).starts_with("   running"));
         rows[0].asks = true;
-        assert_eq!((line(&rows, 3).as_str(), line(&rows, 4).as_str()), (" ! t3", "   asks: red?"));
+        assert_eq!((line(&rows, 3).as_str(), line(&rows, 4).as_str()), (" ! t3", "   asks: blue?"));
         assert_eq!(line(&rows, 6), " ✓ t4", "4 is another conversation");
         // The cursor on an older chat of it is on its row.
         let s = screen(&mut App { cursor: Some(1), ..App::default() }, &rows, 24);
@@ -1752,14 +1707,6 @@ mod tests {
         app.cursor = Some(1);
         assert_eq!(app.key(alt('C'), &rows, t), Action::Continue(2));
         assert_eq!(app.key(alt('Q'), &rows, t), Action::None);
-    }
-
-    #[test]
-    fn the_indent_stops_at_three_steps_then_shows_the_depth() {
-        assert_eq!(indent(1), "  ");
-        assert_eq!(indent(3), "      ");
-        assert_eq!(indent(5), "      ↳5 ");
-        assert_eq!(indent(17), "      ↳17 ");
     }
 
     #[test]

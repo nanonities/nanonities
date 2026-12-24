@@ -315,15 +315,6 @@ fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a
         .collect()
 }
 
-/// Whether the chat still waits for an answer that `line` does not give: its
-/// last reply ends with a question. What a subject cut opens is then another
-/// conversation, so the question is not buried.
-fn open_question(ctx: &Ctx, n: &Nitty, line: &str) -> bool {
-    let Some((text, _)) = crate::thread::read(&ctx.store.root, n) else { return false };
-    let entries: Vec<_> = crate::thread::timed(n, &text).into_iter().map(|(_, e)| e).collect();
-    reply_texts(&entries, line).last().is_some_and(|t| classify::ends_asking(t))
-}
-
 /// The user's own lines in a claude transcript (JSONL), oldest first:
 /// not tool results, not meta entries, not slash commands, not subagents.
 pub fn claude_user_lines(transcript: &str) -> Vec<String> {
@@ -561,9 +552,7 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
     if let Some((_, plan)) = head.split_once(" split ") {
         return commit_split(ctx, &n, message, plan.parse()?);
     }
-    // A budget cut without a session to hand off is the same subject.
-    let apart = !head.ends_with(" budget") && open_question(ctx, &n, message);
-    let child = new_subject(ctx, &n, message, "", message.trim(), apart)?;
+    let child = new_subject(ctx, &n, message, "", message.trim())?;
     fs::remove_file(path)?;
     if let Some(p) = running(ctx, &n)?
         && is_claude(&n)
@@ -579,8 +568,7 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
 /// A split line's chats: one per new subject, each seeded with the whole
 /// line and its own part marked. The parts that stay are typed into the
 /// session, which keeps the main area; without any, the first new chat is
-/// shown. When the session has ended, they open a chat too. When the session
-/// gets no part and its question stays open, each starts a conversation.
+/// shown. When the session has ended, they open a chat too.
 fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>> {
     let message = notice::strip(line);
     let parts = split::parts(message, ctx.launch_settings()?.min_words);
@@ -595,12 +583,11 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
         new.insert(0, here.clone());
     }
     let left = pane.is_none() || here.is_empty();
-    let apart = left && open_question(ctx, n, line);
     let mut children = Vec::new();
     for group in &new {
         let own = split::text(message, &parts, group);
         let seed = split::marked(message, &parts, group);
-        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed, apart)?);
+        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed)?);
     }
     fs::remove_file(n.file(SHIFT))?;
     if let Some(p) = &pane {
@@ -621,7 +608,7 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
     }
     if left {
         // One conversation: the end of it is where the next line goes.
-        let at = if !apart && crate::headless::in_main(ctx)? { children.len() - 1 } else { 0 };
+        let at = if crate::headless::in_main(ctx)? { children.len() - 1 } else { 0 };
         run::show(ctx, children[at], true)?;
     }
     Ok(children)
@@ -747,9 +734,8 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
 }
 
 /// Creates the nitty of a new subject: titled and placed by `about`, seeded
-/// with a pointer to `n`, a `note` if any, and `line`; `apart`, in a
-/// conversation of its own.
-fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str, apart: bool) -> Result<u32> {
+/// with a pointer to `n`, a `note` if any, and `line`.
+fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<u32> {
     let pointer = n.file(AGENTS);
     let pointer = if pointer.exists() { pointer } else { n.file(NITTY) };
     let seed = format!(
@@ -760,7 +746,7 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str, apart:
         if note.is_empty() { "" } else { "\n" },
     );
     let parent = placement(ctx, n, about);
-    Ok(ctx.store.create_in(parent, &title_of(about), &seed, Some(n.id), apart)?.id)
+    Ok(ctx.store.create_from(parent, &title_of(about), &seed, Some(n.id))?.id)
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,

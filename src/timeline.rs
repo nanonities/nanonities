@@ -19,7 +19,7 @@
 //! the user last opened them (point 21).
 
 use crate::flow::Flows;
-use crate::sidebar::urgency;
+use crate::sidebar::{midturn, urgency};
 use crate::harness::{CLOSING_PREFIX, HANDOFF_PREFIX};
 use crate::nitty::{Nitty, State, Store, WAITING, without_header};
 use crate::prompt::{prompt_of, selected_path, wrap};
@@ -419,7 +419,8 @@ impl App {
         let mut out = self.chats.get(&latest)?.clone();
         for c in self.chats.iter().filter(|(i, _)| self.flows.together(**i, id)).map(|(_, c)| c) {
             out.auto |= c.auto;
-            if urgency(c.doing.says().0) > urgency(out.doing.says().0) {
+            // A question an older one ended with was left behind.
+            if midturn(c.doing.says().0) && urgency(c.doing.says().0) > urgency(out.doing.says().0) {
                 out.doing = c.doing;
             }
         }

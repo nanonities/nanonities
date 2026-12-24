@@ -85,8 +85,8 @@ pub struct Meta {
     /// for a new prompt. Read it with [`crate::flow::from`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<u32>,
-    /// It starts a conversation of its own, though it came from `from`: that
-    /// chat still waits for an answer.
+    /// Not used any more: it started a conversation of its own. Kept so that
+    /// the files that have it can be read.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub apart: bool,
 }
@@ -245,11 +245,6 @@ impl Store {
     /// The same, for a chat that came out of chat `from`: it goes on with
     /// that conversation, so what was said there is written down for it.
     pub fn create_from(&self, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>) -> Result<Nitty> {
-        self.create_in(parent, title, seed, from, false)
-    }
-
-    /// The same; `apart`, it starts another conversation.
-    pub fn create_in(&self, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>, apart: bool) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
         let lock = fs::File::create(self.dir().join("lock"))?;
         lock.lock()?;
@@ -277,7 +272,7 @@ impl Store {
                 llm: None,
                 session: None,
                 from,
-                apart,
+                apart: false,
             },
             seed: seed.trim().to_string(),
             dir,

@@ -1,8 +1,8 @@
 //! Conversations (The composer, points 18 and 19): the chats whose lines
 //! were typed one after the other, whatever their place in the tree. A chat
 //! knows the one its line was typed in (`from`); chats linked this way are
-//! one conversation, named by its first chat's id. A chat marked `apart`
-//! starts another one: the chat it came from still waits for an answer.
+//! one conversation, named by its first chat's id, also when the chat left
+//! still waits for an answer.
 //!
 //! A new chat starts with what the user wrote in the ones before it, and
 //! with the paths of their conversations, written as Markdown when it is
@@ -46,8 +46,6 @@ pub struct Flows {
     first: BTreeMap<u32, u32>,
     /// By conversation: the chat the user wrote in last.
     latest: BTreeMap<u32, u32>,
-    /// By conversation: the one it came out of. Always an older one.
-    under: BTreeMap<u32, u32>,
 }
 
 impl Flows {
@@ -57,13 +55,8 @@ impl Flows {
         let mut out = Flows::default();
         let mut wrote: BTreeMap<u32, u64> = BTreeMap::new();
         for n in all {
-            let first = from(n).filter(|_| !n.meta.apart).and_then(|f| out.first.get(&f).copied()).unwrap_or(n.id);
+            let first = from(n).and_then(|f| out.first.get(&f).copied()).unwrap_or(n.id);
             out.first.insert(n.id, first);
-            if first == n.id
-                && let Some(f) = from(n).and_then(|f| out.first.get(&f).copied())
-            {
-                out.under.insert(first, f);
-            }
             let at = n.last_write();
             if wrote.get(&first).is_none_or(|w| at >= *w) {
                 wrote.insert(first, at);
@@ -76,11 +69,6 @@ impl Flows {
     /// The conversation of a chat: its first chat's id.
     pub fn of(&self, id: u32) -> u32 {
         self.first.get(&id).copied().unwrap_or(id)
-    }
-
-    /// The conversation that the one of `id` came out of.
-    pub fn under(&self, id: u32) -> Option<u32> {
-        self.under.get(&self.of(id)).copied()
     }
 
     pub fn latest(&self, id: u32) -> u32 {
@@ -150,8 +138,7 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
     if chain.is_empty() {
         return String::new();
     }
-    let seen = if n.meta.apart { "this one starts a new conversation for the user, since the nearest still waits for an answer there" } else { "the user sees them and this one as a single conversation" };
-    let mut out = format!("This chat goes on from other sessions, nearest first; {seen}. What the user wrote there, shortened, and the whole conversation as a file:\n");
+    let mut out = format!("This chat goes on from other sessions, nearest first; the user sees them and this one as a single conversation. What the user wrote there, shortened, and the whole conversation as a file:\n");
     for (i, c) in chain.iter().enumerate() {
         let file = c.file(CONVERSATION);
         let place = if file.exists() { format!(": {}", file.display()) } else { String::new() };
@@ -223,21 +210,18 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_apart_starts_a_conversation_and_keeps_its_link() {
+    fn a_chat_an_older_n8s_marked_apart_is_in_the_same_conversation() {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
-        store.create_from(None, "two", "two", Some(1)).unwrap();
-        let three = store.create_in(None, "three", "three", Some(2), true).unwrap();
-        store.create_from(None, "four", "four", Some(3)).unwrap();
+        let mut two = store.create_from(None, "two", "two", Some(1)).unwrap();
+        two.meta.apart = true;
+        store.save(&two).unwrap();
+        assert!(store.get(2).unwrap().meta.apart, "the file can still be read");
+        store.create_from(None, "three", "three", Some(2)).unwrap();
         let f = Flows::new(&store.all().unwrap());
-        assert_eq!([1, 2, 3, 4].map(|id| f.of(id)), [1, 1, 3, 3]);
-        assert_eq!((f.latest(1), f.latest(3)), (2, 4), "the old one is written in at its own end");
-        assert_eq!([1, 2, 3, 4].map(|id| f.under(id)), [None, None, Some(1), Some(1)]);
-        let s = summary(&store, &three);
-        assert!(s.contains("- 2 \"two\": ") && s.contains("- 1 \"one\": ") && !s.contains("single conversation"), "{s}");
-        // Stored, and only when set.
-        assert!(store.get(3).unwrap().meta.apart);
-        assert!(!std::fs::read_to_string(store.get(2).unwrap().file(crate::nitty::NITTY)).unwrap().contains("apart"));
+        assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 1, 1]);
+        assert_eq!(f.latest(1), 3, "the next line goes to the newest chat, not to the old question");
+        assert!(summary(&store, &two).contains("single conversation"));
     }
 
     #[test]
