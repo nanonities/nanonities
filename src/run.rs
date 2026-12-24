@@ -197,6 +197,7 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
             return_path: &return_path,
             llm: settings.llm.as_deref(),
             permission_mode: settings.permission_mode.as_deref(),
+            without: &settings.without,
             first: first.as_deref(),
         },
     )?;
@@ -208,7 +209,7 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
         spec.argv.insert(at, "-e".to_string());
     }
     if h == Harness::Claude {
-        let file = shift::install_claude_settings(&ctx.store, &ctx.exe)?;
+        let file = shift::install_claude_settings(&ctx.store, &ctx.exe, settings.connectors)?;
         let at = spec.argv.iter().position(|a| a == "--").unwrap_or(spec.argv.len());
         spec.argv.insert(at, file.display().to_string());
         spec.argv.insert(at, "--settings".to_string());

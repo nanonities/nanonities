@@ -57,6 +57,29 @@ pub struct Layer {
     /// Ending idle harness processes. Unset keys keep the starting values.
     #[serde(default)]
     pub idle: IdleCfg,
+    /// What a claude session starts without. Unset keys keep the values in
+    /// `ClaudeCfg`.
+    #[serde(default)]
+    pub claude: ClaudeCfg,
+}
+
+/// What every claude session carries in its first request. Measured on
+/// claude 2.1.358 (nitty 130), of about 29.7k tokens: the claude.ai
+/// connectors take 2.2k, the `Skill` tool with its list 7.2k, the
+/// scheduling tools 1.6k. A skill typed as `/name` still loads.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClaudeCfg {
+    /// Load the claude.ai connectors; off when unset. A project's own MCP
+    /// servers load either way.
+    pub connectors: Option<bool>,
+    /// The tools a session does not get. A layer replaces the whole list;
+    /// an empty one gives them all back.
+    pub without: Option<Vec<String>>,
+}
+
+impl ClaudeCfg {
+    pub const WITHOUT: [&str; 6] = ["Skill", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"];
 }
 
 /// The context sizes, in tokens, where a nitty's row warns and where the
@@ -226,6 +249,8 @@ impl Layer {
         self.idle.after = top.idle.after.or(self.idle.after);
         self.idle.cap = top.idle.cap.or(self.idle.cap);
         self.idle.quiet = top.idle.quiet.or(self.idle.quiet);
+        self.claude.connectors = top.claude.connectors.or(self.claude.connectors);
+        self.claude.without = top.claude.without.or(self.claude.without);
         self
     }
 }
@@ -253,6 +278,9 @@ pub struct Settings {
     pub budget_warn: u64,
     pub budget_cut: u64,
     pub idle: crate::idle::Limits,
+    pub connectors: bool,
+    /// Tools a claude session does not get.
+    pub without: Vec<String>,
 }
 
 /// Whether the claude CLI runs this model: `anthropic/...`, or a bare
@@ -306,6 +334,8 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
         idle: (&merged.idle).into(),
+        connectors: merged.claude.connectors.unwrap_or(false),
+        without: merged.claude.without.unwrap_or_else(|| ClaudeCfg::WITHOUT.map(String::from).to_vec()),
     }
 }
 
@@ -417,6 +447,17 @@ mod tests {
         assert_eq!(resolve([]).permission_mode, None);
         let s = resolve([layer("permission_mode = \"auto\""), layer("headless = true")]);
         assert_eq!(s.permission_mode.as_deref(), Some("auto"));
+    }
+
+    #[test]
+    fn claude_starts_without_some_tools_until_a_layer_gives_them_back() {
+        let s = resolve([]);
+        assert!(!s.connectors);
+        assert_eq!(s.without, ClaudeCfg::WITHOUT);
+        let s = resolve([layer("[claude]\nconnectors = true"), layer("[claude]\nwithout = [\"Skill\"]")]);
+        assert!(s.connectors);
+        assert_eq!(s.without, ["Skill"]);
+        assert!(resolve([layer("[claude]\nwithout = []")]).without.is_empty());
     }
 
     #[test]

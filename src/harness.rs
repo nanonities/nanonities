@@ -77,6 +77,8 @@ pub struct Launch<'a> {
     pub llm: Option<&'a str>,
     /// claude's `--permission-mode`; pi has none.
     pub permission_mode: Option<&'a str>,
+    /// Tools claude does not get (`--disallowedTools`); pi has none.
+    pub without: &'a [String],
     /// The first user message: on start, the header and the seed; on
     /// resume, what the user wrote at the pane's prompt, if anything.
     pub first: Option<&'a str>,
@@ -103,6 +105,10 @@ pub fn command(harness: Harness, l: &Launch) -> Result<Spec> {
                 add(&["--resume", l.session]);
             } else {
                 add(&["--session-id", l.session, "--name", l.name]);
+            }
+            if !l.without.is_empty() {
+                // It takes every argument up to the next flag: one follows.
+                add(&["--disallowedTools", &l.without.join(",")]);
             }
         }
     }
@@ -143,6 +149,7 @@ mod tests {
             return_path: Path::new("/r.md"),
             llm,
             permission_mode: None,
+            without: &[],
             first: if resume { None } else { Some("hi") },
         }
     }
@@ -186,6 +193,15 @@ mod tests {
         assert_eq!(with(Harness::Claude, false)[6..], ["--permission-mode", "auto", "--", "hi"]);
         assert_eq!(with(Harness::Claude, true)[4..], ["--permission-mode", "auto"]);
         assert!(!with(Harness::Pi, false).contains(&"auto".to_string()));
+    }
+
+    #[test]
+    fn the_tools_left_out_go_to_claude_only_and_before_another_flag() {
+        let without = ["Skill".to_string(), "CronList".to_string()];
+        let with = |h, resume| args(&command(h, &Launch { without: &without, ..launch(resume, None) }).unwrap());
+        assert_eq!(with(Harness::Claude, false)[4..7], ["--disallowedTools", "Skill,CronList", "--append-system-prompt"]);
+        assert_eq!(with(Harness::Claude, true)[2..5], ["--disallowedTools", "Skill,CronList", "--append-system-prompt"]);
+        assert!(!with(Harness::Pi, false).contains(&"--disallowedTools".to_string()));
     }
 
     #[test]

@@ -54,9 +54,10 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 /// The claude hook's settings, given with `--settings`: `n8s
 /// claude-submit` on every prompt, `n8s claude-stop` at the end of every
 /// turn, `n8s claude-ask` when it asks the user, `n8s claude-gate` before
-/// every shell command, `n8s edited` after every file edit. Written at each launch, since the path
-/// of the binary may change.
-pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
+/// every shell command, `n8s edited` after every file edit. `connectors` off, the claude.ai
+/// ones are not loaded. Written at each launch, since the path of the
+/// binary may change.
+pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
     let exe = sh_quote(&exe.display().to_string());
     let hook = |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
@@ -67,9 +68,12 @@ pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     let mut gate = hook("claude-gate");
     gate[0]["matcher"] = "Bash".into();
     gate[0]["hooks"][0]["command"] = format!("{exe} claude-gate || echo {unsure}").into();
-    let json = serde_json::json!({
+    let mut json = serde_json::json!({
         "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PreToolUse": gate, "PostToolUse": edited }
     });
+    if !connectors {
+        json["disableClaudeAiConnectors"] = true.into();
+    }
     fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
     Ok(path)
 }
@@ -824,8 +828,13 @@ mod tests {
     fn the_claude_settings_run_this_binary_on_every_prompt() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
-        let path = install_claude_settings(&store, Path::new("/opt/it's/n8s")).unwrap();
-        let v: serde_json::Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+        let path = install_claude_settings(&store, Path::new("/opt/it's/n8s"), true).unwrap();
+        let read = |p: PathBuf| serde_json::from_str::<serde_json::Value>(&fs::read_to_string(p).unwrap()).unwrap();
+        let v = read(path);
+        assert!(v.get("disableClaudeAiConnectors").is_none());
+        let off = read(install_claude_settings(&store, Path::new("/opt/it's/n8s"), false).unwrap());
+        assert_eq!(off["disableClaudeAiConnectors"], true);
+        assert_eq!(off["hooks"], v["hooks"]);
         let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
         assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
         assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' claude-ask"#);
