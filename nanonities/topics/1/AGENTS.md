@@ -142,6 +142,14 @@ Decided:
    shows only the short line. The description is the model's and nothing
    checks it: a short command is always shown whole, and a shortened one
    says so.
+   Decided (2026-12-24, nitty 124; built on branch `w-hide-steps`,
+   merged): what is grey shows while the chat works, and hides once the
+   answer is there. As built: the steps of an answered turn become one
+   grey line under the prompt, `▸ 14 steps`; a click opens (`▾`) and
+   hides them. Steps are the tool calls and the one-line remarks between
+   them; longer text stays, since it may be an answer given before the
+   chat went on working. A turn without an answer (interrupted) hides
+   nothing. `n8s view` and the harness's own screen are unchanged.
 6. Decided (2026-12-22, nitty 25; built in nitty 24, `src/topics.rs`,
    stored then in `.nanonities/channels.toml`): groups stay still. A new
    top-level nitty joins the topic holding its most similar nitty when
