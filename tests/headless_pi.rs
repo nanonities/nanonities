@@ -139,7 +139,7 @@ fn pi_chats_run_headless_too() {
 
     // The first line starts pi with its protocol, and is sent through it.
     t.type_line(&home, "First subject").unwrap();
-    sees(&env, "→ 1 · First subject · pi");
+    sees(&env, "→ First subject · pi");
     wait_for("the turn's end", || waiting(1));
     let a = args(store, 1);
     assert!(a.starts_with(&["--mode".into(), "rpc".into()]) && a.contains(&"--session-id".into()) && !a.contains(&"--".into()), "{a:?}");
@@ -215,7 +215,7 @@ fn pi_chats_run_headless_too() {
     wait_for("the handoff's child", || store.get(2).is_ok_and(|c| c.meta.state == State::Open));
     let c = store.get(2).unwrap();
     assert!(c.seed.contains("handoff of 1") && c.seed.ends_with("next step"), "{}", c.seed);
-    sees(&env, "→ 2 ·");
+    sees(&env, &format!("→ {}", c.meta.title));
 
     // It ends in the middle: said why, not by its first warning, and the line
     // is kept.

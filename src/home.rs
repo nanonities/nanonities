@@ -824,14 +824,15 @@ impl Home {
         Act::Aim(id)
     }
 
-    /// `→ 49 · title · claude 12% · running, esc interrupts`.
+    /// `→ title · claude 12% · running, esc interrupts`. No id: a conversation
+    /// is shown under its first chat's, and the line goes to its latest.
     fn title(&self, harnesses: (&str, &str)) -> String {
         let (default, second) = harnesses;
         let k = match self.aim() {
             Target::New { other } => return format!(" → new chat · {} ", if other { second } else { default }),
             Target::Chat(id) => match self.known.get(&id) {
                 Some(k) => k,
-                None => return format!(" → {id} "),
+                None => return " → this chat ".into(),
             },
         };
         if let Some(asker) = self.typing().and_then(|id| self.known.get(&id)) {
@@ -850,7 +851,7 @@ impl Home {
             State::Open => "",
         };
         let auto = if k.auto() { " · auto-yes (alt+o)" } else { "" };
-        format!(" → {} · {} · {harness}{used}{auto}{state} ", n.id, title.trim_end())
+        format!(" → {} · {harness}{used}{auto}{state} ", title.trim_end())
     }
 
     /// The lines above the input: what is asked, and the answers there are.
@@ -1322,7 +1323,7 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("1 · new chat") && s.contains("› about parsers") && s.contains("They par"), "{s}");
         assert_eq!(s.matches("› about parsers").count(), 1, "{s}");
-        assert!(s.contains("→ 1 · Parsers · claude · running, esc interrupts"), "{s}");
+        assert!(s.contains("→ Parsers · claude · running, esc interrupts"), "{s}");
         assert_eq!(h.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now()), tell(1, Request::Interrupt));
     }
 
@@ -1611,7 +1612,7 @@ mod tests {
         assert_eq!(s.matches("new chat").count(), 1, "one heading: {s}");
         assert!(["› prompt 2", "reply 2", "› prompt 3", "reply 3"].iter().all(|t| s.contains(t)), "{s}");
         h.set(Target::Chat(1));
-        assert!(screen(&mut h).contains("→ 3 · Chat 3"));
+        assert!(screen(&mut h).contains("→ Chat 3"));
         h.editor.insert("go on");
         assert_eq!(h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now()), Act::Send("go on".into()));
         h.sent();
@@ -1635,14 +1636,14 @@ mod tests {
         let ask = Ask { id: "Q".into(), title: "a question".into(), questions: vec![q], ..Ask::default() };
         let (mut h, _d) = talk(Live { busy: true, turn: turn(Vec::new()), asks: vec![ask], ..Live::default() });
         let s = screen(&mut h);
-        assert!(s.contains("! 1 asks (1/1): Drink?") && s.contains("→ 3 · Chat 3"), "{s}");
+        assert!(s.contains("! 1 asks (1/1): Drink?") && s.contains("→ Chat 3"), "{s}");
         let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
         assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Aim(1));
         assert!(screen(&mut h).contains("→ your answer to 1's question · Parsers"));
         h.editor.insert("water");
         let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
         assert_eq!(act, tell(1, Request::Answer { id: "Q".into(), answer: Answer::Replies(vec!["water".into()]) }));
-        assert!(screen(&mut h).contains("→ 3 · Chat 3"), "then the end again");
+        assert!(screen(&mut h).contains("→ Chat 3"), "then the end again");
         // Folded, a click goes to what waits.
         h.answered.clear();
         h.app.fold_all_but(None);

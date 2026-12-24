@@ -63,7 +63,7 @@ fn chats_run_headless_under_one_input() {
 
     // The first line starts a chat, headless and without any prompt argument.
     t.type_line(&home, "First subject").unwrap();
-    sees(&env, "→ 1 · First subject · claude");
+    sees(&env, "→ First subject · claude");
     sees(&env, "1 · new chat");
     sees(&env, "First subject");
     wait_for("the turn's end", || waiting(1));
@@ -124,7 +124,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the turn's end", || waiting(1));
     shift::offer(store, 1, "plan the trip").unwrap();
     wait_for("the child", || store.get(2).is_ok_and(|c| c.meta.state == State::Open));
-    sees(&env, "→ 2 · plan the trip");
+    sees(&env, "→ plan the trip");
     sees(&env, "› plan the trip");
     assert!(screen(&env).contains("back again"), "the conversation before it stays");
     assert!(!screen(&env).contains("2 · new chat"), "no divider inside: {}", screen(&env));
@@ -149,7 +149,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the left pane on 1", || selected() == "1");
     t.type_line(&home, "one more").unwrap();
     sees(&env, "you said one more");
-    sees(&env, "→ 2 · plan the trip");
+    sees(&env, "→ plan the trip");
     assert!(lines(store, 2).iter().any(|l| l.contains("one more")) && !lines(store, 1).iter().any(|l| l.contains("one more")));
     assert_eq!(headless::target(store), Some(headless::Target::Chat(2)));
 
@@ -157,7 +157,7 @@ fn chats_run_headless_under_one_input() {
     run::compose(ctx, false).unwrap();
     sees(&env, "→ new chat · claude");
     t.type_line(&home, "Second talk").unwrap();
-    sees(&env, "→ 3 · Second talk");
+    sees(&env, "→ Second talk");
     sees(&env, "✓ 2 · plan the trip");
     assert!(line("you said stay with it").is_none(), "folded");
     wait_for("two recent rows", || recent().len() == 2);
@@ -169,16 +169,16 @@ fn chats_run_headless_under_one_input() {
     let keys = String::from_utf8(keys.stdout).unwrap();
     assert!(keys.contains("home") && keys.contains("{bottom-right}"), "{keys}");
     t.keys(&home, &["M-S-Up"]).unwrap();
-    sees(&env, "→ 2 · plan the trip");
+    sees(&env, "→ plan the trip");
     sees(&env, "you said one more");
     assert!(line("› Second talk").is_none(), "one open at a time: {}", screen(&env));
     wait_for("the left pane on 2", || selected() == "2");
     t.keys(&home, &["M-S-Down"]).unwrap();
-    sees(&env, "→ 3 · Second talk");
+    sees(&env, "→ Second talk");
     sees(&env, "› Second talk");
     wait_for("the left pane on 3", || selected() == "3");
     t.keys(&home, &["M-S-Up"]).unwrap();
-    sees(&env, "→ 2 · plan the trip");
+    sees(&env, "→ plan the trip");
 
     // Over budget: the handoff is asked for, and the line opens a chat.
     t.type_line(&home, "fill the context").unwrap();
@@ -188,7 +188,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the handoff's child", || store.get(4).is_ok_and(|c| c.meta.state == State::Open));
     let c = store.get(4).unwrap();
     assert!(c.seed.contains("handoff of 2") && c.seed.ends_with("next step"), "{}", c.seed);
-    sees(&env, "→ 4 ·");
+    sees(&env, &format!("→ {}", c.meta.title));
     sees(&env, "› next step");
     assert!(line("› Continues nitty").is_none() && line("› Hand this nitty off").is_none(), "{}", screen(&env));
 
@@ -217,7 +217,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the build", || store.get(5).is_ok_and(|n| n.meta.state == State::Open));
     let closed = store.get(4).unwrap();
     assert_eq!((closed.meta.state, headless::driven(&closed)), (State::Closed, false));
-    sees(&env, "→ 5 · Build the thing");
+    sees(&env, "→ Build the thing");
     // It knows the whole conversation, the nearest chat first.
     wait_for("its first line", || lines(store, 5).len() > 1);
     let first = lines(store, 5)[1].clone();
@@ -315,7 +315,7 @@ fn chats_run_headless_under_one_input() {
     // A kind approved for good, in chat 5: the drivers answer the next ones
     // themselves, and the one another chat was waiting with.
     run::show(ctx, 5, true).unwrap();
-    sees(&env, "→ 5 · Build the thing");
+    sees(&env, "→ Build the thing");
     let allowed = |id: u32| lines(store, id).iter().filter(|l| l.contains(r#""behavior":"allow""#)).count();
     let make = || {
         wait_for("the turn's end", || waiting(5));
@@ -331,7 +331,7 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "2 wait for an answer");
     // Its own is not the oldest: picked from the list by going there.
     run::show(ctx, 3, true).unwrap();
-    sees(&env, "→ 3 ·");
+    sees(&env, "→ Second talk");
     run::show(ctx, 5, true).unwrap();
     sees(&env, "alt+g  yes to `touch …` in every chat, from now on");
     press("M-g");
@@ -347,12 +347,12 @@ fn chats_run_headless_under_one_input() {
         make();
         sees(&env, "! 5 wants to run a command. Allow it?");
         run::show(ctx, 3, false).unwrap();
-        sees(&env, "→ 3 ·");
+        sees(&env, "→ Second talk");
         std::thread::sleep(std::time::Duration::from_millis(500));
         t.keys(pane, &["M-a"]).unwrap();
         wait_for("the answer", || allowed(5) == n);
         run::show(ctx, 5, true).unwrap();
-        sees(&env, "→ 5 ·");
+        sees(&env, "→ Build the thing");
     }
     assert!(!lines(store, 5).iter().any(|l| l.contains("updatedPermissions")), "no rule in claude's settings");
 
@@ -378,7 +378,7 @@ fn chats_run_headless_under_one_input() {
     opens(party);
     assert!(!flows().together(asker, party));
     assert_eq!(store.get(party).unwrap().meta.from, Some(asker));
-    sees(&env, &format!("→ {party} · plan the party"));
+    sees(&env, "→ plan the party");
     sees(&env, &format!("◆ {asker} · Paint the wall"));
     assert!(line("you said Is it blue?").is_none(), "folded: {}", screen(&env));
     // The left pane agrees: the question on one, `✓` on the other.
@@ -391,7 +391,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the end on the left", || left("✓ plan the party", "finished · "));
     assert!(lines(store, party)[1].contains("Is it blue?"), "the summary: {:?}", lines(store, party));
     run::show(ctx, asker, true).unwrap();
-    sees(&env, &format!("→ {asker} · Paint the wall"));
+    sees(&env, "→ Paint the wall");
     sees(&env, "you said Is it blue?");
     t.type_line(&home, "yes it is").unwrap();
     sees(&env, "you said yes it is");

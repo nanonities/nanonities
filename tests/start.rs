@@ -81,7 +81,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     run::compose(&env.ctx, false).unwrap();
     shows(&env, &["→ new chat"], &[]);
     t.type_line(&home, "Second talk").unwrap();
-    shows(&env, &["→ 2 · Second talk", "1 · First talk"], &[]);
+    shows(&env, &["→ Second talk", "1 · First talk"], &[]);
     wait_for("the turn's end", || waiting(2));
     wait_for("the left pane on 2", || selected() == "2");
     t.literal(&home, "half a line").unwrap();
@@ -104,11 +104,11 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
 
     // The last conversation comes in; a second terminal changes nothing.
     t.keys(&home, &["M-S-Up"]).unwrap();
-    shows(&env, &["→ 2 · Second talk", "2 · new chat"], &[LAST, "1 · "]);
+    shows(&env, &["→ Second talk", "2 · new chat"], &[LAST, "1 · "]);
     terms.n8s();
     assert_eq!(terms.clients(), 2);
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    shows(&env, &["→ 2 · Second talk", "2 · new chat"], &["1 · "]);
+    shows(&env, &["→ Second talk", "2 · new chat"], &["1 · "]);
 
     // The timeline of another build is started again: the same is shown.
     let pid = || t.panes().unwrap().into_iter().find(|p| p.id == home).and_then(|p| p.pid);
@@ -116,17 +116,17 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     t.set(&home, tmux::BUILD, "another").unwrap();
     run::workspace(&env.ctx).unwrap();
     assert_ne!(pid(), old);
-    shows(&env, &["→ 2 · Second talk", "2 · new chat", "> half a line"], &["1 · ", LAST]);
+    shows(&env, &["→ Second talk", "2 · new chat", "> half a line"], &["1 · ", LAST]);
 
     // Chosen in the left pane, the other one comes in too.
     wait_for("the left pane on 2", || selected() == "2");
     t.keys(&ws.sidebar, &["Down"]).unwrap();
-    shows(&env, &["→ 1 · First talk", "1 · new chat", "2 · Second talk"], &[]);
+    shows(&env, &["→ First talk", "1 · new chat", "2 · Second talk"], &[]);
 
     // Left in a harness's own screen: a start shows the timeline again, and
     // the first line is a new chat without a parent.
     run::show(&env.ctx, 2, true).unwrap();
-    shows(&env, &["→ 2 ·"], &[]);
+    shows(&env, &["→ Second talk"], &[]);
     headless::toggle(&env.ctx, Some(2), false).unwrap();
     shows(&env, &["fake screen"], &[]);
     terms.leave();
@@ -135,7 +135,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     shows(&env, &["→ new chat", LAST], &["2 · ", "1 · "]);
     t.keys(&home, &["C-u"]).unwrap();
     t.type_line(&home, "Third talk").unwrap();
-    shows(&env, &["→ 3 · Third talk", "3 · new chat"], &[LAST, "2 · ", "1 · "]);
+    shows(&env, &["→ Third talk", "3 · new chat"], &[LAST, "2 · ", "1 · "]);
     let third = store.get(3).unwrap();
     assert_eq!((third.parent(), nanonities::flow::from(&third)), (None, None));
 
@@ -146,6 +146,6 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     fs::write(config, format!("start = \"last\"\n{text}")).unwrap();
     terms.n8s();
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    shows(&env, &["→ 3 · Third talk", "3 · new chat"], &["2 · "]);
+    shows(&env, &["→ Third talk", "3 · new chat"], &["2 · "]);
     assert_eq!(headless::target(&Store { root: store.root.clone() }), Some(headless::Target::Chat(3)));
 }
