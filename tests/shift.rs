@@ -216,6 +216,60 @@ fn a_claude_nitty_over_budget_hands_off() {
     assert!(ctx.tmux.live().unwrap().contains_key(&1), "the parent stays open");
 }
 
+/// Claude's transcript of nitty 1, over the budget or not: a question of the
+/// user, then `reply`.
+fn transcript_of_1(env: &Env, reply: &str, tokens: u64) -> std::path::PathBuf {
+    let store = &env.ctx.store;
+    if store.get(1).unwrap().meta.session.is_none() {
+        store.start(1, "S", "claude", None).unwrap();
+    }
+    let path = nanonities::usage::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
+    let path = env.dir.path().join("claude").join(path.strip_prefix(path.ancestors().nth(3).unwrap()).unwrap());
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let t = [
+        serde_json::json!({"type":"user","message":{"role":"user","content":"how does the parser recover from a missing semicolon"}}),
+        serde_json::json!({"type":"assistant","message":{"id":"m","model":"claude-opus-5-5","content":[{"type":"text","text":reply}],
+            "usage":{"input_tokens": 10, "cache_creation_input_tokens": 0, "cache_read_input_tokens": tokens}}}),
+    ];
+    fs::write(&path, t.map(|v| v.to_string()).join("\n")).unwrap();
+    path
+}
+
+/// An answer is the same subject over budget too: it goes on in the child.
+#[test]
+fn an_answer_over_budget_is_a_budget_cut() {
+    let Some(env) = common::setup() else { return };
+    env.ctx.store.create(None, "Rust parser error recovery", "about parsers").unwrap();
+    let path = transcript_of_1(&env, "1. Keep the old tests.\n2. Drop them.\n\nWhich one?", 210_000);
+    for line in ["2 and then look for a pasta recipe", "yes, and then look for a pasta recipe"] {
+        let out = hook_at(&env, 1, line, &path);
+        assert!(out.contains("over budget"), "{line}: {out}");
+    }
+}
+
+/// Needs `minishlab/blink-8M`. A line between the two scores stays under
+/// budget and is a new subject over it; one like the reply still goes on.
+#[test]
+#[ignore]
+fn over_budget_a_doubtful_line_is_a_new_subject() {
+    let Some(env) = common::setup() else { return };
+    env.ctx.store.create(None, "Rust parser error recovery", "about parsers").unwrap();
+    let doubtful = "how do I recover a deleted file in git";
+    let context = "Rust parser error recovery\nhow does the parser recover from a missing semicolon";
+    let score = nanonities::classify::score(doubtful, context).unwrap();
+    assert!(score > 0.37 && score < 0.53, "{score}");
+    let reply = "It skips to the next statement.\n\nShould I remove the old worktrees and commit the channel file?";
+    let under = transcript_of_1(&env, reply, 1000);
+    assert_eq!(hook_at(&env, 1, doubtful, &under), "");
+    let over = transcript_of_1(&env, reply, 210_000);
+    assert!(hook_at(&env, 1, doubtful, &over).contains("new subject"));
+    for line in ["remove the old worktrees and commit the channel file", "make the parser recover from a missing semicolon"] {
+        assert!(hook_at(&env, 1, line, &over).contains("over budget"), "{line}");
+    }
+    let split = "1. make the parser recover from a missing semicolon in match arms\n2. what should I cook for dinner tonight with pasta and tomatoes";
+    assert!(hook_at(&env, 1, split, &over).contains("several subjects"));
+}
+
 /// A shared file changed since the session's last line: claude's hook adds
 /// the diff after the next line that goes through, once.
 #[test]
