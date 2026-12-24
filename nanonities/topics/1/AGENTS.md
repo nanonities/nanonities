@@ -192,10 +192,10 @@ Decided (2026-12-23, nitty 64; built and merged in nitty 66):
       open chats stay open"): choosing a chat, with a click, with
       `Alt+Shift+↑/↓` or in the left pane, opens it, aims the input at it
       and folds every other one. What was clicked stays under the mouse
-      when it can. The subject cut below is the one exception.
-    - An automatic subject cut keeps the chat the line came from open
-      above the new one; it folds at the user's next line, or when the
-      user chooses a chat.
+      when it can. Merged into main (nitty 100) together with point 18, so
+      "chat" here means conversation.
+    - An automatic subject cut goes on in the same conversation (point 18),
+      so the chat the line came from stays in view above the new one.
     - One block per chat; writing in it moves it to the bottom.
     - A scroll bar on the right edge whenever there is more than fits;
       click and drag work.
