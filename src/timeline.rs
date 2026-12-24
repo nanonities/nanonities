@@ -70,7 +70,7 @@ pub enum Doing {
 
 impl Doing {
     /// The mark, as in the sidebar, and the words after a folded prompt.
-    fn says(self) -> (&'static str, &'static str) {
+    pub(crate) fn says(self) -> (&'static str, &'static str) {
         match self {
             Doing::Running => ("●", "running"),
             Doing::Asks => ("!", "waits for your answer"),

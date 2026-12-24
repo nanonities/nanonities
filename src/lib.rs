@@ -17,6 +17,7 @@ pub mod harness;
 pub mod mode;
 pub mod moves;
 pub mod lock;
+pub mod map;
 pub mod idle;
 pub mod drive;
 pub mod drive_claude;

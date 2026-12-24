@@ -20,12 +20,15 @@
 //! alt+v opens all of it in the timeline's place, over the answers, and alt+l
 //! the list of all that waits. What is answered without the user, under
 //! auto-yes or a lasting approval, is up to each chat's driver.
+//!
+//! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline.
 
 use crate::approve;
 use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
 use crate::flow::Flows;
 use crate::headless::{self, CONFIRM, Sent, Target, Told};
+use crate::map::{self, Map};
 use crate::mode;
 use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
 use crate::prompt::wrap;
@@ -49,6 +52,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
+/// In `.nanonities/` while the map is on.
+const MAP: &str = "map";
 const REFRESH: Duration = Duration::from_secs(1);
 /// Under the input while a cut waits.
 const CUT: &str = "new context · alt+shift+s stay";
@@ -87,6 +92,8 @@ enum Act {
     Step(u32),
     /// Turns auto mode on or off.
     Mode,
+    /// Shows or hides the map.
+    Map,
     /// A `✕`: closes the chat.
     Close(u32),
 }
@@ -169,6 +176,9 @@ pub struct Home {
     /// The lines of what is open in the timeline's place, and how many are
     /// on screen, as last drawn.
     size: (usize, usize),
+    map: Map,
+    /// The last draw had the rows for the map.
+    tall: bool,
 }
 
 /// `text` with nothing hidden: a control or an invisible character, which a
@@ -482,7 +492,23 @@ impl Home {
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
         self.app.visible = headless::started(&ctx.store).map(|s| self.since(&s));
+        self.remap();
         self.poll(true);
+        Ok(())
+    }
+
+    /// The chats of the map: all of them, also what a start hides.
+    fn remap(&mut self) {
+        let node = |n: &Nitty| map::Node { id: n.id, title: n.meta.title.clone(), up: crate::flow::from(n).or(n.parent()), wrote: n.last_write() };
+        self.map.nodes = self.known.values().map(|k| node(&k.nitty)).collect();
+    }
+
+    /// Shows or hides the map; the next start finds it as it is left.
+    fn toggle_map(&mut self, store: &Store) -> Result<()> {
+        let file = store.dir().join(MAP);
+        self.map.on = !self.map.on;
+        self.status = if self.map.on && !self.tall { "the map is on, and shows when the window is higher".into() } else { String::new() };
+        if self.map.on { fs::write(file, "")? } else { fs::remove_file(file)? }
         Ok(())
     }
 
@@ -583,7 +609,7 @@ impl Home {
     fn cross(&self, x: u16, y: u16) -> Option<u32> {
         let boxed = self.cross.filter(|(at, _)| at.contains((x, y).into())).map(|c| c.1);
         // Under the full text, the timeline's headings are not on screen.
-        boxed.or_else(|| self.app.cross(x, y).filter(|_| !self.covered()))
+        boxed.or_else(|| self.app.cross(x, y.checked_sub(self.map.height())?).filter(|_| !self.covered()))
     }
 
     /// Alt+Shift+↑/↓: to the chat above or below, as the timeline has them.
@@ -706,6 +732,7 @@ impl Home {
             KeyCode::Char(c @ ('a' | 'A')) if alt => return self.auto(c == 'A' || k.modifiers.contains(KeyModifiers::SHIFT), now),
             KeyCode::Char('g') if alt => return self.lasting(now),
             KeyCode::Char('o') if alt => return self.auto_off(),
+            KeyCode::Char('m' | 'M') if alt && (k.code == KeyCode::Char('M') || k.modifiers.contains(KeyModifiers::SHIFT)) => return Act::Map,
             KeyCode::Char('m') if alt => return Act::Mode,
             KeyCode::Char('l') if alt => self.toggle_list(),
             KeyCode::Char('n') if alt && self.ask().is_some() => return self.answer(Answer::Deny, now),
@@ -770,7 +797,16 @@ impl Home {
     }
 
     fn mouse(&mut self, m: MouseEvent, now: Instant) -> Act {
+        let mapped = self.map.holds(m.column, m.row);
         match m.kind {
+            MouseEventKind::ScrollUp if mapped => self.map.scroll(-WHEEL),
+            MouseEventKind::ScrollDown if mapped => self.map.scroll(WHEEL),
+            MouseEventKind::Down(MouseButton::Left) if mapped => {
+                let Some(id) = self.map.click(m.column, m.row) else { return Act::None };
+                (self.full, self.list) = (None, None);
+                self.set(Target::Chat(id));
+                return Act::Aim(id);
+            }
             MouseEventKind::ScrollUp => self.scroll(-WHEEL),
             MouseEventKind::ScrollDown => self.scroll(WHEEL),
             MouseEventKind::Drag(MouseButton::Left) => drop(self.app.drag(m.row)),
@@ -797,7 +833,7 @@ impl Home {
                 // The timeline is not on screen.
                 None if self.reading() => {}
                 None if self.app.press(m.column, m.row) => {}
-                None => return self.click(m.row),
+                None => return self.click(m.row.saturating_sub(self.map.height())),
             },
             _ => {}
         }
@@ -1011,7 +1047,12 @@ impl Home {
     }
 
     fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
-        let area = f.area();
+        self.tall = Map::fits(f.area());
+        // The chat that was chosen, which may be further up than the one the
+        // next line goes to.
+        let open = self.target.or(Some(self.aim())).and_then(|t| if let Target::Chat(id) = t { Some(id) } else { None });
+        let chats = &self.app.chats;
+        let area = self.map.draw(f, f.area(), &|id| chats.get(&id).map_or(Doing::Closed, |c| c.doing), open);
         let width = usize::from(area.width);
         let asked = self.ask_lines(width);
         let (typed, row) = self.editor.lines(width.saturating_sub(6));
@@ -1143,6 +1184,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut home = Home { editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), &default, false), ..Home::default() };
     home.app.follow = true;
     home.app.accordion = true;
+    home.map.on = ctx.store.dir().join(MAP).exists();
     home.editor.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut reader = Reader::default();
     reader.commands = true;
@@ -1251,6 +1293,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     home.mode = ctx.launch_settings()?.permission_mode;
                     Ok(())
                 }),
+                Act::Map => home.toggle_map(&ctx.store),
                 Act::Close(id) => {
                     if closing.as_ref().is_none_or(JoinHandle::is_finished) {
                         closing = Some(close(&ctx.store, id));
@@ -1825,6 +1868,42 @@ mod tests {
         h.begin();
         h.sent();
         assert!(!screen(&mut h).contains(LAST));
+    }
+
+    #[test]
+    fn the_map_is_a_band_above_the_timeline() {
+        let (mut h, d) = talk(Live::default());
+        h.remap();
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        assert_eq!((press(&mut h, 'M', both), press(&mut h, 'm', both), press(&mut h, 'm', KeyModifiers::ALT)), (Act::Map, Act::Map, Act::Mode));
+        let tall = |h: &mut Home| -> Vec<String> {
+            let mut term = Terminal::new(TestBackend::new(70, 40)).unwrap();
+            term.draw(|f| h.draw(f, ("claude", "pi"))).unwrap();
+            let b = term.backend().buffer();
+            (0..40).map(|y| (0..70).map(|x| b[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect()
+        };
+        assert!(!tall(&mut h)[0].contains("MAP"));
+        let store = Store { root: d.path().to_path_buf() };
+        h.toggle_map(&store).unwrap();
+        assert!(store.dir().join(MAP).exists());
+        // Hidden by a start, a chat is still on the map; a click brings it in.
+        h.begin();
+        h.poll(true);
+        let s = tall(&mut h);
+        assert_eq!(s[1], "✓ Parsers ─── ◆ Chat 2 ─── ✓ Chat 3", "{s:?}");
+        assert!(!s.join("\n").contains("reply 2"), "{s:?}");
+        let x = s[1].chars().position(|c| c == '◆').unwrap() as u16;
+        let click = |h: &mut Home, column, row| h.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE }, Instant::now());
+        assert_eq!(click(&mut h, x, 1), Act::Aim(2));
+        let s = tall(&mut h);
+        assert!(s.join("\n").contains("reply 2") && s.join("\n").contains("→ Chat 3"), "{s:?}");
+        // What is below the band is clicked where it is seen.
+        let y = s.iter().position(|l| l.ends_with('✕')).unwrap() as u16;
+        assert!(y > 2 && h.cross(68, y).is_some() && h.cross(68, y - 3).is_none(), "{s:?}");
+        assert_eq!(click(&mut h, 5, y), Act::Aim(3), "the heading aims at the latest");
+        assert!(!screen(&mut h).contains("MAP"), "too low");
+        h.toggle_map(&store).unwrap();
+        assert!(!store.dir().join(MAP).exists() && !tall(&mut h)[0].contains("MAP"));
     }
 
     #[test]
