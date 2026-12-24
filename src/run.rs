@@ -319,6 +319,12 @@ pub enum Closed {
     Busy,
 }
 
+/// Whether this chat has the main area.
+pub fn is_shown(ctx: &Ctx, id: u32) -> Result<bool> {
+    let main = ctx.tmux.workspace()?.map(|w| w.main);
+    Ok(ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main) || crate::headless::shown(ctx)? == Some(id))
+}
+
 /// `n8s close`: writes the return (see `closing.rs`), closes the nitty and
 /// ends its harness. A session in the middle of a turn is left alone unless
 /// `now` is set or it has written its return. A pane in the main area then

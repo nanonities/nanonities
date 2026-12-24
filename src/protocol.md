@@ -8,7 +8,11 @@ When a discussion has settled something to build:
 3. `## Next` holds the task for a session that never saw this one: its first line is a short title, then what to build, where, and how to check it.
 4. If the user answers with a change instead, go on with the discussion.
 
-When the user asks for work directly, or your seed says to build, do it in this session. When nothing is left to do, say it is finished and ask nothing.
+When the user asks for work directly, or your seed says to build, do it in this session. Keep file reads and command output short while you build, since every later request reads them again: search first, read only the lines you need, and cut long output (`cargo test 2>&1 | tail -20`).
+
+A note that starts with `[n8s relay]` comes from n8s, for the user: the session has grown long. Follow its steps at once.
+
+When nothing is left to do, say it is finished and ask nothing.
 
 Write the return only when the user asks for it, or for a build as above: when a nitty closes without one, n8s collects it from the transcript. Write it to the return file, with your normal write tool, in Markdown, at most 30 lines, for a reader who never saw this session:
 - Decided: what was settled, one line each.

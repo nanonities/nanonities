@@ -390,6 +390,23 @@ pub fn gate(raw: &str, root: Option<&Path>) -> Option<String> {
     Some(asks(&why))
 }
 
+/// Whether this command only looks at a repository and commits in it.
+pub fn only_commits(text: &str) -> bool {
+    const GIT: [&str; 9] = ["add", "commit", "status", "diff", "log", "show", "rm", "mv", "rev-parse"];
+    let commits = |part: &Vec<Word>| {
+        let words: Vec<&str> = part.iter().map(|w| w.text.as_str()).collect();
+        match words[..] {
+            ["cd" | "head" | "tail", ..] | ["git", "-C", _, ..] if words[0] != "git" || words.get(3).is_some_and(|c| GIT.contains(c)) => true,
+            ["git", c, ..] => GIT.contains(&c),
+            _ => false,
+        }
+    };
+    parse(text).is_some_and(|p| {
+        let mut parts = p.parts.iter().filter(|p| !p.is_empty()).peekable();
+        parts.peek().is_some() && parts.all(commits)
+    })
+}
+
 /// Whether git's own command, after its options, is `push`.
 fn pushes(args: &[&Word]) -> Option<String> {
     let mut rest = args.iter();
@@ -706,5 +723,15 @@ mod tests {
         let mut dialog = Ask { title: "Run this?".into(), detail: "sudo ls".into(), ..Ask::default() };
         a.mark(&mut dialog);
         assert!(!a.allows(&dialog, true));
+    }
+
+    #[test]
+    fn a_command_that_only_commits() {
+        for yes in ["git add -A", "cd /w && git add src/a.rs && git commit -q -m 'a; b'", "git -C /w commit -m x", "git status --short | head -5", "git commit -m x 2>&1 | tail -3"] {
+            assert!(only_commits(yes), "{yes}");
+        }
+        for no in ["", "cargo test", "git push", "git add -A; make", "git -C /w push", "git commit -m \"$(cat x)\"", "git checkout .", "cd /w"] {
+            assert_eq!(only_commits(no), no == "cd /w", "{no}");
+        }
     }
 }

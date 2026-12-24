@@ -1256,6 +1256,15 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     loaded = None;
                 }
             }
+            if let Ok(ready) = crate::relay::ready(&ctx.store) {
+                for id in ready {
+                    app.status = match crate::relay::start(ctx, id) {
+                        Ok(child) => format!("{id}: over budget; {child} goes on."),
+                        Err(e) => format!("{id}: the relay did not start: {e:#}"),
+                    };
+                    loaded = None;
+                }
+            }
             // Last, so that nothing above is still pending. The row's mark
             // tells which ended.
             if let Ok(s) = &settings

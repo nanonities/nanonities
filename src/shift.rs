@@ -54,7 +54,8 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 /// The claude hook's settings, given with `--settings`: `n8s
 /// claude-submit` on every prompt, `n8s claude-stop` at the end of every
 /// turn, `n8s claude-ask` when it asks the user, `n8s claude-gate` before
-/// every shell command, `n8s edited` after every file edit. `connectors` off, the claude.ai
+/// every shell command, `n8s edited` after every file edit, and the relay's
+/// `n8s claude-before` and `n8s claude-after` around every tool. `connectors` off, the claude.ai
 /// ones are not loaded. Written at each launch, since the path of the
 /// binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> Result<PathBuf> {
@@ -68,8 +69,10 @@ pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> R
     let mut gate = hook("claude-gate");
     gate[0]["matcher"] = "Bash".into();
     gate[0]["hooks"][0]["command"] = format!("{exe} claude-gate || echo {unsure}").into();
+    let both = |a: serde_json::Value, sub: &str| serde_json::json!([a[0], hook(sub)[0]]);
+    let (before, after) = (both(gate, "claude-before"), both(edited, "claude-after"));
     let mut json = serde_json::json!({
-        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PreToolUse": gate, "PostToolUse": edited }
+        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PreToolUse": before, "PostToolUse": after, "PostToolUseFailure": hook("claude-after") }
     });
     if !connectors {
         json["disableClaudeAiConnectors"] = true.into();
@@ -215,6 +218,7 @@ pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
     let typed = ["[nanonities]", crate::harness::HANDOFF_PREFIX];
     if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) && !crate::thread::from_agent(line) {
         store.wrote(&n)?;
+        crate::relay::new_turn(&n)?;
     }
     Ok(())
 }
@@ -442,6 +446,7 @@ pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
     }
     fs::write(n.file(HANDOFF_WAIT), message)?;
     fs::remove_file(&path)?;
+    crate::relay::new_turn(&n)?;
     if is_claude(&n) {
         // The blocked line is still in claude's input; ctrl+c empties it.
         ctx.tmux.keys(&p.id, &["C-c"])?;
@@ -490,6 +495,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
         // The handoff was already asked for, and claude's input emptied:
         // the line is typed again, after the handoff turn.
         let message = fs::read_to_string(&wait)?;
+        crate::relay::stay(&n)?;
         if crate::headless::takes(ctx, &n)? {
             fs::remove_file(&wait)?;
             return crate::headless::send(ctx, id, &message).map(|()| true);
@@ -507,7 +513,10 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
         return Ok(false);
     }
     let text = fs::read_to_string(&path)?;
-    let Some((_, message)) = text.split_once('\n') else { return Ok(false) };
+    let Some((head, message)) = text.split_once('\n') else { return Ok(false) };
+    if head.ends_with(" budget") {
+        crate::relay::stay(&n)?;
+    }
     if crate::headless::takes(ctx, &n)? {
         fs::remove_file(&path)?;
         return crate::headless::send(ctx, id, message).map(|()| true);
@@ -850,6 +859,11 @@ mod tests {
         let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
         assert!(out.status.success() && said["hookSpecificOutput"]["permissionDecision"] == "ask");
         assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
+        // The relay's run for every tool, beside those two.
+        for (event, i, sub) in [("PreToolUse", 1, "claude-before"), ("PostToolUse", 1, "claude-after"), ("PostToolUseFailure", 0, "claude-after")] {
+            let h = &v["hooks"][event][i];
+            assert!(h.get("matcher").is_none() && h["hooks"][0]["command"].as_str().unwrap().ends_with(sub), "{event}");
+        }
         assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' edited"#);
     }
 

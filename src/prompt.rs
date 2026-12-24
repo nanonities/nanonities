@@ -28,6 +28,9 @@ pub fn select(store: &Store, id: Option<u32>) -> Result<()> {
 pub const LINE: &str = "The user's line:";
 /// In the seed of a build: the task follows.
 pub const BUILD: &str = "Build this now:";
+/// In the seed of a chat that goes on with a turn's work after a relay: what
+/// is left follows.
+pub const REST: &str = "Go on with it now. What is left:";
 
 /// What the user wrote to start a chat: its seed, without the header a
 /// subject cut or a split puts before the line, and without the handoff or
@@ -40,7 +43,7 @@ pub fn prompt_of(n: &Nitty) -> &str {
     }
     let after = |mark: &str| n.seed.split_once(&format!("\n\n{mark}\n\n")).map(|(_, rest)| rest);
     if n.seed.starts_with("Continues nitty ")
-        && let Some(line) = after(LINE)
+        && let Some(line) = after(LINE).or_else(|| after(REST))
     {
         return line;
     }

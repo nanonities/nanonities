@@ -30,6 +30,7 @@ pub mod note;
 pub mod notice;
 pub mod pane;
 pub mod prompt;
+pub mod relay;
 pub mod run;
 pub mod search;
 pub mod sidebar;

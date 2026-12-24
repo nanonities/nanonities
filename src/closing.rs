@@ -23,16 +23,21 @@ const PROMPT_MAX: usize = 1000;
 /// A return cut at its last heading `Next`: what comes before, and the task
 /// below it. None without such a heading, or with nothing under it.
 fn next(ret: &str) -> Option<(&str, &str)> {
+    section(ret, |name| name.eq_ignore_ascii_case("next"))
+}
+
+/// `text` cut at its last heading that `is` takes, given without its `#`s.
+pub(crate) fn section(text: &str, is: impl Fn(&str) -> bool) -> Option<(&str, &str)> {
     let mut at = 0;
     let mut found = None;
     let mut fenced = false;
-    for line in ret.split_inclusive('\n') {
+    for line in text.split_inclusive('\n') {
         let start = at;
         at += line.len();
         fenced ^= line.trim_start().starts_with("```");
         let name = line.trim_start_matches('#').trim().trim_end_matches(':');
-        if !fenced && line.starts_with('#') && name.eq_ignore_ascii_case("next") {
-            found = Some((ret[..start].trim(), ret[at..].trim()));
+        if !fenced && line.starts_with('#') && is(name) {
+            found = Some((text[..start].trim(), text[at..].trim()));
         }
     }
     found.filter(|(_, task)| !task.is_empty())
@@ -70,8 +75,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
         n.meta.title,
         crate::prompt::BUILD,
     );
-    let main = ctx.tmux.workspace()?.map(|w| w.main);
-    let shown = ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main) || crate::headless::shown(ctx)? == Some(id);
+    let shown = run::is_shown(ctx, id)?;
     // Not told: the conversation goes on in the build.
     run::end(ctx, id)?;
     let title = crate::shift::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
