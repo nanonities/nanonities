@@ -957,6 +957,25 @@ Proposed:
   configured Claude model out, so pi uses its own default model. A
   session already started keeps its harness (open point 15), and a
   Claude model is refused for one started on pi.
+- Decided and built (2026-12-24, nitties 129 to 131): a claude chat
+  starts without the claude.ai connectors, the `Skill` tool and the
+  scheduling tools (`CronCreate`, `CronDelete`, `CronList`,
+  `ScheduleWakeup`, `RemoteTrigger`). Measured on claude 2.1.358 with a
+  one-line prompt: 27.5k tokens on the first request and 29.7k on the
+  second, once the connectors have loaded; now 18.7k and 18.8k. Skill
+  is 7.2k of it, connectors 2.2k, scheduling 1.6k.
+  How: `disableClaudeAiConnectors` in the `--settings` file, and
+  `--disallowedTools` with one comma-joined value, on start and resume.
+  That flag is variadic, so another flag must follow it. A project's own
+  MCP servers still load (`--strict-mcp-config` would drop them).
+  Lost: claude no longer loads a skill by itself, and `/loop` and
+  `/schedule` do not work; a skill typed as `/name` still loads.
+  To restore, in any config layer: `[claude]` with `connectors = true`,
+  or `without = [...]`, which replaces the list (`[]` gives all back).
+- Decided (2026-12-24, nitty 130; not built yet): n8s starts subagents
+  itself, as chats; then claude's `Agent` tool (2.6k) goes too. Until
+  then it stays. Missing: starting a chat in the background, sending
+  its return to the chat that asked, a line in `src/protocol.md`.
 - grok and cursor: flags not checked yet; no adapter.
 
 ## Parallel work on the same files
