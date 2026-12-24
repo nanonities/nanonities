@@ -194,7 +194,7 @@ fn main() -> Result<()> {
     let Some(command) = Cli::parse().command else {
         let store = Store::find(&cwd).or_else(|_| Store::init(&cwd))?;
         let ctx = Ctx::new(store)?;
-        run::workspace(&ctx)?;
+        run::start(&ctx)?;
         return ctx.tmux.attach();
     };
     match command {

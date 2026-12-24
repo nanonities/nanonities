@@ -110,6 +110,23 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
     crate::headless::arrange(ctx, ws, settings.headless)
 }
 
+/// `n8s` alone: the workspace, about to be shown. With `headless` on it
+/// starts empty (The composer, point 20), unless `start` is `last`, or
+/// another terminal shows it already.
+pub fn start(ctx: &Ctx) -> Result<()> {
+    let settings = ctx.launch_settings()?;
+    let empty = settings.headless && settings.start == config::Start::Empty && !ctx.tmux.attached();
+    if empty {
+        // First, so that a timeline made now never shows the last chat.
+        crate::headless::begin(&ctx.store)?;
+    }
+    workspace(ctx)?;
+    if empty {
+        crate::headless::home(ctx, true)?;
+    }
+    Ok(())
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Opened {
     /// A proposal's session was started.

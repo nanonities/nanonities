@@ -324,6 +324,10 @@ pub struct App {
     pub in_recent: bool,
     /// The nitty in the main area at the last reread.
     last_shown: Option<u32>,
+    /// `n8s` started empty: no row is selected until one is chosen.
+    empty: bool,
+    /// It did just now: what the next reread finds shown is of before.
+    fresh: bool,
     /// The newest chat known when the sidebar started, or whose topic the
     /// status line told since.
     told: Option<u32>,
@@ -360,6 +364,8 @@ impl Default for App {
             cursor: None,
             in_recent: false,
             last_shown: None,
+            empty: false,
+            fresh: false,
             told: None,
             input: None,
             search: Search::default(),
@@ -395,13 +401,24 @@ impl App {
         all.iter().position(|p| *p == (self.in_recent, k)).or_else(|| all.iter().position(|p| p.1 == k))
     }
 
+    /// `n8s` started empty (The composer, point 20).
+    pub fn begin(&mut self) {
+        (self.cursor, self.in_recent, self.offset) = (None, false, 0);
+        (self.empty, self.fresh) = (true, true);
+        self.status.clear();
+    }
+
     /// Keeps the cursor on a row, and moves it to the nitty in the main
     /// area when that changed by itself (a cut opened a reply).
     pub fn settle(&mut self, rows: &[Item]) {
         let shown = rows.iter().find(|r| r.shown).map(|r| r.id);
+        if std::mem::take(&mut self.fresh) {
+            self.last_shown = shown;
+        }
         let moved = shown != self.last_shown && shown.is_some() && shown != self.cursor;
         self.last_shown = shown;
-        if moved || self.index(rows).is_none() {
+        let none = self.empty && self.cursor.is_none();
+        if moved || (self.index(rows).is_none() && !none) {
             self.cursor = shown.or_else(|| rows.first().map(|r| r.id));
             self.in_recent = self.index(rows).is_some_and(|k| recent(rows).contains(&k));
         }
@@ -591,7 +608,12 @@ impl App {
     /// Moves the cursor and shows the nitty it lands on.
     pub fn step(&mut self, rows: &[Item], by: isize) -> Action {
         let all = positions(rows);
-        let Some(i) = self.position(rows, &all) else { return Action::None };
+        let Some(i) = self.position(rows, &all) else {
+            // None is selected: the first one is.
+            let Some(&(in_recent, k)) = all.first() else { return Action::None };
+            (self.in_recent, self.cursor) = (in_recent, Some(rows[k].id));
+            return Action::Preview(rows[k].id);
+        };
         let j = (i as isize + by).clamp(0, all.len() as isize - 1) as usize;
         let (in_recent, k) = all[j];
         self.in_recent = in_recent;
@@ -1058,7 +1080,18 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut selected: Option<Option<u32>> = None;
     let mut net = crate::net::Net::default();
     let started = Instant::now();
+    let mut began: Option<u64> = None;
     loop {
+        let start = headless::started(&ctx.store).map(|s| s.at);
+        if start != began {
+            began = start;
+            // One that starts over in the middle keeps the chat shown.
+            let new = matches!(headless::target(&ctx.store), Some(headless::Target::New { .. }));
+            if new && ctx.launch_settings().is_ok_and(|s| s.headless) {
+                app.begin();
+                loaded = None;
+            }
+        }
         if loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
             match gather(ctx) {
                 Ok(r) => rows = r,
@@ -1233,6 +1266,31 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(30, height)).unwrap();
         term.draw(|f| draw(f, app, rows, "proj")).unwrap();
         (0..height).map(|y| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect()).collect()
+    }
+
+    #[test]
+    fn after_an_empty_start_no_row_is_selected_until_one_is_chosen() {
+        let mut rows = vec![item(1, None, 1, State::Open, 10), item(2, None, 1, State::Open, 20)];
+        rows[0].shown = true;
+        let mut app = App::default();
+        app.settle(&rows);
+        assert_eq!(app.cursor, Some(1));
+        app.begin();
+        // The last reread before the timeline changed, then the ones after.
+        app.settle(&rows);
+        rows[0].shown = false;
+        app.settle(&rows);
+        app.settle(&rows);
+        assert_eq!(app.cursor, None);
+        assert!(!screen(&mut app, &rows, 24).iter().any(|l| l.starts_with('›')));
+        assert_eq!(app.key(key('x'), &rows, Instant::now()), Action::None);
+        assert_eq!(app.step(&rows, 1), Action::Preview(2), "the first row");
+        app.begin();
+        app.settle(&rows);
+        // Chosen on the right side.
+        rows[0].shown = true;
+        app.settle(&rows);
+        assert_eq!(app.cursor, Some(1));
     }
 
     #[test]

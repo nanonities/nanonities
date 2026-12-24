@@ -52,6 +52,8 @@ use std::time::{Duration, Instant, SystemTime};
 const REFRESH: Duration = Duration::from_secs(1);
 /// Under the input while a cut waits.
 const CUT: &str = "new context · alt+shift+s stay";
+/// In the empty right side of a start.
+const LAST: &str = "alt+shift+↑ last conversation";
 const TICK: Duration = Duration::from_millis(100);
 const WHEEL: isize = 3;
 /// The most lines the model's description of a call gets.
@@ -149,6 +151,8 @@ pub struct Home {
     picked: Option<Key>,
     /// A line is being judged and sent.
     sending: bool,
+    /// A line was sent since the start.
+    wrote: bool,
     ask_rows: Vec<(u16, Hit)>,
     /// The ask whose full text is open, and its first line on screen.
     full: Option<(Key, usize)>,
@@ -467,8 +471,29 @@ impl Home {
         self.app.chats = self.known.values().map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, k.doing()))).collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
+        self.app.visible = headless::started(&ctx.store).map(|s| self.since(&s));
         self.poll(true);
         Ok(())
+    }
+
+    /// The chats written in or chosen since a start.
+    fn since(&self, s: &headless::Start) -> BTreeSet<u32> {
+        let mut out = s.chosen.clone();
+        out.extend(self.known.values().filter(|k| k.nitty.last_write() >= s.at).map(|k| k.nitty.id));
+        if let Some(Target::Chat(id)) = self.target {
+            out.insert(id);
+        }
+        out
+    }
+
+    /// `n8s` started again while this pane was running: nothing is shown, but
+    /// for what the chats ask. The text in the input stays.
+    fn begin(&mut self) {
+        self.set(Target::New { other: false });
+        self.app.visible = Some(BTreeSet::new());
+        self.app.fold_all_but(None);
+        (self.full, self.list, self.picked) = (None, None, None);
+        self.wrote = false;
     }
 
     /// What a process that ended left to tell: its note and what it did not
@@ -525,6 +550,7 @@ impl Home {
         self.report = None;
         self.cut = None;
         if let Target::Chat(id) = t {
+            self.app.bring(id);
             self.app.fold_all_but(Some(id));
             self.app.go_to(id);
             self.pick(id);
@@ -561,6 +587,7 @@ impl Home {
     /// A line leaves the input: every chat folds but the one it is for.
     fn sent(&mut self) {
         self.sending = true;
+        self.wrote = true;
         self.report = None;
         self.cut = None;
         self.status.clear();
@@ -944,8 +971,9 @@ impl Home {
             }
         }
         // Not in the queue: only its own screen takes the answer.
+        let hidden = self.known.values().any(|k| k.asking && self.app.hidden(k.nitty.id));
         let own: Vec<String> = self.known.values().filter(|k| k.asking).map(|k| k.nitty.id.to_string()).collect();
-        if !own.is_empty() { format!("! waits for your answer in its own screen: {} (click its line)", own.join(", ")) } else { String::new() }
+        if !own.is_empty() { format!("! waits for your answer in its own screen: {} ({})", own.join(", "), if hidden { "choose it on the left" } else { "click its line" }) } else { String::new() }
     }
 
     /// The line above the input while the chat it names works, or while a
@@ -993,6 +1021,10 @@ impl Home {
             self.draw_full(f, text);
         } else {
             self.app.draw_with_bar(f, text);
+            if self.app.all_hidden() && !self.wrote {
+                let last = Rect { y: text.bottom().saturating_sub(1), height: text.height.min(1), ..text };
+                f.render_widget(Paragraph::new(LAST).dark_gray(), last);
+            }
         }
         // The answers are never the part that is cut off.
         let skip = asked.len().saturating_sub(usize::from(ask_height));
@@ -1104,7 +1136,17 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut way: Option<Way> = None;
     let mut closing: Option<JoinHandle<()>> = None;
     let mut heard = headless::last_told(&ctx.store).map(|t| t.0);
+    // A pane that starts over goes on with the start it finds.
+    let start = || headless::started(&ctx.store).map(|s| s.at);
+    let mut began = start();
     loop {
+        let at = start();
+        if at != began {
+            began = at;
+            home.begin();
+            // Read again below, as if just chosen here.
+            (told, loaded) = (home.target, None);
+        }
         // Before the target, which a close writes first.
         let news = headless::last_told(&ctx.store).filter(|t| Some(&t.0) != heard.as_ref());
         let now = headless::target(&ctx.store);
@@ -1721,5 +1763,53 @@ mod tests {
         assert_eq!(h.aim(), Target::Chat(2));
         h.set(Target::New { other: false });
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(3), "from a new prompt, the last chat");
+    }
+
+    #[test]
+    fn a_start_empties_the_right_side_but_for_what_is_asked_and_typed() {
+        let (mut h, _d) = three(Live { busy: true, turn: turn(Vec::new()), asks: vec![bash("rm x")], ..Live::default() });
+        h.editor.insert("half a line");
+        h.set(Target::Chat(2));
+        h.begin();
+        h.poll(true);
+        let s = screen(&mut h);
+        assert!(!s.contains("prompt 2") && !s.contains("3 ·") && !s.contains("about parsers"), "{s}");
+        assert!(s.contains("! 1 wants to run a command") && s.contains("> half a line") && s.contains("→ new chat"), "{s}");
+        assert!(s.contains(LAST), "{s}");
+        assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), Act::Tell(vec![allow(1)]));
+        assert_eq!((h.aim(), h.editor.text().as_str()), (Target::New { other: false }, "half a line"));
+        // Esc has no chat to go back to.
+        assert_eq!(h.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now()), Act::None);
+        // The last conversation comes in, alone, and the offer goes.
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(3));
+        let s = screen(&mut h);
+        assert!(s.contains("reply 3") && !s.contains("prompt 2") && !s.contains(LAST), "{s}");
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
+        assert!(screen(&mut h).contains("◆ 3 · prompt 3"), "it folds as any other");
+        // A line that is on its way takes the offer off too.
+        h.begin();
+        h.sent();
+        assert!(!screen(&mut h).contains(LAST));
+    }
+
+    #[test]
+    fn a_first_start_offers_no_last_conversation() {
+        let mut h = Home { editor: Editor::new("", "claude", false), ..Home::default() };
+        h.app.accordion = true;
+        h.begin();
+        assert!(!screen(&mut h).contains(LAST));
+    }
+
+    #[test]
+    fn what_was_written_in_or_chosen_since_a_start_is_shown() {
+        let (h, d) = three(Live::default());
+        let store = Store { root: d.path().to_path_buf() };
+        store.wrote(&store.get(2).unwrap()).unwrap();
+        let at = store.get(2).unwrap().last_write();
+        fs::write(store.get(3).unwrap().file(crate::nitty::WROTE), (at - 1).to_string()).unwrap();
+        fs::write(store.get(1).unwrap().file(crate::nitty::WROTE), (at - 1).to_string()).unwrap();
+        assert_eq!(h.since(&headless::Start { at, chosen: BTreeSet::new() }), [2].into());
+        assert_eq!(h.since(&headless::Start { at, chosen: [1].into() }), [1, 2].into());
     }
 }
