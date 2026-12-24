@@ -26,6 +26,7 @@ use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
 use crate::flow::Flows;
 use crate::headless::{self, CONFIRM, Sent, Target, Told};
+use crate::mode;
 use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
 use crate::prompt::wrap;
 use crate::run::{self, Ctx};
@@ -85,6 +86,8 @@ enum Act {
     Aim(u32),
     /// The same; the keyboard stays where it is.
     Step(u32),
+    /// Turns auto mode on or off.
+    Mode,
     /// A `✕`: closes the chat.
     Close(u32),
 }
@@ -138,6 +141,8 @@ pub struct Home {
     known: BTreeMap<u32, Known>,
     usage: HashMap<u32, u8>,
     status: String,
+    /// claude's permission mode in this project, as configured.
+    mode: Option<String>,
     /// What a close or an Alt+Shift key came to, from either pane, until the
     /// next key or click here.
     report: Option<(Told, Instant)>,
@@ -468,6 +473,7 @@ impl Home {
             known.insert(n.id, k);
         }
         self.known = known;
+        self.mode = ctx.launch_settings()?.permission_mode;
         self.app.chats = self.known.values().map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, k.doing()))).collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
@@ -696,6 +702,7 @@ impl Home {
             KeyCode::Char(c @ ('a' | 'A')) if alt => return self.auto(c == 'A' || k.modifiers.contains(KeyModifiers::SHIFT), now),
             KeyCode::Char('g') if alt => return self.lasting(now),
             KeyCode::Char('o') if alt => return self.auto_off(),
+            KeyCode::Char('m') if alt => return Act::Mode,
             KeyCode::Char('l') if alt => self.toggle_list(),
             KeyCode::Char('n') if alt && self.ask().is_some() => return self.answer(Answer::Deny, now),
             KeyCode::Char('v' | 'V') if alt && permission => self.toggle_full(),
@@ -1063,7 +1070,11 @@ impl Home {
         };
         let more = if below > 0 { format!(" ↓ {below} more lines ") } else { String::new() };
         let wide = more.chars().count() as u16;
-        let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(wide)]).areas(foot);
+        let mode = mode::name(self.mode.as_deref());
+        let mode = Line::from(vec![Span::raw(" "), if mode == mode::AUTO { mode.to_string().yellow() } else { mode.to_string().cyan() }, " (alt+m)".dark_gray()]);
+        let [left, middle, right] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(mode.width() as u16), Constraint::Length(wide)]).areas(foot);
+        f.render_widget(Paragraph::new(mode), middle);
         let told = self.told();
         let hint = format!("{}   ↵ send  alt+↵ new line", HINT.join("  "));
         let line = if told.is_empty() { Line::from(hint).dark_gray() } else { Line::from(told.replace('\n', " ")).yellow() };
@@ -1231,6 +1242,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 // A chat with a screen of its own is shown there.
                 Act::Aim(id) => run::show(ctx, id, true).map(drop),
                 Act::Step(id) => run::show(ctx, id, false).map(drop),
+                Act::Mode => mode::toggle(ctx).and_then(|says| {
+                    home.status = says;
+                    home.mode = ctx.launch_settings()?.permission_mode;
+                    Ok(())
+                }),
                 Act::Close(id) => {
                     if closing.as_ref().is_none_or(JoinHandle::is_finished) {
                         closing = Some(close(&ctx.store, id));
@@ -1361,6 +1377,20 @@ mod tests {
         assert_eq!(soon, Act::None, "not read yet");
         assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), tell(1, Request::Answer { id: "R".into(), answer: Answer::Allow }));
         assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), Act::None, "answered once");
+    }
+
+    #[test]
+    fn alt_m_switches_the_mode_which_is_always_shown() {
+        let (mut h, _d) = home(Live::default());
+        let foot = |h: &mut Home| screen(h).lines().last().unwrap().to_string();
+        assert!(foot(&mut h).ends_with(" asks (alt+m)"), "{}", foot(&mut h));
+        h.mode = Some("auto".into());
+        assert!(foot(&mut h).ends_with(" auto (alt+m)"));
+        h.status = "something long to tell the user, which is more than what fits on it".into();
+        assert!(foot(&mut h).ends_with(" auto (alt+m)"), "beside what is told");
+        assert_eq!(press(&mut h, 'm', KeyModifiers::ALT), Act::Mode);
+        assert_eq!(press(&mut h, 'm', KeyModifiers::NONE), Act::None);
+        assert_eq!(h.editor.text(), "m", "a typed letter is text");
     }
 
     fn bash(command: &str) -> Ask {
