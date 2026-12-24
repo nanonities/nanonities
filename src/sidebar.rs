@@ -700,11 +700,12 @@ impl App {
 }
 
 /// Whether Alt with this key is for the timeline (`home.rs`) whichever pane
-/// has the keyboard: it answers what the chats ask, or is alt+m.
+/// has the keyboard: it answers what the chats ask, or is
+/// alt+m or alt+shift+m.
 fn answers(c: char, shift: bool) -> bool {
     match c.to_ascii_lowercase() {
-        'a' | 'v' => true,
-        'y' | 'n' | 'g' | 'o' | 'l' | 'm' | '1'..='9' => !shift,
+        'a' | 'v' | 'm' => true,
+        'y' | 'n' | 'g' | 'o' | 'l' | '1'..='9' => !shift,
         _ => false,
     }
 }
