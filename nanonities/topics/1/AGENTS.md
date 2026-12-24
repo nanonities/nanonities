@@ -299,12 +299,55 @@ Decided (2026-12-23, nitty 85; built and merged into main):
     when the chat stops to ask. The time counts from `since` in
     `drive.json`. No token count: the drivers do not report it mid-turn.
 
+Decided (2026-12-24, nitty 98; built in nitty 99 and merged into main, `src/flow.rs`):
+
+18. Conversations. A chat records the chat its line was typed in; chats
+    linked this way are one conversation, whatever their place in the tree.
+    The tree parent is not used for this: placement goes by meaning, so it
+    is often another chat (18 of 38 cuts since nitty 41).
+    - Right pane: a conversation is one continuous flow, with no divider,
+      id or "new chat" inside it. It replaces the divider of points 1 and
+      11, and "one block per chat" (points 1 and 12): the block that folds,
+      opens and moves to the bottom is the conversation.
+    - A line written there goes to its latest chat, wherever the user has
+      scrolled. `n` is the only way to start another conversation.
+    - Recent chats: one row per conversation, showing its latest chat, with
+      the most urgent mark of all its chats. Chats by topic still lists
+      every chat; a click scrolls to that part of the flow.
+    - During a cut's one-second wait, the line under the input says
+      `new context · alt+shift+s stay`, then it goes away.
+    - Proposed, built this way: `x` closes the whole conversation; `n8s close`
+      still closes one chat, and so does `x` with `headless` off.
+    - As built, not discussed: the link is `from` in `nitty.md`; for older
+      chats it is read from the seed's first line. An n8s built before this
+      cannot read a `nitty.md` with `from`. The latest chat is the one the
+      user wrote in last. The urgency of marks: `!`, `●`, `◆`, then the
+      rest. The heading names the conversation's first chat, the folded line
+      its latest. A chat chosen further up can still be answered by typing
+      when it asks a question.
+19. A new chat is self-contained. It starts with two things: a) a summary
+    of the chats it came from, in its context; b) access to their
+    conversations as Markdown files. When a line refers to something the
+    session does not have ("apply the colour I told you"), it reads the
+    nearest one, then the one before, until it finds it; it asks only when
+    it is not there or still unclear. "Came from" is point 18's link.
+    Proposed: n8s writes both without a model: the summary is each earlier
+    chat's title and the user's prompts, shortened, with a size limit.
+    As built: each chat's `conversation.md` (prompts and replies, no tool
+    calls) is written again when a chat comes out of it; it names the one
+    before it. The summary holds the last 8 prompts of each chat, 200
+    columns each, 4000 bytes in all (starting values). It replaces point 11's
+    `above.md`. Subject shift does not read the header or the seed's first
+    line, which name other subjects. Tried with a real claude: it read the
+    right file, two chats back.
+
 ## Chats and topics (decided 2026-12-23, nitties 41 and 43)
 
 The words are in the root's Terms. These replace whatever below says
 otherwise.
 
-1. The left pane has two lists. **Recent chats** on top: flat, the last 7
+1. (Recent chats will have one row per conversation: The composer,
+   point 18.) The left pane has two lists. **Recent chats** on top: flat, the last 7
    (a starting value); a chat moves to the top only when the user writes
    in it, never when an agent prints. Below a clear separation, **Chats by
    topic**. A chat shows in both; both rows open the same session; the
