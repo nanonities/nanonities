@@ -235,6 +235,8 @@ nitty 84):
       `t`, so that `r` has one meaning.
     - A clickable `✕` at the top right of the input box closes the chat
       the box names; each open chat's heading in the timeline has one too.
+      The box's status text (chat, harness, state) is on its lower edge
+      (nitty 112; built and merged into main).
     - The line under the input reports the result ("66 closed", "a turn
       is running: again to cut it and close"), whichever side or key asked.
       On a closed chat, `x` or `✕` folds it and gives a new prompt.
@@ -277,7 +279,7 @@ into main in nitty 84):
       `rm -rf` outside the project ran without a question. The always-asked
       list holds only for what claude asks.
     - Decided (nitty 106; built in nitty 107, merged into main; auto mode
-      itself not set yet): auto mode is turned on for this project, and a
+      set in nitty 110): auto mode is turned on for this project, and a
       `PreToolUse` hook for `Bash` (`n8s claude-gate`, `approve::gate`) that
       n8s installs in its claude chats answers "ask" for the always-asked
       commands, so those still come to the queue. It never allows; what it
@@ -287,6 +289,17 @@ into main in nitty 84):
       writes the hook, so `permission_mode = "auto"` is set only after the
       merge, a build and a restart of n8s. Left for later: a question at
       n8s's first start in a project that offers auto mode.
+    - Decided (nitty 110; built in nitty 111, `src/mode.rs`): alt+m, from
+      either pane, turns auto mode on or off for the whole project and saves
+      it as `permission_mode` in `.nanonities/config.toml`; off is written as
+      `"default"`, so it wins over a global `auto`. The status line always
+      shows the mode, `auto` or `asks`. Running claude chats switch at once,
+      in the middle of a turn too: claude 2.1.357 takes a `control_request`
+      `set_permission_mode`, and its `PreToolUse` hook still asks after it.
+      A chat in its own screen, or whose driver is of an older build,
+      switches at its next start, and n8s names it. No chat goes into auto
+      without the `claude-gate` hook in the settings it was started with. pi
+      has no permission mode.
     - Back in a chat that asks (nitty 81): a click on "waits for your
       answer" aims the input at that chat, the timeline shows the model's
       question whole with its options, and going back to the chat scrolls
@@ -337,8 +350,8 @@ Decided (2026-12-24, nitty 98; built in nitty 99 and merged into main, `src/flow
       conversation of its own and the first is shown; when a part stays in
       the session, the chat is not left and nothing is marked.
     - Recent chats: one row per conversation, showing its latest chat, with
-      the most urgent mark of all its chats. Chats by topic still lists
-      every chat; a click scrolls to that part of the flow.
+      the most urgent mark of all its chats. (Chats by topic is removed:
+      Chats and topics, point 8.)
     - During a cut's one-second wait, the line under the input says
       `new context · alt+shift+s stay`, then it goes away.
     - Proposed, built this way: `x` closes the whole conversation; `n8s close`
@@ -399,8 +412,8 @@ merged into main in nitty 108):
 The words are in the root's Terms. These replace whatever below says
 otherwise.
 
-1. (Recent chats will have one row per conversation: The composer,
-   point 18.) The left pane has two lists. **Recent chats** on top: flat, the last 7
+1. (Replaced by point 8: one list, no Chats by topic.) The left pane has
+   two lists. **Recent chats** on top: flat, the last 7
    (a starting value); a chat moves to the top only when the user writes
    in it, never when an agent prints. Below a clear separation, **Chats by
    topic**. A chat shows in both; both rows open the same session; the
@@ -440,13 +453,51 @@ otherwise.
    one renames a topic.
 7. The old word goes: `n8s channel` becomes `n8s topic`, and
    `nanonities/channels/` becomes `nanonities/topics/`.
+8. Decided (2026-12-24, nitties 113 and 114; built in nitty 115 on branch
+   `w-recent-list`, merged): the left pane
+   holds only **Recent chats**, at full height, still 30 columns. The list
+   by topic goes: 18 of 20 topics held one top-level chat. Topics stay
+   underneath, since they decide which shared `AGENTS.md` a chat reads.
+    - Each conversation has two lines, mark and title, then its state in
+      grey, and a blank line after it:
+
+      ```
+      ◆ Recent chats layout
+        asks: which view first?
+      ● Fix the flaky test
+        running · 3 min
+        ● Try it without tmux
+          running · 1 min
+      ✓ Status on lower edge
+        finished · 14:52
+      ```
+    - `◆` only when the last reply ends with a question
+      (`classify::ends_asking`) or the chat asks inside a turn; `✓`, dim,
+      when the turn ended without one. `!` and `●` stay as they are.
+    - Order: the chat the user wrote in last is on top; activity changes
+      only the mark and the second line.
+    - Decided (nitty 113): a conversation that came out of another is
+      indented under it, and the group is placed by the newest line written
+      in any of it. Apart from each other, the two looked unrelated.
+    - Proposed: the list has no limit of 7; it scrolls.
+    - As built, not discussed: "came out of" is the link `from` of a chat
+      marked `apart`, not its place in the tree. A row shows the most urgent
+      mark of its chats (`!`, `●`, `◆`, `✓`, then the rest), and the second
+      line is of the chat that has it. An ended process keeps `◌`, a return
+      `↩`; the second line still says what it asked, or when it finished
+      (local time, a date when not today). The timeline's folded lines use
+      the same marks. An older chat of a conversation has no row: `/` finds
+      it.
+    - Later, not approved for building: a big view of the same list over the
+      whole window, on a key; then a map of which chat came from which, as
+      its second tab.
 
 Built (nitty 43; merged into main): all of the above. Keys: `m` moves the
 selected chat (by topic name or number, empty for a new topic; a reply
 stays with its chat), `r` renames its topic (to become `t`: The composer,
 point 15). The sidebar writes the selected id
 to `.nanonities/selected`. "You wrote" is the file `wrote` in the nitty's
-folder; "waiting for you" is the mark `◆`, the file `waiting`, set by
+folder; "waiting for you" is the mark `◆` or `✓` (point 8), the file `waiting`, set by
 claude's `Stop` hook and pi's `agent_end`. A permission prompt or
 a question inside a turn, on claude's own screen, shows `◆` too (built in
 nitty 62): claude's `PermissionRequest`
@@ -1010,6 +1061,8 @@ that n8s drives, `cargo test` needs the `N8S_*` variables unset: with
 - `src/clock.rs`: UTC dates and times without a date crate.
 - `src/approve.rs`: which permissions n8s answers
   itself: the kinds of command, the always-asked list, the approvals file.
+- `src/mode.rs`: alt+m: the mode in the project's configuration, comments
+  kept, and the running chats told.
 - `src/config.rs`: the layers and their merging; `focus_key`;
   `N8S_CONFIG` names the global file.
 - `src/classify.rs`: the verdict, the window, the cosine of
@@ -1080,8 +1133,8 @@ Decided (2026-12-21):
      point 9). A closed nitty or a proposal shows a card (title, seed or
      return) with the same prompt: writing reopens or starts it (Closing
      point 2). A card is created only when its nitty is selected.
-   - The sidebar: the two lists of Chats and topics, in a fixed order.
-     Marks: `○` proposal, `●` running, `◌` ended, `↩` return written,
+   - The sidebar: the list of Chats and topics, point 8.
+     Marks: `○` proposal, `●` running, `◆` asks, `✓` finished, `◌` ended, `↩` return written,
      grey for closed. A key hint line at the bottom, where an input
      opens when needed. It rereads the store and tmux every second and
      holds no state of its own.
