@@ -52,8 +52,6 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-/// In `.nanonities/` while the map is on.
-const MAP: &str = "map";
 const REFRESH: Duration = Duration::from_secs(1);
 /// Under the input while a cut waits.
 const CUT: &str = "new context · alt+shift+s stay";
@@ -509,13 +507,13 @@ impl Home {
         self.map.nodes = self.known.values().map(|k| node(&k.nitty)).collect();
     }
 
-    /// Shows or hides the map; the next start finds it as it is left.
-    fn toggle_map(&mut self, store: &Store) -> Result<()> {
-        let file = store.dir().join(MAP);
-        self.map.on = !self.map.on;
-        self.status = if self.map.on && !self.tall { "the map is on, and shows when the window is higher".into() } else { String::new() };
-        if self.map.on { fs::write(file, "")? } else { fs::remove_file(file)? }
-        Ok(())
+    /// The map as the store has it: the left pane turns it on and off too.
+    fn follow_map(&mut self, store: &Store) {
+        let on = map::is_on(store);
+        if on != self.map.on {
+            self.map.on = on;
+            self.status = if on && !self.tall { "the map is on, and shows when the window is higher".into() } else { String::new() };
+        }
     }
 
     /// The chats written in or chosen since a start.
@@ -1199,7 +1197,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut home = Home { editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), &default, false), ..Home::default() };
     home.app.follow = true;
     home.app.accordion = true;
-    home.map.on = ctx.store.dir().join(MAP).exists();
+    home.map.on = map::is_on(&ctx.store);
     home.editor.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut reader = Reader::default();
     reader.commands = true;
@@ -1260,6 +1258,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 }
             };
         }
+        home.follow_map(&ctx.store);
         terminal.draw(|f| home.draw(f, (&default, second)))?;
         let before = home.editor.text();
         let mut wait = TICK;
@@ -1311,7 +1310,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     home.mode = ctx.launch_settings()?.permission_mode;
                     Ok(())
                 }),
-                Act::Map => home.toggle_map(&ctx.store),
+                Act::Map => map::toggle(&ctx.store).map(|_| home.follow_map(&ctx.store)),
                 Act::Close(id) => {
                     if closing.as_ref().is_none_or(JoinHandle::is_finished) {
                         closing = Some(close(&ctx.store, id));
@@ -1939,8 +1938,8 @@ mod tests {
         };
         assert!(!tall(&mut h)[0].contains("MAP"));
         let store = Store { root: d.path().to_path_buf() };
-        h.toggle_map(&store).unwrap();
-        assert!(store.dir().join(MAP).exists());
+        assert!(map::toggle(&store).unwrap() && map::is_on(&store));
+        h.follow_map(&store);
         // Hidden by a start, a chat is still on the map; a click brings it in.
         h.begin();
         h.poll(true);
@@ -1957,8 +1956,9 @@ mod tests {
         assert!(y > 2 && h.cross(68, y).is_some() && h.cross(68, y - 3).is_none(), "{s:?}");
         assert_eq!(click(&mut h, 5, y), Act::Aim(3), "the heading aims at the latest");
         assert!(!screen(&mut h).contains("MAP"), "too low");
-        h.toggle_map(&store).unwrap();
-        assert!(!store.dir().join(MAP).exists() && !tall(&mut h)[0].contains("MAP"));
+        assert!(!map::toggle(&store).unwrap() && !map::is_on(&store));
+        h.follow_map(&store);
+        assert!(!tall(&mut h)[0].contains("MAP"));
     }
 
     #[test]

@@ -77,6 +77,16 @@ fn chats_run_headless_under_one_input() {
     t.type_line(&home, "go on").unwrap();
     sees(&env, "you said go on");
 
+    // The button beside the first heading turns the map on and off.
+    let side = |text: &str| t.capture(&ws.sidebar).unwrap().lines().any(|l| l.contains(" CHATS") && l.contains(text));
+    wait_for("the map's button", || side("map ○─"));
+    t.literal(&ws.sidebar, "\x1b[<0;26;2M").unwrap();
+    sees(&env, "alt+shift+m hides");
+    wait_for("the button on", || side("map ─●"));
+    t.literal(&ws.sidebar, "\x1b[<0;26;2M").unwrap();
+    wait_for("the map gone", || !screen(&env).contains("alt+shift+m hides"));
+    wait_for("the button off", || side("map ○─"));
+
     // A slash command it knows goes through, another does not.
     t.type_line(&home, "/context").unwrap();
     sees(&env, "you said /context");
