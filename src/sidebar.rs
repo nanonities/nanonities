@@ -106,7 +106,8 @@ impl Item {
             _ if self.waiting => match &self.question {
                 Some(q) => format!("asks: {q}"),
                 None if self.asks => "waits for your answer".into(),
-                None if self.since == 0 => "waiting for you".into(),
+                None if self.since == 0 && self.run == Run::Running => "waiting for you".into(),
+                None if self.since == 0 => "stopped".into(),
                 None => format!("finished · {}", crate::clock::local(self.since, now)),
             },
             (State::Open, Run::Running) => match now.saturating_sub(self.since) {
@@ -128,7 +129,7 @@ impl Item {
             State::Proposed => true,
             State::Closed => false,
             // As in `says`: a turn that ended without a question is finished.
-            State::Open if self.waiting => self.asks || self.question.is_some() || self.since == 0,
+            State::Open if self.waiting => self.asks || self.question.is_some() || (self.since == 0 && self.run == Run::Running),
             State::Open => self.run == Run::Running,
         }
     }
@@ -1425,7 +1426,7 @@ mod tests {
         // It asks, and still does when its process ended.
         (rows[3].question, rows[3].run) = (Some("red?".into()), Run::Ended);
         // "waiting for you": no turn ended.
-        (rows[4].waiting, rows[4].run) = (true, Run::Ended);
+        rows[4].waiting = true;
         (rows[5].state, rows[5].run) = (State::Proposed, Run::None);
         done(&mut rows[7]);
         rows[7].asks = true;
@@ -1436,6 +1437,24 @@ mod tests {
         assert_eq!(split(&rows)[1], [1, 2]);
         rows[0].waiting = false;
         assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
+        // Resumed, then its process ended: it waits for nothing.
+        rows[4].run = Run::Ended;
+        assert_eq!(split(&rows), [vec![1, 4, 6, 7, 8], vec![2, 5]]);
+    }
+
+    #[test]
+    fn a_stopped_older_chat_does_not_speak_for_its_conversation() {
+        // 1 still asks and 2 was resumed; both stopped. 3, the latest, closed.
+        let mut rows = vec![item(1, None, 1, State::Open, 10), item(2, None, 1, State::Open, 20), item(3, None, 1, State::Closed, 30)];
+        for r in &mut rows {
+            r.flow = 1;
+        }
+        for r in &mut rows[..2] {
+            (r.waiting, r.run) = (true, Run::Ended);
+        }
+        rows[0].question = Some("red?".into());
+        assert!(sections(&rows)[0].is_empty());
+        assert_eq!(screen(&mut App::default(), &rows, 12)[4].trim_end(), "   closed");
     }
 
     #[test]
@@ -1496,6 +1515,9 @@ mod tests {
         assert_eq!(i.says(now), format!("finished · {}", crate::clock::local(now - 7300, now)));
         i.since = 0;
         assert_eq!(i.says(now), "waiting for you", "no turn ended");
+        i.run = Run::Ended;
+        assert_eq!(i.says(now), "stopped");
+        i.run = Run::Running;
         i.question = Some("which view first?".into());
         assert_eq!(i.says(now), "asks: which view first?");
         // Its process ended: the question is still there.
