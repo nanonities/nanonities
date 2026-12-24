@@ -39,7 +39,7 @@ fn select(env: &Env, title: &str) {
         let text = screen(env, &side);
         // A row has its mark after the cursor's column and its indent.
         let row = |l: &&str| l.trim_start_matches(['›', ' ']).chars().next().is_some_and(|c| !c.is_alphanumeric()) || l.starts_with('›');
-        let rows: Vec<&str> = text.lines().skip_while(|l| *l != " RECENT CHATS").skip(1).filter(row).collect();
+        let rows: Vec<&str> = text.lines().skip_while(|l| !l.starts_with(" RECENT CHATS")).skip(1).filter(row).collect();
         let at = rows.iter().position(|l| l.starts_with('›'))?;
         let to = rows.iter().position(|l| l.contains(title))?;
         Some((at, to))
