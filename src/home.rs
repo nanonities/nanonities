@@ -558,7 +558,8 @@ impl Home {
     }
 
     /// Yes to all that this chat asks until its turn ends, or that every
-    /// chat running now does. What is always asked still is.
+    /// chat running now does. The one on screen gets its yes too, even if it is
+    /// always asked: it was asked. The next such one is asked again.
     fn auto(&mut self, all: bool, now: Instant) -> Act {
         if self.permission().is_none() {
             return Act::None;
@@ -566,13 +567,8 @@ impl Home {
         let Some(key) = self.current(now) else { return Act::None };
         let running = self.known.iter().filter(|(id, k)| **id == key.0 || (all && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
         let mut out: Vec<(u32, Request)> = running.map(|(id, _)| (*id, Request::Auto(true))).collect();
-        match self.permission().and_then(|(_, a)| a.always_asked.clone()) {
-            Some(why) => self.status = format!("auto-yes is on; this one still needs alt+y or alt+n: {why}"),
-            None => {
-                out.push((key.0, Request::Answer { id: key.1.clone(), answer: Answer::Allow }));
-                self.settle(key, now);
-            }
-        }
+        out.push((key.0, Request::Answer { id: key.1.clone(), answer: Answer::Allow }));
+        self.settle(key, now);
         Act::Tell(out)
     }
 
@@ -835,7 +831,7 @@ impl Home {
         }
         let mut offer = |text: String, hit: Hit| out.extend(whole(&text, width).into_iter().map(|l| (Line::from(l).cyan(), Some(hit.clone()))));
         offer("  alt+y  yes, this time".into(), Hit::Answer(Answer::Allow));
-        let (what, others) = (if a.always_asked.is_some() { "all else" } else { "all" }, self.known.iter().any(|(i, k)| *i != id && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
+        let (what, others) = (if a.always_asked.is_some() { "this and all else" } else { "all" }, self.known.iter().any(|(i, k)| *i != id && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
         offer(format!("  alt+a  yes to {what} in {id}, until its turn ends"), Hit::Auto(false));
         if others {
             offer("  alt+shift+a  the same in every chat running now".into(), Hit::Auto(true));
@@ -1551,13 +1547,12 @@ mod tests {
     fn auto_yes_for_one_chat_or_for_all_that_run() {
         let push = Ask { always_asked: Some("git push".into()), ..bash("git push") };
         let (mut h, _d) = asking_three([bash("one"), push, bash("three")]);
-        // On what is always asked, it answers nothing.
+        // What is always asked is on screen: it is answered too.
         let s = screen(&mut h);
-        assert!(s.contains("always asked: git push") && s.contains("yes to all else in 2") && s.contains("alt+shift+a") && !s.contains("alt+g"), "{s}");
-        assert_eq!(press(&mut h, 'a', KeyModifiers::ALT), tell(2, Request::Auto(true)));
-        assert!(screen(&mut h).contains("$ git push") && h.told().contains("auto-yes is on"));
+        assert!(s.contains("always asked: git push") && s.contains("yes to this and all else in 2") && s.contains("alt+shift+a") && !s.contains("alt+g"), "{s}");
         assert_eq!(press(&mut h, 'g', KeyModifiers::ALT), Act::None);
-        press(&mut h, 'n', KeyModifiers::ALT);
+        assert_eq!(press(&mut h, 'a', KeyModifiers::ALT), Act::Tell(vec![(2, Request::Auto(true)), allow(2)]));
+        assert!(!screen(&mut h).contains("$ git push"), "the next one comes up");
         let later = Instant::now() + SEEN * 3;
         h.known.get_mut(&1).unwrap().live.as_mut().unwrap().busy = false;
         let act = h.key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::ALT), later);

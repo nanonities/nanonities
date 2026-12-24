@@ -387,10 +387,18 @@ fn chats_run_headless_under_one_input() {
     wait_for("an answer without asking", || allowed(4) == 2);
     // Taken out of the list, it is asked again; auto-yes ends with the turn.
     approve::remove(store, "touch …").unwrap();
-    for n in [3, 4] {
+    // The second time with the keyboard in the left pane, after a switch there.
+    let sidebar = t.workspace().unwrap().unwrap().sidebar;
+    for (n, pane) in [(3, &home), (4, &sidebar)] {
         make();
-        press("M-a");
+        sees(&env, "! 4 wants to run a command. Allow it?");
+        run::show(ctx, 1, false).unwrap();
+        sees(&env, "→ 1 ·");
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        t.keys(pane, &["M-a"]).unwrap();
         wait_for("the answer", || allowed(4) == n);
+        run::show(ctx, 4, true).unwrap();
+        sees(&env, "→ 4 ·");
     }
     assert!(!lines(store, 4).iter().any(|l| l.contains("updatedPermissions")), "no rule in claude's settings");
 
