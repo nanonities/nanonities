@@ -216,6 +216,65 @@ fn a_claude_nitty_over_budget_hands_off() {
     assert!(ctx.tmux.live().unwrap().contains_key(&1), "the parent stays open");
 }
 
+/// Runs one of claude's tool hooks for nitty 1, as claude does.
+fn tool_hook(env: &Env, sub: &str, call: serde_json::Value) -> String {
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_n8s"))
+        .arg(sub)
+        .env("N8S_NITTY", "1")
+        .env("N8S_RETURN", env.ctx.store.get(1).unwrap().file("return.md"))
+        .env("N8S_CONFIG", env.dir.path().join("config.toml"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(call.to_string().as_bytes()).unwrap();
+    String::from_utf8(child.wait_with_output().unwrap().stdout).unwrap()
+}
+
+#[test]
+fn a_long_turn_is_handed_over_by_itself() {
+    let Some(env) = common::setup() else { return };
+    let ctx = &env.ctx;
+    let store = &ctx.store;
+    run::workspace(ctx).unwrap();
+    let n = store.create(None, "A build", "build the parser").unwrap();
+    run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
+    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    let n = store.get(1).unwrap();
+    let _ = fs::remove_file(n.file("waiting"));
+    let path = env.dir.path().join("t.jsonl");
+    let mut t = String::new();
+    let mut after = |tokens: u64, extra: serde_json::Value| {
+        t += &format!("{}\n", serde_json::json!({"type":"assistant","message":{"id":tokens.to_string(),"model":"claude-opus-5-5","usage":{"input_tokens":tokens}}}));
+        fs::write(&path, &t).unwrap();
+        let mut call = serde_json::json!({"hook_event_name":"PostToolUse","transcript_path":path,"tool_name":"Bash","tool_input":{"command":"ls"}});
+        call.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        tool_hook(&env, "claude-after", call)
+    };
+    let none = serde_json::json!({});
+    let read = serde_json::json!({"tool_name":"Read","tool_input":{"file_path":"/x"}});
+    assert_eq!(after(20_000, none.clone()), "");
+    assert_eq!(after(121_000, serde_json::json!({"agent_id":"a"})), "", "a subagent's call");
+    let asked = after(122_000, none.clone());
+    assert!(asked.contains("[n8s relay]") && asked.contains("handoff.md") && asked.contains("additionalContext"), "{asked}");
+    assert_eq!(after(130_000, none.clone()), "", "asked once");
+    assert_eq!(tool_hook(&env, "claude-before", read.clone()), "");
+    assert_eq!(after(151_000, none), "");
+    assert!(tool_hook(&env, "claude-before", read).contains("\"deny\""));
+
+    // The turn ends with the handoff: the child opens, with no line typed.
+    fs::write(n.file(shift::HANDOFF), "The lexer is done.\n\n## Next\n\nThe tests.").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(store.get(2).is_err(), "the turn still runs");
+    fs::write(n.file("waiting"), "").unwrap();
+    wait_for("the child started", || store.get(2).is_ok_and(|c| c.meta.harness.is_some()));
+    let child = store.get(2).unwrap();
+    assert_eq!((child.parent(), child.meta.from), (Some(1), Some(1)));
+    assert!(child.seed.contains("The lexer is done.") && child.seed.ends_with("The tests."), "{}", child.seed);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    assert!(store.get(3).is_err(), "handed over once");
+}
+
 /// Claude's transcript of nitty 1, over the budget or not: a question of the
 /// user, then `reply`.
 fn transcript_of_1(env: &Env, reply: &str, tokens: u64) -> std::path::PathBuf {

@@ -93,11 +93,18 @@ impl ClaudeCfg {
 pub struct BudgetCfg {
     pub warn: Option<u64>,
     pub cut: Option<u64>,
+    /// The relay (`relay.rs`): inside a turn, the handoff is asked for at
+    /// `relay` tokens and every other tool refused at `stop`. 0: off.
+    pub relay: Option<u64>,
+    pub stop: Option<u64>,
 }
 
 impl BudgetCfg {
     pub const WARN: u64 = 70_000;
     pub const CUT: u64 = 100_000;
+    /// Replayed on 37 sessions (nitty 135): a lower relay costs more than it saves.
+    pub const RELAY: u64 = 120_000;
+    pub const STOP: u64 = 150_000;
 }
 
 /// When the harness process of an idle chat ends (`idle.rs`). An idle claude
@@ -246,6 +253,8 @@ impl Layer {
         self.shift.split_below = top.shift.split_below.or(self.shift.split_below);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
+        self.budget.relay = top.budget.relay.or(self.budget.relay);
+        self.budget.stop = top.budget.stop.or(self.budget.stop);
         self.idle.after = top.idle.after.or(self.idle.after);
         self.idle.cap = top.idle.cap.or(self.idle.cap);
         self.idle.quiet = top.idle.quiet.or(self.idle.quiet);
@@ -277,6 +286,9 @@ pub struct Settings {
     /// Tokens of context: the row's warning, and the budget cut.
     pub budget_warn: u64,
     pub budget_cut: u64,
+    /// The same inside a turn: the handoff is asked for, then tools are refused.
+    pub budget_relay: u64,
+    pub budget_stop: u64,
     pub idle: crate::idle::Limits,
     pub connectors: bool,
     /// Tools a claude session does not get.
@@ -333,6 +345,8 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         split_below: merged.shift.split_below(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
+        budget_relay: merged.budget.relay.unwrap_or(BudgetCfg::RELAY),
+        budget_stop: merged.budget.stop.unwrap_or(BudgetCfg::STOP),
         idle: (&merged.idle).into(),
         connectors: merged.claude.connectors.unwrap_or(false),
         without: merged.claude.without.unwrap_or_else(|| ClaudeCfg::WITHOUT.map(String::from).to_vec()),
@@ -411,6 +425,9 @@ mod tests {
         assert_eq!((s.budget_warn, s.budget_cut), (BudgetCfg::WARN, BudgetCfg::CUT));
         let s = resolve([layer("[budget]\nwarn = 40_000\ncut = 60_000"), layer("[budget]\ncut = 0")]);
         assert_eq!((s.budget_warn, s.budget_cut), (40_000, 0));
+        assert_eq!((s.budget_relay, s.budget_stop), (BudgetCfg::RELAY, BudgetCfg::STOP));
+        let s = resolve([layer("[budget]\nrelay = 40_000\nstop = 50_000"), layer("[budget]\nstop = 0")]);
+        assert_eq!((s.budget_relay, s.budget_stop), (40_000, 0));
     }
 
     #[test]

@@ -120,7 +120,7 @@ fn due(secs: u64, live: usize, l: Limits) -> bool {
 fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
     let n = ctx.store.get(id)?;
     let held = [SHIFT, PASS, HANDOFF_WAIT].iter().any(|f| n.file(f).exists());
-    if n.meta.state != State::Open || !n.file(WAITING).exists() || held || crate::closing::builds_ready(&ctx.store)?.contains(&id) {
+    if n.meta.state != State::Open || !n.file(WAITING).exists() || held || crate::relay::is_ready(&n) || crate::closing::builds_ready(&ctx.store)?.contains(&id) {
         return Ok(None);
     }
     let Some(ws) = ctx.tmux.workspace()? else { return Ok(None) };

@@ -114,6 +114,13 @@ enum Cmd {
     /// asked in auto mode too.
     #[command(hide = true)]
     ClaudeGate,
+    /// Claude's PreToolUse hook for every tool: refused when the context is
+    /// past the relay's second limit.
+    #[command(hide = true)]
+    ClaudeBefore,
+    /// Claude's hook after every tool: the relay's request for a handoff.
+    #[command(hide = true)]
+    ClaudeAfter,
     /// After a session's own file edit: a watched file's edit is not noted
     /// back to it. The tool call is JSON on stdin; the nitty is `N8S_NITTY`.
     #[command(hide = true)]
@@ -338,6 +345,26 @@ fn main() -> Result<()> {
             let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
             if let Some(json) = nanonities::approve::gate(&raw, Store::find(&from).ok().as_ref().map(|s| s.root.as_path())) {
                 println!("{json}");
+            }
+        }
+        Cmd::ClaudeBefore => {
+            let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            if let Some(json) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| nanonities::relay::before_tool(p.parent()?, &raw)) {
+                println!("{json}");
+            }
+        }
+        Cmd::ClaudeAfter => {
+            // Never fails the turn: at worst it is not handed over.
+            let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            let out = (|| -> Result<Option<String>> {
+                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else { return Ok(None) };
+                let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+                nanonities::relay::after_tool(&Ctx::new(Store::find(&from)?)?, id, &raw)
+            })();
+            match out {
+                Ok(Some(json)) => println!("{json}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("n8s: {e:#}"),
             }
         }
         Cmd::Edited => {
