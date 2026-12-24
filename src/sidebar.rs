@@ -1023,7 +1023,12 @@ pub fn find_topic(topics: &Topics, all: &[crate::nitty::Nitty], text: &str) -> O
 fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
     match action {
         Action::None => {}
-        Action::Show(id) => drop(run::show(ctx, id, true)?),
+        // First the time: the timeline reads it once it sees the choice. The
+        // arrows only step, as Alt+Shift+↑/↓ there, and leave no time.
+        Action::Show(id) => {
+            ctx.store.opened(id)?;
+            run::show(ctx, id, true)?;
+        }
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
         Action::Answer(key) => {
             if headless::in_main(ctx)?

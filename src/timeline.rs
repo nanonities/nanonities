@@ -15,7 +15,8 @@
 //!
 //! With `headless` on, `home.rs` draws the same scroll as an accordion (The
 //! composer, point 12): a conversation that is not open is one line, and a
-//! scroll bar stands on the right edge.
+//! scroll bar stands on the right edge. There the conversations stand by when
+//! the user last opened them (point 21).
 
 use crate::flow::Flows;
 use crate::sidebar::urgency;
@@ -337,6 +338,9 @@ pub struct App {
     /// Conversations fold to one line; those in `open` do not.
     pub accordion: bool,
     pub open: BTreeSet<u32>,
+    /// When the user last opened each chat or wrote in it ([`Nitty::last_open`]);
+    /// one that is not here counts from its last line.
+    pub opened: BTreeMap<u32, String>,
     pub rows: Vec<Row>,
     bodies: Bodies,
     width: usize,
@@ -381,8 +385,8 @@ impl App {
         self.all_blocks().into_iter().filter(|b| !self.hidden(b[0].0)).collect()
     }
 
-    /// The conversations, by the last line the user wrote in them: the turns
-    /// of all their chats, in the order of the user's lines.
+    /// The conversations, by when the user last opened them or wrote in them:
+    /// the turns of all their chats, in the order of the user's lines.
     fn all_blocks(&self) -> Vec<Vec<Key>> {
         let mut all: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
         for (id, turns) in self.turns.iter().filter(|(id, _)| self.chats.contains_key(id)) {
@@ -393,11 +397,19 @@ impl App {
         for block in &mut out {
             block.sort_by(|a, b| at(a).cmp(at(b)));
         }
-        out.sort_by(|a, b| {
-            let (a, b) = (&a[a.len() - 1], &b[b.len() - 1]);
-            (at(a), a.0).cmp(&(at(b), b.0))
-        });
+        let last = |b: &[Key]| {
+            let end = b[b.len() - 1];
+            let time = |k: &Key| self.opened.get(&k.0).map_or(at(k), String::as_str);
+            (b.iter().map(time).max().unwrap_or_default().to_string(), end.0)
+        };
+        out.sort_by_cached_key(|b| last(b));
         out
+    }
+
+    /// The user opened a chat just now, or writes in it: its conversation
+    /// goes to the bottom with the next layout.
+    pub(crate) fn touch(&mut self, id: u32) {
+        self.opened.insert(id, crate::clock::now_ms());
     }
 
     /// The conversation of `id` as one chat, for its folded line: the chat
@@ -553,10 +565,11 @@ impl App {
             // Its conversation folded.
             self.top = at;
         }
-        // The user wrote somewhere: that is where they look.
+        // The user wrote somewhere: that is where they look. Not when it is
+        // folded: they went elsewhere since.
         if last != self.last {
             self.last = last;
-            self.follow = true;
+            self.follow |= last.is_some_and(|k| self.is_open(k.0));
         }
     }
 
@@ -586,27 +599,31 @@ impl App {
         }
     }
 
+    /// Whether the folded line of a conversation is there.
+    pub(crate) fn folded_at(&self, y: u16) -> bool {
+        usize::from(y) < self.height && self.rows.get(self.top + usize::from(y)).is_some_and(|r| r.kind == Kind::Folded)
+    }
+
     /// The chat to give the keyboard to, if the click was on its divider or
-    /// its folded line, which opens where it is. In the accordion every other
-    /// chat folds, and what was clicked stays under the mouse if it can.
+    /// its folded line. In the accordion every other chat folds. A folded line
+    /// opens at the bottom, where the view follows it; a heading stays under
+    /// the mouse if it can.
     pub fn click(&mut self, y: u16) -> Option<u32> {
         let at = self.top + usize::from(y);
         let row = self.rows.get(at).filter(|_| usize::from(y) < self.height)?;
         let (id, kind) = (row.key.0, row.kind);
         match kind {
             Kind::Divider | Kind::Asks | Kind::Folded => {
-                if self.accordion && (kind == Kind::Folded || self.open.len() > 1) {
-                    // Its conversation's first row: a folded line has the
-                    // latest chat's id, the heading the first one's.
+                if kind == Kind::Folded {
+                    self.touch(id);
+                    self.fold_all_but(Some(id));
+                    self.follow = true;
+                } else if self.accordion && self.open.len() > 1 {
                     let first = |a: &App| a.rows.iter().position(|r| a.flows.together(r.key.0, id)).unwrap_or(0);
                     let into = at - first(self);
                     self.fold_all_but(Some(id));
-                    // A folded line becomes the heading, under an empty line.
-                    let now = first(self) + if kind == Kind::Folded { 1 } else { into };
-                    self.top = now.saturating_sub(usize::from(y)).min(self.end());
-                    // An opened chat is not carried away by the end of the
-                    // scroll moving down.
-                    self.follow = kind != Kind::Folded && self.top >= self.end();
+                    self.top = (first(self) + into).saturating_sub(usize::from(y)).min(self.end());
+                    self.follow = self.top >= self.end();
                 }
                 // The heading is the conversation's: where its next line goes.
                 if kind == Kind::Divider {
@@ -908,8 +925,9 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
+    /// `at` is before any real time, so that opening a chat now is later.
     fn turn(at: &str, prompt: &str, reply: &str) -> Turn {
-        Turn { at: at.into(), prompt: prompt.into(), entries: vec![Entry::Assistant(reply.into())] }
+        Turn { at: format!("1{at}"), prompt: prompt.into(), entries: vec![Entry::Assistant(reply.into())] }
     }
 
     fn chat(title: &str, running: bool) -> Chat {
@@ -977,7 +995,7 @@ mod tests {
     }
 
     #[test]
-    fn a_folded_chat_is_one_line_that_a_click_opens_in_place() {
+    fn a_folded_chat_is_one_line_that_a_click_opens_at_the_bottom() {
         let long = "many words\nof a prompt that goes on and on";
         let mut a = accordion(vec![(1, vec![turn("T1", long, "A"), turn("T2", "b", "B")]), (2, vec![turn("T3", "c", "C")]), (3, vec![turn("T4", "d", "D")])], &[3]);
         a.chats.get_mut(&2).unwrap().doing = Doing::Asks;
@@ -988,40 +1006,66 @@ mod tests {
         assert_eq!(t[1], "! 2 · c            waits for your answer");
         assert!(t[2].starts_with("── 3 ·"), "{t:?}");
         assert_eq!(a.rows[2].line().to_string(), "", "an open chat keeps its distance");
-        // Opened, its heading is where the line was, and 3 folds.
-        assert_eq!(a.click(1), Some(2));
-        assert_eq!((a.rows[2].kind, a.rows[2].key.0, a.top, a.follow), (Kind::Divider, 2, 0, false));
+        // Opened, it is under 3, which folds.
+        assert_eq!((a.folded_at(1), a.folded_at(4), a.click(1)), (true, false, Some(2)));
+        assert!(text(&a)[1].starts_with("◆ 3 · d"), "{:?}", text(&a));
+        assert_eq!((a.rows[3].kind, a.rows[3].key.0, a.follow), (Kind::Divider, 2, true));
         assert!(text(&a).contains(&"C".to_string()) && !text(&a).contains(&"D".to_string()));
         // The heading ends with its ✕, in columns 37 to 39.
-        assert!(a.rows[2].line().to_string().ends_with("─ ✕ ") && a.rows[2].line().width() == 40, "{}", a.rows[2].line());
-        assert_eq!([(36, 2), (37, 2), (39, 2), (40, 2), (38, 0), (38, 3)].map(|(x, y)| a.cross(x, y)), [None, Some(2), Some(2), None, None, None]);
+        assert!(a.rows[3].line().to_string().ends_with("─ ✕ ") && a.rows[3].line().width() == 40, "{}", a.rows[3].line());
+        assert_eq!([(36, 3), (37, 3), (39, 3), (40, 3), (38, 0), (38, 4)].map(|(x, y)| a.cross(x, y)), [None, Some(2), Some(2), None, None, None]);
         a.fold(2);
-        assert_eq!((a.rows[1].kind, a.rows[1].key.0, a.cross(38, 1)), (Kind::Folded, 2, None));
+        assert_eq!((a.rows[2].kind, a.rows[2].key.0, a.cross(38, 2)), (Kind::Folded, 2, None));
         a.unfold(2);
         // The user writes in 2: the others fold.
         a.fold_all_but(Some(2));
         let t = text(&a);
         assert!(t.contains(&"C".to_string()) && !t.contains(&"D".to_string()), "{t:?}");
-        assert!(t.last().unwrap().starts_with("◆ 3 · d"), "{t:?}");
+        assert!(t[1].starts_with("◆ 3 · d"), "{t:?}");
         a.go_to(1);
         assert!(text(&a).contains(&"of a prompt that goes on and on".to_string()) || text(&a).iter().any(|l| l.contains("goes on")), "open, the whole prompt");
     }
 
     #[test]
-    fn a_clicked_chat_stays_under_the_mouse_when_one_above_folds() {
+    fn a_clicked_heading_stays_under_the_mouse_when_one_above_folds() {
         let long = "x\n".repeat(50);
-        let mut a = accordion(vec![(1, vec![turn("T1", "a", &long)]), (2, vec![turn("T2", "b", &long)]), (3, vec![turn("T3", "c", &long)])], &[1, 3]);
+        let mut a = accordion(vec![(1, vec![turn("T1", "a", &long)]), (2, vec![turn("T2", "b", &long)]), (3, vec![turn("T3", "c", &long)])], &[1, 2]);
         a.layout(40);
         a.height = 10;
         let at = |a: &App, id, kind| a.rows.iter().position(|r| r.key.0 == id && r.kind == kind).unwrap();
-        a.top = at(&a, 2, Kind::Folded) - 1;
-        assert_eq!(a.click(1), Some(2));
-        assert_eq!((a.open.clone(), at(&a, 2, Kind::Divider) - a.top), ([2].into(), 1));
-        // The same on the heading of a chat that is open already.
-        a.unfold(1);
         a.top = at(&a, 2, Kind::Divider) - 1;
         assert_eq!(a.click(1), Some(2));
         assert_eq!((a.open.clone(), at(&a, 2, Kind::Divider) - a.top), ([2].into(), 1));
+        assert!(a.opened.is_empty() && text(&a).last().unwrap().starts_with("◆ 3"), "it was open: it does not move");
+    }
+
+    #[test]
+    fn conversations_stand_by_when_they_were_last_opened() {
+        let mut a = accordion((1..=4).map(|id| (id, vec![turn(&format!("T{id}"), "p", "r")])).collect(), &[]);
+        let order = |a: &App| a.blocks().iter().map(|b| b[0].0).collect::<Vec<_>>();
+        assert_eq!(order(&a), [1, 2, 3, 4], "no saved time: by the last line");
+        // As read from the store: opened, or written in before it was opened.
+        a.opened = [(1, "1T5".to_string()), (3, "1T3".into())].into();
+        a.layout(40);
+        assert_eq!((order(&a), a.last_chat()), (vec![2, 3, 4, 1], Some(1)));
+        // What runs or replies does not move, nor does a line that waited its
+        // turn in the background.
+        a.chats.get_mut(&3).unwrap().doing = Doing::Asks;
+        a.turns.insert(3, Rc::new(vec![turn("T3", "p", "r"), turn("T9", "waited", "r")]));
+        a.follow = false;
+        a.layout(40);
+        assert_eq!((order(&a), a.follow), (vec![2, 3, 4, 1], false));
+        a.touch(2);
+        a.layout(40);
+        assert_eq!(order(&a), [3, 4, 1, 2]);
+        assert!(!a.follow, "it is folded: nobody looks there");
+        // Any chat of a conversation moves all of it.
+        let mut a = one_flow(true, &[], &[]);
+        assert_eq!(order(&a), [9, 1]);
+        a.touch(9);
+        assert_eq!(order(&a), [1, 9]);
+        a.opened.insert(2, "9".into());
+        assert_eq!(order(&a), [9, 1]);
     }
 
     #[test]
@@ -1095,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn a_clicked_conversation_of_several_chats_stays_under_the_mouse() {
+    fn a_clicked_conversation_of_several_chats_opens_at_the_bottom() {
         let mut a = one_flow(true, &[9], &[]);
         a.turns.insert(9, Rc::new(vec![turn("T0", "other", &"x\n".repeat(50))]));
         a.layout(44);
@@ -1104,9 +1148,8 @@ mod tests {
         let at = a.rows.iter().position(|r| r.kind == Kind::Folded).unwrap();
         assert_eq!(a.rows[at].key.0, 3);
         a.top = at - 1;
-        assert_eq!((a.click(1), a.open.clone(), a.follow), (Some(3), [1].into(), false));
-        let row = &a.rows[a.top + 1];
-        assert_eq!((row.kind, row.key.0), (Kind::Divider, 1));
+        assert_eq!((a.click(1), a.open.clone(), a.follow), (Some(3), [1].into(), true));
+        assert_eq!((a.rows[0].kind, a.rows[0].key.0, a.last_chat()), (Kind::Folded, 9, Some(3)));
     }
 
     #[test]
