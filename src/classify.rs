@@ -2,7 +2,8 @@
 //!
 //! The score is the cosine of `minishlab/blink-8M` embeddings: the new
 //! line against the title plus a window of recent user lines. A short
-//! line is not classified. A score under `same_above` offers the cut,
+//! line is not classified. A score under `same_above` (over budget, under
+//! `same_above_over_budget`) offers the cut,
 //! including an unsure one, unless the line answers the session's last
 //! reply: by a point's number, by a yes or no to its question, or by a
 //! score of `answer_above` against one of its lines. The numbers are
@@ -29,12 +30,14 @@ pub enum Verdict {
 }
 
 /// `score` is the cosine, or none when there is nothing to compare with.
-pub fn verdict(message: &str, context: &str, score: Option<f32>, cfg: &ShiftCfg) -> Verdict {
+/// `over`: the context is over budget, where the same subject takes more.
+pub fn verdict(message: &str, context: &str, score: Option<f32>, over: bool, cfg: &ShiftCfg) -> Verdict {
     if words(message) < cfg.min_words() || context.trim().is_empty() {
         return Verdict::Same;
     }
+    let above = if over { cfg.same_above_over_budget() } else { cfg.same_above() };
     match score {
-        Some(s) if s >= cfg.same_above() => Verdict::Same,
+        Some(s) if s >= above => Verdict::Same,
         Some(_) => Verdict::Shift,
         None => Verdict::Same,
     }
@@ -144,6 +147,13 @@ fn asks(reply: &str) -> bool {
     reply.split_whitespace().any(|w| w.trim_end_matches(['*', '_', ')', '"', '\'', '`']).ends_with('?'))
 }
 
+/// Whether `reply` ends with a question: one in its last paragraph.
+pub fn ends_asking(reply: &str) -> bool {
+    let lines: Vec<&str> = reply.trim().lines().collect();
+    let start = lines.iter().rposition(|l| l.trim().is_empty()).map_or(0, |i| i + 1);
+    asks(&lines[start..].join("\n"))
+}
+
 /// The best cosine of `message` against the lines of `reply`, one by one:
 /// a long reply as a whole blurs the line that was answered. Lines under
 /// `min_words` are left out; 0 when none is left.
@@ -250,16 +260,40 @@ mod tests {
 
     #[test]
     fn a_short_line_or_an_empty_context_stays() {
-        assert_eq!(verdict("ok go on", "a long subject", Some(0.0), &cfg()), Verdict::Same);
-        assert_eq!(verdict("please rewrite the whole parser now", "  ", Some(0.0), &cfg()), Verdict::Same);
+        assert_eq!(verdict("ok go on", "a long subject", Some(0.0), false, &cfg()), Verdict::Same);
+        assert_eq!(verdict("please rewrite the whole parser now", "  ", Some(0.0), false, &cfg()), Verdict::Same);
     }
 
     #[test]
     fn under_the_score_shifts_and_over_it_stays() {
         let msg = "please rewrite the whole parser now";
-        assert_eq!(verdict(msg, "the parser", Some(0.2), &cfg()), Verdict::Shift);
-        assert_eq!(verdict(msg, "the parser", Some(0.9), &cfg()), Verdict::Same);
-        assert_eq!(verdict(msg, "the parser", None, &cfg()), Verdict::Same);
+        assert_eq!(verdict(msg, "the parser", Some(0.2), false, &cfg()), Verdict::Shift);
+        assert_eq!(verdict(msg, "the parser", Some(0.9), false, &cfg()), Verdict::Same);
+        assert_eq!(verdict(msg, "the parser", None, false, &cfg()), Verdict::Same);
+    }
+
+    #[test]
+    fn over_budget_the_same_subject_takes_a_higher_score() {
+        let of = |score, over| verdict("please rewrite the whole parser now", "the parser", Some(score), over, &cfg());
+        for (score, under, over) in [
+            (0.34, Verdict::Shift, Verdict::Shift),
+            (0.37, Verdict::Same, Verdict::Shift),
+            (0.54, Verdict::Same, Verdict::Shift),
+            (0.55, Verdict::Same, Verdict::Same),
+        ] {
+            assert_eq!((of(score, false), of(score, true)), (under, over), "{score}");
+        }
+        assert_eq!(verdict("ok go on", "the parser", Some(0.0), true, &cfg()), Verdict::Same);
+    }
+
+    #[test]
+    fn a_reply_ends_asking_only_in_its_last_paragraph() {
+        for r in ["Done.\n\nShall I commit it?", "**Shall I build it: x?**\n", "Built.\n \nCommit and merge? It is on `w-x`.", "Which?\n1. a\n2. b"] {
+            assert!(ends_asking(r), "{r}");
+        }
+        for r in ["", "Why did it fail? The lock.\n\nIt is fixed now.", "See https://a.b/c?d=1 for more."] {
+            assert!(!ends_asking(r), "{r}");
+        }
     }
 
     #[test]

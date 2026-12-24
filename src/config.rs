@@ -106,6 +106,9 @@ impl IdleCfg {
 pub struct ShiftCfg {
     pub min_words: Option<usize>,
     pub same_above: Option<f32>,
+    /// The same, once the context is over budget: the session is left
+    /// anyway, so a wrong cut costs only the handoff.
+    pub same_above_over_budget: Option<f32>,
     pub window: Option<usize>,
     /// A new subject goes under a nitty of the tree only when it is
     /// at least this similar; else it opens at the top.
@@ -124,7 +127,7 @@ pub struct ShiftCfg {
 
 impl Default for ShiftCfg {
     fn default() -> Self {
-        Self { min_words: None, same_above: None, window: None, place_above: None, join_above: None, answer_above: None, split_below: None }
+        Self { min_words: None, same_above: None, same_above_over_budget: None, window: None, place_above: None, join_above: None, answer_above: None, split_below: None }
     }
 }
 
@@ -134,6 +137,8 @@ impl ShiftCfg {
     /// lines of their own session, real changes of subject included, and
     /// keeps 12% of the lines of another session of the project.
     pub const SAME_ABOVE: f32 = 0.35;
+    /// Decided from one case (nitty 104): a new subject that scored 0.37.
+    pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.55;
     pub const WINDOW: usize = 8;
     /// 7% of the lines of other projects still find a parent (nitty 62).
     pub const PLACE_ABOVE: f32 = 0.45;
@@ -155,6 +160,10 @@ impl ShiftCfg {
 
     pub fn same_above(&self) -> f32 {
         self.same_above.unwrap_or(Self::SAME_ABOVE)
+    }
+
+    pub fn same_above_over_budget(&self) -> f32 {
+        self.same_above_over_budget.unwrap_or(Self::SAME_ABOVE_OVER_BUDGET)
     }
 
     pub fn window(&self) -> usize {
@@ -206,6 +215,7 @@ impl Layer {
         self.commands.extend(top.commands);
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
+        self.shift.same_above_over_budget = top.shift.same_above_over_budget.or(self.shift.same_above_over_budget);
         self.shift.window = top.shift.window.or(self.shift.window);
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
         self.shift.join_above = top.shift.join_above.or(self.shift.join_above);
@@ -233,6 +243,7 @@ pub struct Settings {
     pub permission_mode: Option<String>,
     pub min_words: usize,
     pub same_above: f32,
+    pub same_above_over_budget: f32,
     pub window: usize,
     pub place_above: f32,
     pub join_above: f32,
@@ -286,6 +297,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         permission_mode: merged.permission_mode,
         min_words: merged.shift.min_words(),
         same_above: merged.shift.same_above(),
+        same_above_over_budget: merged.shift.same_above_over_budget(),
         window: merged.shift.window(),
         place_above: merged.shift.place_above(),
         join_above: merged.shift.join_above(),
@@ -376,6 +388,13 @@ mod tests {
         assert_eq!(resolve([]).answer_above, ShiftCfg::ANSWER_ABOVE);
         let s = resolve([layer("[shift]\nanswer_above = 0.3"), layer("[shift]\nwindow = 4")]);
         assert_eq!((s.answer_above, s.window), (0.3, 4));
+    }
+
+    #[test]
+    fn over_budget_the_same_subject_has_its_own_score() {
+        assert_eq!(resolve([]).same_above_over_budget, ShiftCfg::SAME_ABOVE_OVER_BUDGET);
+        let s = resolve([layer("[shift]\nsame_above_over_budget = 0.6"), layer("[shift]\nsame_above = 0.3")]);
+        assert_eq!((s.same_above_over_budget, s.same_above), (0.6, 0.3));
     }
 
     #[test]

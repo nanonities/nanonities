@@ -1,7 +1,8 @@
 //! Conversations (The composer, points 18 and 19): the chats whose lines
 //! were typed one after the other, whatever their place in the tree. A chat
 //! knows the one its line was typed in (`from`); chats linked this way are
-//! one conversation, named by its first chat's id.
+//! one conversation, named by its first chat's id. A chat marked `apart`
+//! starts another one: the chat it came from still waits for an answer.
 //!
 //! A new chat starts with what the user wrote in the ones before it, and
 //! with the paths of their conversations, written as Markdown when it is
@@ -54,7 +55,7 @@ impl Flows {
         let mut out = Flows::default();
         let mut wrote: BTreeMap<u32, u64> = BTreeMap::new();
         for n in all {
-            let first = from(n).and_then(|f| out.first.get(&f).copied()).unwrap_or(n.id);
+            let first = from(n).filter(|_| !n.meta.apart).and_then(|f| out.first.get(&f).copied()).unwrap_or(n.id);
             out.first.insert(n.id, first);
             let at = n.last_write();
             if wrote.get(&first).is_none_or(|w| at >= *w) {
@@ -137,7 +138,8 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
     if chain.is_empty() {
         return String::new();
     }
-    let mut out = String::from("This chat goes on from other sessions, nearest first; the user sees them and this one as a single conversation. What the user wrote there, shortened, and the whole conversation as a file:\n");
+    let seen = if n.meta.apart { "this one starts a new conversation for the user, since the nearest still waits for an answer there" } else { "the user sees them and this one as a single conversation" };
+    let mut out = format!("This chat goes on from other sessions, nearest first; {seen}. What the user wrote there, shortened, and the whole conversation as a file:\n");
     for (i, c) in chain.iter().enumerate() {
         let file = c.file(CONVERSATION);
         let place = if file.exists() { format!(": {}", file.display()) } else { String::new() };
@@ -206,6 +208,23 @@ mod tests {
         // Stored, and read back.
         assert_eq!(store.get(4).unwrap().meta.from, Some(3));
         assert!(!std::fs::read_to_string(store.get(1).unwrap().file(crate::nitty::NITTY)).unwrap().contains("from"));
+    }
+
+    #[test]
+    fn a_chat_apart_starts_a_conversation_and_keeps_its_link() {
+        let (_d, store) = store();
+        store.create(None, "one", "").unwrap();
+        store.create_from(None, "two", "two", Some(1)).unwrap();
+        let three = store.create_in(None, "three", "three", Some(2), true).unwrap();
+        store.create_from(None, "four", "four", Some(3)).unwrap();
+        let f = Flows::new(&store.all().unwrap());
+        assert_eq!([1, 2, 3, 4].map(|id| f.of(id)), [1, 1, 3, 3]);
+        assert_eq!((f.latest(1), f.latest(3)), (2, 4), "the old one is written in at its own end");
+        let s = summary(&store, &three);
+        assert!(s.contains("- 2 \"two\": ") && s.contains("- 1 \"one\": ") && !s.contains("single conversation"), "{s}");
+        // Stored, and only when set.
+        assert!(store.get(3).unwrap().meta.apart);
+        assert!(!std::fs::read_to_string(store.get(2).unwrap().file(crate::nitty::NITTY)).unwrap().contains("apart"));
     }
 
     #[test]

@@ -80,7 +80,8 @@ fn sh_quote(s: &str) -> String {
 /// own. A line that answers the last reply is not cut either, only the
 /// budget can still move it: it names one of the numbered points, says yes
 /// or no to a question, or is similar to one of the reply's lines. Any other
-/// line may be split: see [`split_plan`].
+/// line may be split: see [`split_plan`]. Over budget, the same subject takes
+/// a higher score, since the session is left anyway.
 pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
     // The first message tells of the chats before too, in its header and in the
     // seed's first line: not what this one is about.
@@ -102,6 +103,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     let cfg = ShiftCfg {
         min_words: Some(settings.min_words),
         same_above: Some(settings.same_above),
+        same_above_over_budget: Some(settings.same_above_over_budget),
         window: Some(settings.window),
         place_above: Some(settings.place_above),
         join_above: Some(settings.join_above),
@@ -114,7 +116,8 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     } else {
         classify::score(message, &context).ok()
     };
-    let mut v = if answer { Verdict::Same } else { classify::verdict(message, &context, score, &cfg) };
+    let over = over_budget(ctx, &n, settings.budget_cut);
+    let mut v = if answer { Verdict::Same } else { classify::verdict(message, &context, score, over, &cfg) };
     if v == Verdict::Shift
         && classify::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
     {
@@ -129,7 +132,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
             _ => v,
         };
     }
-    if v == Verdict::Same && over_budget(ctx, &n, settings.budget_cut) {
+    if v == Verdict::Same && over {
         return Ok(Verdict::Budget);
     }
     Ok(v)
@@ -265,6 +268,10 @@ fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
 /// the last user line, or after the one before it when the transcript
 /// already holds `prompt`. Tool calls are not part of it.
 pub fn last_reply(entries: &[crate::thread::Entry], prompt: &str) -> String {
+    reply_texts(entries, prompt).join("\n")
+}
+
+fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a str> {
     use crate::thread::Entry;
     let user = |e: &Entry| matches!(e, Entry::User(_));
     let mut end = entries.len();
@@ -278,8 +285,16 @@ pub fn last_reply(entries: &[crate::thread::Entry], prompt: &str) -> String {
     entries[start..end]
         .iter()
         .filter_map(|e| if let Entry::Assistant(t) = e { Some(t.as_str()) } else { None })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .collect()
+}
+
+/// Whether the chat still waits for an answer that `line` does not give: its
+/// last reply ends with a question. What a subject cut opens is then another
+/// conversation, so the question is not buried.
+fn open_question(ctx: &Ctx, n: &Nitty, line: &str) -> bool {
+    let Some((text, _)) = crate::thread::read(&ctx.store.root, n) else { return false };
+    let entries: Vec<_> = crate::thread::timed(n, &text).into_iter().map(|(_, e)| e).collect();
+    reply_texts(&entries, line).last().is_some_and(|t| classify::ends_asking(t))
 }
 
 /// The user's own lines in a claude transcript (JSONL), oldest first:
@@ -394,8 +409,7 @@ pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
         anyhow::bail!("nitty {id}: shift file has no message");
     };
     let Some(p) = ctx.tmux.pane_of(id)?.filter(|p| p.state == "running" && !p.dead) else {
-        // Nothing to hand off from: the line opens a child as a plain cut.
-        fs::write(&path, format!("0\n{message}"))?;
+        // Nothing to hand off from: the line opens a child without one.
         commit(ctx, id)?;
         return Ok(());
     };
@@ -515,7 +529,9 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
     if let Some((_, plan)) = head.split_once(" split ") {
         return commit_split(ctx, &n, message, plan.parse()?);
     }
-    let child = new_subject(ctx, &n, message, "", message.trim())?;
+    // A budget cut without a session to hand off is the same subject.
+    let apart = !head.ends_with(" budget") && open_question(ctx, &n, message);
+    let child = new_subject(ctx, &n, message, "", message.trim(), apart)?;
     fs::remove_file(path)?;
     if let Some(p) = running(ctx, &n)?
         && is_claude(&n)
@@ -531,7 +547,8 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
 /// A split line's chats: one per new subject, each seeded with the whole
 /// line and its own part marked. The parts that stay are typed into the
 /// session, which keeps the main area; without any, the first new chat is
-/// shown. When the session has ended, they open a chat too.
+/// shown. When the session has ended, they open a chat too. When the session
+/// gets no part and its question stays open, each starts a conversation.
 fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>> {
     let message = notice::strip(line);
     let parts = split::parts(message, ctx.launch_settings()?.min_words);
@@ -545,11 +562,13 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
     if pane.is_none() && !here.is_empty() {
         new.insert(0, here.clone());
     }
+    let left = pane.is_none() || here.is_empty();
+    let apart = left && open_question(ctx, n, line);
     let mut children = Vec::new();
     for group in &new {
         let own = split::text(message, &parts, group);
         let seed = split::marked(message, &parts, group);
-        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed)?);
+        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed, apart)?);
     }
     fs::remove_file(n.file(SHIFT))?;
     if let Some(p) = &pane {
@@ -568,9 +587,9 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
     for &c in &children {
         start(ctx, n, c)?;
     }
-    if pane.is_none() || here.is_empty() {
+    if left {
         // One conversation: the end of it is where the next line goes.
-        let at = if crate::headless::in_main(ctx)? { children.len() - 1 } else { 0 };
+        let at = if !apart && crate::headless::in_main(ctx)? { children.len() - 1 } else { 0 };
         run::show(ctx, children[at], true)?;
     }
     Ok(children)
@@ -696,8 +715,9 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
 }
 
 /// Creates the nitty of a new subject: titled and placed by `about`, seeded
-/// with a pointer to `n`, a `note` if any, and `line`.
-fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<u32> {
+/// with a pointer to `n`, a `note` if any, and `line`; `apart`, in a
+/// conversation of its own.
+fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str, apart: bool) -> Result<u32> {
     let pointer = n.file(AGENTS);
     let pointer = if pointer.exists() { pointer } else { n.file(NITTY) };
     let seed = format!(
@@ -708,7 +728,7 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Res
         if note.is_empty() { "" } else { "\n" },
     );
     let parent = placement(ctx, n, about);
-    Ok(ctx.store.create_from(parent, &title_of(about), &seed, Some(n.id))?.id)
+    Ok(ctx.store.create_in(parent, &title_of(about), &seed, Some(n.id), apart)?.id)
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,

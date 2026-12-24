@@ -310,7 +310,20 @@ Decided (2026-12-24, nitty 98; built in nitty 99 and merged into main, `src/flow
       11, and "one block per chat" (points 1 and 12): the block that folds,
       opens and moves to the bottom is the conversation.
     - A line written there goes to its latest chat, wherever the user has
-      scrolled. `n` is the only way to start another conversation.
+      scrolled. `n` starts another conversation, and so does the case below.
+    - Decided (2026-12-24, nitty 104; built in nitty 105 and
+      merged into main in nitty 108): when the last reply of
+      the chat being left ends with a question, a subject cut starts a
+      separate conversation, so the question is not buried. The old one folds
+      to one line, still `◆`; choosing it lets the user answer there. The new
+      chat keeps its link for the summary (point 19). Every other cut,
+      budget cuts and builds included, stays in the same flow.
+      As built, not discussed: the mark is `apart` in `nitty.md`; an n8s
+      built before this cannot read a file that has it. A question counts
+      when it is in the last paragraph of the last reply
+      (`classify::ends_asking`). Of a split line, each new part is then a
+      conversation of its own and the first is shown; when a part stays in
+      the session, the chat is not left and nothing is marked.
     - Recent chats: one row per conversation, showing its latest chat, with
       the most urgent mark of all its chats. Chats by topic still lists
       every chat; a click scrolls to that part of the flow.
@@ -552,6 +565,14 @@ Decided:
    absolute paths: what it writes there still arrives. The store skips
    links. Proposed: links are never cleaned up; the next line's notice
    carries the new parent's `AGENTS.md`.
+15. Decided (2026-12-24, nitty 104; built in nitty 105 and
+   merged into main in nitty 108): over the budget, a line
+   is the same subject only from 0.55 (a setting of its own, `[shift]
+   same_above_over_budget`), not 0.35. The
+   session is left anyway, so a wrong cut costs little: only the handoff.
+   The answer rules (point 13) stay as they are. Evidence: a line about
+   permissions scored 0.37 against nitty 102, over budget, and went on as
+   its handoff's child, burying the question 102 had asked.
 
 Rejected (2026-12-22, nitty 28):
 
