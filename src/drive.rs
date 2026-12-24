@@ -15,6 +15,7 @@
 
 use crate::approve::Approvals;
 use crate::harness::Harness;
+use crate::mode;
 use crate::nitty::{Nitty, RESUMED, WAITING};
 use crate::run::Ctx;
 use crate::thread::Entry;
@@ -61,6 +62,11 @@ pub trait Driver {
     fn interrupt(&mut self) -> Vec<String>;
     /// The user's answer to an ask.
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String>;
+    /// Changes what it asks for (claude's permission mode), in the middle of
+    /// a turn too. Nothing for a harness without modes.
+    fn mode(&mut self, _mode: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// One line of its stdout: what happened, and what to send back at once.
     fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>);
 }
@@ -100,6 +106,8 @@ pub enum Event {
     Tool(String),
     /// It waits for the user's answer.
     Ask(Ask),
+    /// To be told to the user.
+    Note(String),
     /// The ask with this id needs no answer any more.
     Unasked(String),
     Ended {
@@ -184,6 +192,8 @@ pub enum Request {
     Interrupt,
     /// Yes to all that this chat asks until its turn ends, or no longer.
     Auto(bool),
+    /// The permission mode from now on, as claude names it.
+    Mode(String),
     /// Ends the harness, and this process.
     Stop,
 }
@@ -210,6 +220,11 @@ pub struct Live {
     /// What it asks is answered with a yes until the turn ends.
     #[serde(default)]
     pub auto: bool,
+    /// claude was started with the hook that has some commands always asked:
+    /// only then may it go into auto mode. False from an older build too,
+    /// whose driver does not know [`Request::Mode`].
+    #[serde(default)]
+    pub gated: bool,
     /// Lines written and not sent yet; the next process sends them when this
     /// one ended before it could.
     pub queue: VecDeque<String>,
@@ -372,6 +387,7 @@ impl Session {
                 self.live.asks.push(a);
                 return self.sweep();
             }
+            Event::Note(t) => self.live.note = t,
             Event::Unasked(id) => self.live.asks.retain(|a| a.id != id),
             Event::Ended { cut, error } => {
                 self.over();
@@ -413,7 +429,9 @@ impl Session {
                 self.live.auto = on && self.live.busy;
                 return self.sweep();
             }
-            Request::Interrupt | Request::Stop => {}
+            // Never out of n8s's sight: without the hook, pushes would run unasked.
+            Request::Mode(m) if self.live.gated || m == mode::OFF => return self.driver.mode(&m),
+            Request::Mode(_) | Request::Interrupt | Request::Stop => {}
         }
         Vec::new()
     }
@@ -507,11 +525,18 @@ fn stop(child: &mut Child, busy: bool) {
     }
 }
 
-pub fn run(ctx: &Ctx, id: u32, argv: Vec<String>) -> Result<()> {
+pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
     let n = ctx.store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
     let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
     let mut s = Session::new(driver(harness).with_context(|| format!("no headless driver for chat {id}"))?, Approvals::new(&ctx.store));
+    s.live.gated = harness == Harness::Claude && crate::shift::gated(&argv);
+    if harness == Harness::Claude {
+        // alt+m may have come since the command was made; from here on, with
+        // the lock held, it tells this process.
+        let mode = ctx.launch_settings()?.permission_mode.filter(|m| s.live.gated || m != mode::AUTO);
+        crate::drive_claude::set_mode(&mut argv, mode.as_deref());
+    }
     println!("chat {id} runs headless: its conversation is in the timeline.");
     let mut child = match spawn(&argv) {
         Ok(c) => c,
@@ -626,6 +651,9 @@ mod tests {
         fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String> {
             vec![format!("{} {answer:?}", ask.id)]
         }
+        fn mode(&mut self, mode: &str) -> Vec<String> {
+            vec![format!("MODE {mode}")]
+        }
         fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>) {
             let e = match line.split_once(' ').unwrap_or((line, "")) {
                 ("ready", _) => Event::Ready,
@@ -660,6 +688,19 @@ mod tests {
 
     fn waits(s: &Session) -> Vec<&str> {
         s.live.asks.iter().map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn only_a_gated_session_goes_into_auto_mode() {
+        let mut s = session();
+        let mode = |m: &str| Request::Mode(m.into());
+        assert!(s.request(mode(mode::AUTO)).is_empty());
+        assert_eq!(s.request(mode(mode::OFF)), ["MODE default"], "off is always safe");
+        s.live.gated = true;
+        assert_eq!(s.request(mode(mode::AUTO)), ["MODE auto"]);
+        s.read("began");
+        assert_eq!(s.request(mode(mode::OFF)), ["MODE default"], "in the middle of a turn too");
+        assert!(s.live.busy);
     }
 
     #[test]

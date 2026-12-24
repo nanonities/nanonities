@@ -74,6 +74,19 @@ pub fn install_claude_settings(store: &Store, exe: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether this claude command has the settings with the hook that has some
+/// commands always asked, whatever claude's mode.
+pub fn gated(argv: &[String]) -> bool {
+    let file = argv.iter().position(|a| a == "--settings").and_then(|i| argv.get(i + 1));
+    let json = file.and_then(|f| fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
+    list(&json["hooks"]["PreToolUse"])
+        .iter()
+        .filter(|g| g["matcher"] == "Bash")
+        .flat_map(|g| list(&g["hooks"]))
+        .any(|h| h["command"].as_str().is_some_and(|c| c.contains(" claude-gate")))
+}
+
 fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -817,6 +830,10 @@ mod tests {
         assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
         assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' claude-ask"#);
         assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Bash");
+        let with = |f: &Path| gated(&["claude".into(), "--settings".into(), f.display().to_string()]);
+        assert!(with(&store.dir().join("claude-settings.json")));
+        fs::write(dir.path().join("old.json"), r#"{"hooks":{"Stop":[]}}"#).unwrap();
+        assert!(!with(&dir.path().join("old.json")) && !with(&dir.path().join("none.json")) && !gated(&["claude".into()]));
         // The binary is not there: the gate asks.
         let gate = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
         assert!(gate.starts_with(r#"'/opt/it'\''s/n8s' claude-gate || "#), "{gate}");

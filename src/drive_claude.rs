@@ -22,12 +22,24 @@ pub struct Claude {
     /// The user cut the turn.
     cut: bool,
     requests: u32,
+    /// The mode changes it has not answered yet, by request id.
+    modes: BTreeSet<String>,
 }
 
 impl Claude {
     fn control(&mut self, request: Value) -> Vec<String> {
         self.requests += 1;
         vec![json!({ "type": "control_request", "request_id": format!("n8s-{}", self.requests), "request": request }).to_string()]
+    }
+}
+
+/// Puts this `--permission-mode` in claude's command, in place of the one there.
+pub fn set_mode(argv: &mut Vec<String>, mode: Option<&str>) {
+    if let Some(i) = argv.iter().position(|a| a == "--permission-mode") {
+        argv.drain(i..(i + 2).min(argv.len()));
+    }
+    if let Some(m) = mode {
+        argv.splice(1..1, ["--permission-mode".to_string(), m.to_string()]);
     }
 }
 
@@ -150,6 +162,12 @@ impl Driver for Claude {
         self.control(json!({ "subtype": "interrupt" }))
     }
 
+    fn mode(&mut self, mode: &str) -> Vec<String> {
+        let out = self.control(json!({ "subtype": "set_permission_mode", "mode": mode }));
+        self.modes.insert(format!("n8s-{}", self.requests));
+        out
+    }
+
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String> {
         let mut input = ask.data["input"].clone();
         let response = match answer {
@@ -173,6 +191,11 @@ impl Driver for Claude {
         }
         let id = v["request_id"].as_str().unwrap_or_default();
         let events = match v["type"].as_str().unwrap_or_default() {
+            "control_response" if v["response"]["request_id"].as_str().is_some_and(|id| self.modes.remove(id)) => {
+                let why = v["response"]["error"].as_str().unwrap_or("no reason given");
+                let failed = v["response"]["subtype"] == "error";
+                failed.then(|| Event::Note(format!("claude did not change its permission mode: {why}"))).into_iter().collect()
+            }
             "control_response" => {
                 let commands = &v["response"]["response"]["commands"];
                 if let Some(all) = commands.as_array() {
@@ -261,6 +284,25 @@ mod tests {
         assert_eq!(c.refuse("/home/v is a path"), None);
         assert!(c.refuse("/resume").unwrap().contains("alt+shift+r"));
         assert!(c.refuse("/doctor").is_some() && c.refuse("/clear").unwrap().contains("alt+shift+n"));
+    }
+
+    #[test]
+    fn the_mode_changes_while_it_runs_and_a_failure_is_told() {
+        let mut c = Claude::default();
+        c.hello();
+        let sent: Value = serde_json::from_str(&c.mode("auto")[0]).unwrap();
+        assert_eq!((&sent["request_id"], &sent["request"]), (&json!("n8s-2"), &json!({"subtype":"set_permission_mode","mode":"auto"})));
+        let done = json!({"type":"control_response","response":{"subtype":"success","request_id":"n8s-2","response":{"mode":"auto"}}}).to_string();
+        assert_eq!(c.read(&done).0, [], "it is not the answer to `initialize`");
+        c.mode("auto");
+        let e = one(&mut c, json!({"type":"control_response","response":{"subtype":"error","request_id":"n8s-3","error":"not here"}}));
+        assert_eq!(e, Event::Note("claude did not change its permission mode: not here".into()));
+
+        let mut argv: Vec<String> = ["claude", "-p", "--permission-mode", "auto", "--resume", "S"].map(String::from).into();
+        set_mode(&mut argv, Some("default"));
+        assert_eq!(argv, ["claude", "--permission-mode", "default", "-p", "--resume", "S"]);
+        set_mode(&mut argv, None);
+        assert_eq!(argv, ["claude", "-p", "--resume", "S"]);
     }
 
     #[test]

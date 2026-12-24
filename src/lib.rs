@@ -14,6 +14,7 @@ pub mod thread;
 pub mod view;
 pub mod flow;
 pub mod harness;
+pub mod mode;
 pub mod moves;
 pub mod lock;
 pub mod idle;

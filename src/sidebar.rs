@@ -668,12 +668,12 @@ impl App {
     }
 }
 
-/// Whether Alt with this key answers what the chats ask (`home.rs`): the
-/// timeline shows the question whichever pane has the keyboard.
+/// Whether Alt with this key is for the timeline (`home.rs`) whichever pane
+/// has the keyboard: it answers what the chats ask, or is alt+m.
 fn answers(c: char, shift: bool) -> bool {
     match c.to_ascii_lowercase() {
         'a' | 'v' => true,
-        'y' | 'n' | 'g' | 'o' | 'l' | '1'..='9' => !shift,
+        'y' | 'n' | 'g' | 'o' | 'l' | 'm' | '1'..='9' => !shift,
         _ => false,
     }
 }
@@ -1305,7 +1305,7 @@ mod tests {
         let rows = vec![item(1, None, 1, State::Open, 10)];
         let mut app = App { cursor: Some(1), ..App::default() };
         let t = Instant::now();
-        for c in "yangolv19".chars() {
+        for c in "yangolmv19".chars() {
             assert_eq!(app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), &rows, t), Action::Answer(format!("M-{c}")));
         }
         assert_eq!(app.key(alt('A'), &rows, t), Action::Answer("M-A".into()));

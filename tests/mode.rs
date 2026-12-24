@@ -1,0 +1,59 @@
+//! alt+m end to end, on a private tmux server with the fake claude: it is
+//! saved in the project's configuration, running chats are told, and the next
+//! start has it.
+
+mod common;
+
+use common::{args, lines, wait_for};
+use nanonities::nitty::WAITING;
+use nanonities::{headless, run};
+use std::fs;
+
+#[test]
+fn alt_m_switches_the_project_and_its_running_chats() {
+    let Some(env) = common::setup() else { return };
+    let (env, _) = common::headless(env);
+    let ctx = &env.ctx;
+    let (store, t) = (&ctx.store, &ctx.tmux);
+    let ws = run::workspace(ctx).unwrap();
+    let sees = |text: &str| wait_for(text, || t.capture(&ws.main).unwrap().contains(text));
+    let config = || fs::read_to_string(store.config_path()).unwrap();
+    let before = config();
+    let mode_of = |a: Vec<String>| a.iter().position(|x| x == "--permission-mode").map(|i| a[i + 1].clone());
+    let told = |id: u32, mode: &str| lines(store, id).iter().filter(|l| l.contains("set_permission_mode") && l.contains(&format!("\"{mode}\""))).count();
+    let waiting = |id: u32| store.get(id).unwrap().file(WAITING).exists();
+
+    sees("asks (alt+m)");
+    t.type_line(&ws.main, "First subject").unwrap();
+    sees("→ 1 · First subject · claude");
+    wait_for("the turn's end", || waiting(1));
+    assert_eq!(mode_of(args(store, 1)), None);
+
+    t.keys(&ws.main, &["M-m"]).unwrap();
+    sees("auto (alt+m)");
+    sees("auto mode is on: git push");
+    assert!(config().contains("permission_mode = \"auto\"\n"));
+    assert_eq!(config().replace("permission_mode = \"auto\"\n", ""), before);
+    wait_for("the switch", || told(1, "auto") == 1);
+
+    // From the left pane too.
+    t.keys(&ws.sidebar, &["M-m"]).unwrap();
+    sees("asks (alt+m)");
+    wait_for("the switch back", || told(1, "default") == 1);
+    assert!(config().contains("permission_mode = \"default\"\n"));
+
+    // The next process starts with it.
+    t.keys(&ws.main, &["M-m"]).unwrap();
+    sees("auto (alt+m)");
+    headless::stop(ctx, &store.get(1).unwrap()).unwrap();
+    t.type_line(&ws.main, "go on").unwrap();
+    sees("you said go on");
+    assert_eq!(mode_of(args(store, 1)).as_deref(), Some("auto"));
+
+    // In its own screen it cannot be told.
+    wait_for("the turn's end", || waiting(1));
+    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+    wait_for("its own screen", || !headless::driven(&store.get(1).unwrap()) && !args(store, 1).contains(&"-p".into()));
+    let says = nanonities::mode::toggle(ctx).unwrap();
+    assert_eq!(says, "auto mode is off; at its next start: 1");
+}
