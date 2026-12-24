@@ -60,6 +60,43 @@ holds the work is the cheap state.
    reports only a percent, it is taken of 200k. A model whose window is
    under 100k is never cut. The memory cap is built too: open point 6.
 
+Decided (2026-12-24, nitty 135; built for claude in nitty 136, `src/relay.rs`):
+
+8. The relay: a budget cut inside a turn. Point 7 checks only when the user
+   sends a line, but a build is one long turn: nitty 132 reached 181k.
+   - After every tool call n8s checks the context. At 120k tokens it asks
+     the session to finish its step, commit in its worktree, write
+     `handoff.md` and end its turn. At 150k it refuses every tool except
+     what the commit and the handoff need.
+   - n8s then opens the next session by itself, seeded with the handoff
+     and going on in the same worktree, in the same conversation.
+   - The cut between the user's lines stays at 100k (point 7).
+   - The build's instructions say to keep file reads and command output
+     short.
+   - claude first, then pi. pi is still open.
+   - Built: `[budget] relay` and `stop`, 0 turns each off. Hooks
+     `claude-after` and `claude-before` run for every tool; subagents' calls
+     are ignored. The file `relay` in the nitty's folder keeps the state; a
+     new line of the user's clears it. The child opens only when the turn
+     ended with a `handoff.md` that has a section `## Next` with work in it,
+     so a finished task starts none. Alt+Shift+s on a budget cut also holds
+     off the relay for that turn. No relay when the first request already
+     takes three quarters of the limit, and no limit in the last fifth of
+     the model's window.
+   - Checked with a real claude at 40k and 50k: two handovers, the task
+     finished in the third session. Each child started at 15k tokens, of
+     which 14k is what every session starts with; the task needed no
+     rereading, so what a real build rereads is still not measured.
+     claude writes its transcript late, so the request can come one step
+     after the limit.
+   - Why not lower: replayed on the 37 claude sessions of this project
+     that passed 100k (today's cost = 100), if each new session rereads
+     15k tokens: cut at 50k 282, at 70k 128, at 100k 106, at 120k 101, at
+     150k 99; at every request 316. The reread size is assumed, not
+     measured. Text entering the context is 46% of the cost, rereading the
+     context 32%, output 22%. So the relay is there for the length of a
+     build, not to save money; reading less is what saves.
+
 ## The composer (decided 2026-12-22)
 
 n8s hides the harness's screen and draws the conversation itself. This
@@ -1160,6 +1197,7 @@ that n8s drives, `cargo test` needs the `N8S_*` variables unset: with
   `<synthetic>` skipped), turns, cache reads, the window; cached by the
   file's size and time. The sidebar row's `%` uses it for claude nitties.
 - `src/stats.rs`: the status bar's two lines, the sidebar's averages.
+- `src/relay.rs`: the relay (The slice, point 8).
 - `src/net.rs`: which nitties have traffic: the bytes of each TCP socket
   from `ss` (Linux only; without it the marks never move), once a second,
   given to the pane whose process is an ancestor of the socket's. Under
