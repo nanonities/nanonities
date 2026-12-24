@@ -397,7 +397,7 @@ Decided (2026-12-24, nitty 98; built in nitty 99 and merged into main, `src/flow
       conversation of its own and the first is shown; when a part stays in
       the session, the chat is not left and nothing is marked.
     - Recent chats: one row per conversation, showing its latest chat, with
-      the most urgent mark of all its chats. (Chats by topic is removed:
+      the most urgent mark of its chats (Chats and topics, point 8). (Chats by topic is removed:
       Chats and topics, point 8.)
     - During a cut's one-second wait, the line under the input says
       `new context · alt+shift+s stay`, then it goes away.
@@ -555,6 +555,9 @@ otherwise.
       for the user; finished, stopped and closed chats are below. The state
       the row shows decides. Nothing is closed by moving down: a line
       written in it brings it back up.
+      Decided (nitty 122; built on branch `w-row-speaks`, merged): a conversation's
+      row takes its state from its latest chat. A chat resumed without a message whose process
+      is gone is stopped, not "waiting for you".
       As built, not discussed: a proposal is in Recent chats. Each section has the order and
       indent above; a row whose parent is in the other section goes under
       the nearest one above it in its own, else to the left edge. A
