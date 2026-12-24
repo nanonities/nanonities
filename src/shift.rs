@@ -20,7 +20,7 @@
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
-use crate::nitty::{ABOVE, AGENTS, ASKING, NITTY, Nitty, Store, WAITING};
+use crate::nitty::{AGENTS, ASKING, NITTY, Nitty, Store, WAITING, without_header};
 use crate::notice;
 use crate::run::{self, Ctx};
 use crate::split::{self, Plan};
@@ -82,7 +82,13 @@ fn sh_quote(s: &str) -> String {
 /// or no to a question, or is similar to one of the reply's lines. Any other
 /// line may be split: see [`split_plan`].
 pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
-    let lines: Vec<String> = lines.iter().map(|l| notice::strip(l).to_string()).collect();
+    // The first message tells of the chats before too, in its header and in the
+    // seed's first line: not what this one is about.
+    let own = |l: &str| {
+        let line = without_header(l);
+        if line.len() < l.len() { classify::about("", line) } else { line.to_string() }
+    };
+    let lines: Vec<String> = lines.iter().map(|l| own(notice::strip(l))).collect();
     let message = notice::strip(message);
     if lines.iter().all(|l| l.trim().is_empty())
         || message.trim_start().starts_with("[nanonities]")
@@ -423,13 +429,14 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
     let message = fs::read_to_string(n.file(HANDOFF_WAIT))?;
     let handoff = fs::read_to_string(n.file(HANDOFF))?;
     let seed = format!(
-        "Continues nitty {} \"{}\", whose context went over budget. Its handoff:\n\n{}\n\n{}",
+        "Continues nitty {} \"{}\", whose context went over budget. Its handoff:\n\n{}\n\n{}\n\n{}",
         n.id,
         n.meta.title,
         handoff.trim(),
+        crate::prompt::LINE,
         message.trim()
     );
-    let child = ctx.store.create(Some(n.id), &n.meta.title, &seed)?;
+    let child = ctx.store.create_from(Some(n.id), &n.meta.title, &seed, Some(n.id))?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
     let layer = crate::config::Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..crate::config::Layer::default() };
     run::open(ctx, child.id, layer)?;
@@ -562,7 +569,9 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
         start(ctx, n, c)?;
     }
     if pane.is_none() || here.is_empty() {
-        run::show(ctx, children[0], true)?;
+        // One conversation: the end of it is where the next line goes.
+        let at = if crate::headless::in_main(ctx)? { children.len() - 1 } else { 0 };
+        run::show(ctx, children[at], true)?;
     }
     Ok(children)
 }
@@ -699,21 +708,7 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Res
         if note.is_empty() { "" } else { "\n" },
     );
     let parent = placement(ctx, n, about);
-    let child = ctx.store.create(parent, &title_of(about), &seed)?;
-    keep_above(&ctx.store, n, &child);
-    Ok(child.id)
-}
-
-/// Saves the last reply of `from`, the chat the line was typed in, in the
-/// new chat's folder: the line may refer to it, and placement may put the
-/// new chat under another parent. The first message points to it. Without
-/// a reply, or on an error, there is no file and the cut goes on.
-fn keep_above(store: &Store, from: &Nitty, child: &Nitty) {
-    let Some((transcript, _)) = crate::thread::read(&store.root, from) else { return };
-    if let Some(reply) = crate::thread::last_reply(from, &transcript) {
-        let text = format!("Last reply of nitty {} \"{}\":\n\n{reply}\n", from.id, from.meta.title);
-        fs::write(child.file(ABOVE), text).ok();
-    }
+    Ok(ctx.store.create_from(parent, &title_of(about), &seed, Some(n.id))?.id)
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,

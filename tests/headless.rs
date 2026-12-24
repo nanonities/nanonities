@@ -195,13 +195,14 @@ fn chats_run_headless_under_one_input() {
     assert!(a.contains(&"-p".into()) && a.contains(&"--resume".into()) && a.contains(&session), "{a:?}");
     assert_eq!(one_at_a_time(&env, 1), ["1", "screen", "1"]);
 
-    // A cut opens a chat below in the same scroll; staying sends the line.
+    // A cut goes on in the same flow, in a new session; staying sends the line.
     wait_for("the turn's end", || waiting(1));
     shift::offer(store, 1, "plan the trip").unwrap();
     wait_for("the child", || store.get(2).is_ok_and(|c| c.meta.state == State::Open));
     sees(&env, "→ 2 · plan the trip");
     sees(&env, "› plan the trip");
     assert!(screen(&env).contains("back again"), "the conversation before it stays");
+    assert!(!screen(&env).contains("2 · new chat"), "no divider inside: {}", screen(&env));
     assert_eq!(main_pane(&env), home);
     assert!(headless::driven(&store.get(1).unwrap()), "the old one keeps running");
     wait_for("the turn's end", || waiting(2));
@@ -209,51 +210,67 @@ fn chats_run_headless_under_one_input() {
     assert!(shift::stay(ctx, 2).unwrap());
     sees(&env, "you said stay with it");
     assert!(!store.get(2).unwrap().file(shift::PASS).exists());
+    let recent = || {
+        let s = t.capture(&ws.sidebar).unwrap();
+        s.lines().skip_while(|l| !l.contains("RECENT CHATS")).skip(1).take_while(|l| !l.starts_with('─')).map(String::from).collect::<Vec<_>>()
+    };
+    wait_for("one recent row", || recent().len() == 1 && recent()[0].contains("plan the trip"));
 
-    // Writing in the older chat, chosen in the left pane, moves its block,
-    // whole, to the bottom, and folds the other one.
+    // The older chat, chosen in the left pane: the line still goes to the
+    // latest one.
     let line = |text: &str| screen(&env).lines().position(|l| l.contains(text));
-    assert!(line("1 · new chat") < line("2 · new chat") && line("2 · new chat").is_some());
+    let selected = || fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap_or_default();
     run::show(ctx, 1, true).unwrap();
-    sees(&env, "→ 1 · First subject");
+    wait_for("the left pane on 1", || selected() == "1");
     t.type_line(&home, "one more").unwrap();
     sees(&env, "you said one more");
-    sees(&env, "◆ 2 · plan the trip");
-    assert!(line("2 · plan the trip") < line("1 · new chat"), "{}", screen(&env));
-    assert!(line("back again") < line("one more"), "one block");
-    assert!(line("you said stay with it").is_none(), "folded");
+    sees(&env, "→ 2 · plan the trip");
+    assert!(lines(store, 2).iter().any(|l| l.contains("one more")) && !lines(store, 1).iter().any(|l| l.contains("one more")));
+    assert_eq!(headless::target(store), Some(headless::Target::Chat(2)));
 
-    // Alt+Shift+up, as tmux forwards it: the chat above opens, the input
-    // writes there, and the left pane follows. Both stay open.
+    // A new prompt is another conversation; the first one folds.
+    run::compose(ctx, false).unwrap();
+    sees(&env, "→ new chat · claude");
+    t.type_line(&home, "Second talk").unwrap();
+    sees(&env, "→ 3 · Second talk");
+    sees(&env, "◆ 2 · plan the trip");
+    assert!(line("you said stay with it").is_none(), "folded");
+    wait_for("two recent rows", || recent().len() == 2);
+    wait_for("the turn's end", || waiting(3));
+
+    // Alt+Shift+up, as tmux forwards it: the conversation above opens, the
+    // input writes there, and the left pane follows. Both stay open.
     let keys = std::process::Command::new("tmux").args(["-S", &env.server.0, "list-keys", "-T", "root", "M-S-Up"]).output().unwrap();
     let keys = String::from_utf8(keys.stdout).unwrap();
     assert!(keys.contains("home") && keys.contains("{bottom-right}"), "{keys}");
     t.keys(&home, &["M-S-Up"]).unwrap();
     sees(&env, "→ 2 · plan the trip");
-    sees(&env, "you said stay with it");
-    assert!(line("you said one more").is_some());
-    let selected = || fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap_or_default();
+    sees(&env, "you said one more");
     wait_for("the left pane on 2", || selected() == "2");
     t.keys(&home, &["M-S-Down"]).unwrap();
-    sees(&env, "→ 1 · First subject");
-    wait_for("the left pane on 1", || selected() == "1");
+    sees(&env, "→ 3 · Second talk");
+    wait_for("the left pane on 3", || selected() == "3");
+    t.keys(&home, &["M-S-Up"]).unwrap();
+    sees(&env, "→ 2 · plan the trip");
 
     // Over budget: the handoff is asked for, and the line opens a chat.
     t.type_line(&home, "fill the context").unwrap();
     sees(&env, "claude 95%");
-    wait_for("the turn's end", || waiting(1));
+    wait_for("the turn's end", || waiting(2));
     t.type_line(&home, "next step").unwrap();
-    wait_for("the handoff's child", || store.get(3).is_ok_and(|c| c.meta.state == State::Open));
-    let c = store.get(3).unwrap();
-    assert!(c.seed.contains("handoff of 1") && c.seed.ends_with("next step"), "{}", c.seed);
-    sees(&env, "→ 3 ·");
+    wait_for("the handoff's child", || store.get(4).is_ok_and(|c| c.meta.state == State::Open));
+    let c = store.get(4).unwrap();
+    assert!(c.seed.contains("handoff of 2") && c.seed.ends_with("next step"), "{}", c.seed);
+    sees(&env, "→ 4 ·");
+    sees(&env, "› next step");
+    assert!(line("› Continues nitty").is_none() && line("› Hand this nitty off").is_none(), "{}", screen(&env));
 
     // A harness that ends says why, and the line it never took is not lost.
-    wait_for("the turn's end", || waiting(3));
+    wait_for("the turn's end", || waiting(4));
     t.type_line(&home, "die early").unwrap();
     sees(&env, "out of credit");
     sees(&env, "not sent yet: die early");
-    wait_for("no pane", || t.pane_of(3).unwrap().is_none());
+    wait_for("no pane", || t.pane_of(4).unwrap().is_none());
     // One that cannot even start says so too, and keeps both lines.
     fs::rename(&fake, fake.with_extension("gone")).unwrap();
     t.type_line(&home, "hello").unwrap();
@@ -261,30 +278,34 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "not sent yet: die early ⏎ hello");
     fs::rename(fake.with_extension("gone"), &fake).unwrap();
     // Not sent again: the test's harness would end again.
-    fs::remove_file(store.get(3).unwrap().file(drive::LIVE)).unwrap();
-    fs::remove_file(store.get(3).unwrap().file(drive::INBOX)).unwrap();
+    fs::remove_file(store.get(4).unwrap().file(drive::LIVE)).unwrap();
+    fs::remove_file(store.get(4).unwrap().file(drive::INBOX)).unwrap();
     t.type_line(&home, "are you there").unwrap();
     sees(&env, "you said are you there");
-    one_at_a_time(&env, 3);
+    one_at_a_time(&env, 4);
 
     // A yes to a build: the chat closes, its process ends, the build starts.
-    wait_for("the turn's end", || waiting(3));
+    wait_for("the turn's end", || waiting(4));
     t.type_line(&home, "yes, build").unwrap();
-    wait_for("the build", || store.get(4).is_ok_and(|n| n.meta.state == State::Open));
-    let closed = store.get(3).unwrap();
+    wait_for("the build", || store.get(5).is_ok_and(|n| n.meta.state == State::Open));
+    let closed = store.get(4).unwrap();
     assert_eq!((closed.meta.state, headless::driven(&closed)), (State::Closed, false));
-    sees(&env, "→ 4 · Build the thing");
+    sees(&env, "→ 5 · Build the thing");
+    // It knows the whole conversation, the nearest chat first.
+    wait_for("its first line", || lines(store, 5).len() > 1);
+    let first = lines(store, 5)[1].clone();
+    let at = [4, 2, 1].map(|id| first.find(&store.get(id).unwrap().file(nanonities::flow::CONVERSATION).display().to_string()).expect(&first));
+    assert!(at.is_sorted() && !first.contains("Second talk"), "{first}");
+    let said = fs::read_to_string(store.get(1).unwrap().file(nanonities::flow::CONVERSATION)).unwrap();
+    assert!(said.contains("then this") && said.contains("you said back again"), "{said}");
 
-    // x closes, from either side: the chat folds, the input is a new prompt,
-    // and the line under it says so. Writing in the closed chat reopens its
-    // session.
-    run::show(ctx, 2, true).unwrap();
-    wait_for("the target", || headless::shown(ctx).unwrap() == Some(2));
-    wait_for("the turn's end", || waiting(2));
-    sees(&env, "→ 2 · plan the trip");
+    // x closes the conversation, from either side: it folds, the input is a
+    // new prompt, and the line under it says so. Writing in it again reopens
+    // its latest session.
+    wait_for("the turn's end", || waiting(5));
     t.type_line(&home, "count slowly").unwrap();
     sees(&env, "one two");
-    wait_for("the left pane on 2", || selected() == "2");
+    wait_for("the left pane on 5", || selected() == "5");
     let click = |on: &str| {
         let s = screen(&env);
         let (y, l) = s.lines().enumerate().find(|(_, l)| l.contains(on) && l.contains('✕')).unwrap_or_else(|| panic!("no ✕ on {on:?} in\n{s}"));
@@ -293,30 +314,35 @@ fn chats_run_headless_under_one_input() {
     };
     // While a turn runs, a second time, even on the other side.
     t.keys(&ws.sidebar, &["M-X"]).unwrap();
-    sees(&env, "2: a turn is running: again to cut it and close");
-    assert_eq!(store.get(2).unwrap().meta.state, State::Open);
-    click("→ 2 ·");
-    sees(&env, "2 closed");
+    sees(&env, "5: a turn is running: again to cut it and close");
+    assert_eq!(store.get(5).unwrap().meta.state, State::Open);
+    click("→ 5 ·");
+    sees(&env, "5 closed");
     sees(&env, "→ new chat · claude");
     assert!(line("one two").is_none(), "folded: {}", screen(&env));
-    assert!(t.pane_of(2).unwrap().is_none());
-    // On a closed chat, the ✕ of its heading folds it again.
-    run::show(ctx, 2, true).unwrap();
+    for id in [1, 2, 4, 5] {
+        assert_eq!(store.get(id).unwrap().meta.state, State::Closed, "{id}");
+        assert!(t.pane_of(id).unwrap().is_none());
+    }
+    assert_eq!(store.get(3).unwrap().meta.state, State::Open, "another conversation");
+    // On a closed one, the ✕ of its heading folds it again.
+    run::show(ctx, 5, true).unwrap();
     sees(&env, "closed, writing reopens it");
-    sees(&env, "2 · new chat");
-    click("2 · new chat");
+    t.keys(&home, &["PageUp", "PageUp", "PageUp", "PageUp", "PageUp"]).unwrap();
+    sees(&env, "1 · new chat");
+    click("1 · new chat");
     sees(&env, "→ new chat · claude");
     // What another Alt+Shift key came to is told here too.
-    run::show(ctx, 1, true).unwrap();
-    wait_for("the left pane on 1", || selected() == "1");
+    run::show(ctx, 3, true).unwrap();
+    wait_for("the left pane on 3", || selected() == "3");
     t.keys(&ws.sidebar, &["M-C"]).unwrap();
-    sees(&env, "1 is not closed");
-    run::show(ctx, 2, true).unwrap();
+    sees(&env, "3 is not closed");
+    run::show(ctx, 5, true).unwrap();
     sees(&env, "closed, writing reopens it");
     t.type_line(&home, "open again").unwrap();
     sees(&env, "you said open again");
-    assert_eq!(store.get(2).unwrap().meta.state, State::Open);
-    assert_eq!(one_at_a_time(&env, 2).len(), 2);
+    assert_eq!(store.get(5).unwrap().meta.state, State::Open);
+    assert_eq!(one_at_a_time(&env, 5).len(), 2);
 
     // A chat whose harness has its own screen keeps it, as one without a
     // driver would: a line for it is typed there, and nothing is driven.
@@ -343,7 +369,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("both turns' end", || waiting(split.id) && waiting(asking));
     headless::send(ctx, asking, "make a file").unwrap();
     wait_for("the question", || headless::asks(&store.get(asking).unwrap()));
-    run::show(ctx, 1, true).unwrap();
+    run::show(ctx, 3, true).unwrap();
     let limits = nanonities::idle::Limits { after: 60.0, cap: 0, quiet: 0.0 };
     let now = nanonities::clock::seconds();
     let mut idle = nanonities::idle::Idle::default();
@@ -351,59 +377,59 @@ fn chats_run_headless_under_one_input() {
     assert_eq!(tick(now), [0u32; 0]);
     std::thread::sleep(std::time::Duration::from_millis(2100));
     let ended = tick(now + 100);
-    assert!(ended.contains(&split.id) && !ended.contains(&asking) && !ended.contains(&1), "{ended:?}");
+    assert!(ended.contains(&split.id) && !ended.contains(&asking) && !ended.contains(&3), "{ended:?}");
     wait_for("the end", || !headless::driven(&store.get(split.id).unwrap()) && t.pane_of(split.id).unwrap().is_none());
     assert_eq!(store.get(split.id).unwrap().meta.state, State::Open);
     headless::send(ctx, split.id, "still here").unwrap();
     wait_for("the resume", || lines(store, split.id).iter().any(|l| l.contains("still here")));
     one_at_a_time(&env, split.id);
 
-    // A kind approved for good, in chat 4: the drivers answer the next ones
+    // A kind approved for good, in chat 5: the drivers answer the next ones
     // themselves, and the one another chat was waiting with.
-    run::show(ctx, 4, true).unwrap();
-    sees(&env, "→ 4 · Build the thing");
+    run::show(ctx, 5, true).unwrap();
+    sees(&env, "→ 5 · Build the thing");
     let allowed = |id: u32| lines(store, id).iter().filter(|l| l.contains(r#""behavior":"allow""#)).count();
     let make = || {
-        wait_for("the turn's end", || waiting(4));
+        wait_for("the turn's end", || waiting(5));
         t.type_line(&home, "make a file").unwrap();
     };
     let press = |key: &str| {
-        sees(&env, "! 4 wants to run a command. Allow it?");
+        sees(&env, "! 5 wants to run a command. Allow it?");
         std::thread::sleep(std::time::Duration::from_millis(500));
         t.keys(&home, &[key]).unwrap();
     };
-    run::show(ctx, 4, true).unwrap();
+    run::show(ctx, 5, true).unwrap();
     make();
     sees(&env, "2 wait for an answer");
     // Its own is not the oldest: picked from the list by going there.
-    run::show(ctx, 1, true).unwrap();
-    sees(&env, "→ 1 ·");
-    run::show(ctx, 4, true).unwrap();
+    run::show(ctx, 3, true).unwrap();
+    sees(&env, "→ 3 ·");
+    run::show(ctx, 5, true).unwrap();
     sees(&env, "alt+g  yes to `touch …` in every chat, from now on");
     press("M-g");
-    wait_for("both answers", || allowed(4) == 1 && allowed(asking) == 1);
+    wait_for("both answers", || allowed(5) == 1 && allowed(asking) == 1);
     assert_eq!(approve::list(store).unwrap().into_iter().collect::<Vec<_>>(), ["touch"]);
     make();
-    wait_for("an answer without asking", || allowed(4) == 2);
+    wait_for("an answer without asking", || allowed(5) == 2);
     // Taken out of the list, it is asked again; auto-yes ends with the turn.
     approve::remove(store, "touch …").unwrap();
     // The second time with the keyboard in the left pane, after a switch there.
     let sidebar = t.workspace().unwrap().unwrap().sidebar;
     for (n, pane) in [(3, &home), (4, &sidebar)] {
         make();
-        sees(&env, "! 4 wants to run a command. Allow it?");
-        run::show(ctx, 1, false).unwrap();
-        sees(&env, "→ 1 ·");
+        sees(&env, "! 5 wants to run a command. Allow it?");
+        run::show(ctx, 3, false).unwrap();
+        sees(&env, "→ 3 ·");
         std::thread::sleep(std::time::Duration::from_millis(500));
         t.keys(pane, &["M-a"]).unwrap();
-        wait_for("the answer", || allowed(4) == n);
-        run::show(ctx, 4, true).unwrap();
-        sees(&env, "→ 4 ·");
+        wait_for("the answer", || allowed(5) == n);
+        run::show(ctx, 5, true).unwrap();
+        sees(&env, "→ 5 ·");
     }
-    assert!(!lines(store, 4).iter().any(|l| l.contains("updatedPermissions")), "no rule in claude's settings");
+    assert!(!lines(store, 5).iter().any(|l| l.contains("updatedPermissions")), "no rule in claude's settings");
 
     // Everything the user wrote is in the transcripts once.
-    let all: Vec<String> = [1, 2]
+    let all: Vec<String> = [1, 2, 5]
         .iter()
         .flat_map(|id| {
             let n = store.get(*id).unwrap();
@@ -424,8 +450,8 @@ fn chats_run_headless_under_one_input() {
         env.ctx.exe.clone(),
     )
     .unwrap();
-    wait_for("idle", || waiting(4) && waiting(2));
+    wait_for("idle", || waiting(5) && waiting(3));
     let ws = run::workspace(&ctx).unwrap();
     assert!(ws.main != home && run::workspace(&ctx).unwrap().timeline.is_some());
-    assert!([1, 2, 4].iter().all(|id| !headless::driven(&store.get(*id).unwrap())));
+    assert!([1, 2, 3, 5].iter().all(|id| !headless::driven(&store.get(*id).unwrap())));
 }

@@ -8,7 +8,8 @@
 //! - `AGENTS.md`: the summary for everything below, written by sessions;
 //! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
 //!   by the session when the user asks for it;
-//! - `above.md`: after a subject cut, the last reply the user saw above it;
+//! - `conversation.md`: what was said here, written when a chat comes out of
+//!   this one (`flow.rs`);
 //! - `log.md`: only appended to: the seed, the events, every return.
 
 use crate::clock;
@@ -23,8 +24,6 @@ pub const NITTY: &str = "nitty.md";
 pub const AGENTS: &str = "AGENTS.md";
 pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
-/// The last reply of the chat a subject cut's line was typed in.
-pub const ABOVE: &str = "above.md";
 /// When the user last wrote in the nitty, in milliseconds since the epoch.
 pub const WROTE: &str = "wrote";
 /// Present once the session's turn ended, until the user writes. Empty when
@@ -80,6 +79,10 @@ pub struct Meta {
     /// The session id, set when the nitty is first opened.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
+    /// The chat its line was typed in, which is often not its parent; none
+    /// for a new prompt. Read it with [`crate::flow::from`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -214,6 +217,12 @@ impl Store {
     /// A new nitty in state `proposed`: a top chat without a parent, else a
     /// child of `parent`, at any depth.
     pub fn create(&self, parent: Option<u32>, title: &str, seed: &str) -> Result<Nitty> {
+        self.create_from(parent, title, seed, None)
+    }
+
+    /// The same, for a chat that came out of chat `from`: it goes on with
+    /// that conversation, so what was said there is written down for it.
+    pub fn create_from(&self, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
         let lock = fs::File::create(self.dir().join("lock"))?;
         lock.lock()?;
@@ -240,12 +249,19 @@ impl Store {
                 harness: None,
                 llm: None,
                 session: None,
+                from,
             },
             seed: seed.trim().to_string(),
             dir,
         };
         self.save(&n)?;
         log(&n, "created", Some(&n.seed))?;
+        drop(lock);
+        if from.is_some() {
+            self.wrote(&n)?;
+            // Without the files the chat still starts, with less to read.
+            crate::flow::write(self, &n).ok();
+        }
         Ok(n)
     }
 
@@ -308,11 +324,12 @@ impl Store {
         let ret = n.read_return()?.with_context(|| format!("nitty {id} closed without a return"))?;
         let title = title.map(str::to_string).unwrap_or_else(|| format!("{} (continued)", n.meta.title));
         let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.meta.title);
-        self.create(Some(n.id), &title, &seed)
+        self.create_from(Some(n.id), &title, &seed, Some(n.id))
     }
 
     /// The first user message of a nitty's session: a fixed header, then the
-    /// seed. The header never starts with `@`, which pi reads as a file.
+    /// seed. The header never starts with `@`, which pi reads as a file, and
+    /// ends at the first blank line ([`without_header`]).
     pub fn first_message(&self, n: &Nitty) -> String {
         let mut out = format!(
             "[nanonities] nitty {}: {}\nReturn file: {}\n",
@@ -343,16 +360,18 @@ impl Store {
             }
         }
         // Not in the seed, which placement and titles are made from.
-        let above = n.file(ABOVE);
-        if above.exists() {
-            out.push_str(&format!(
-                "The last reply the user saw before writing this, from another session. Read it only if the text below refers back to it (\"do it as you said\"): {}\n",
-                above.display()
-            ));
-        }
+        out.push_str(&crate::flow::summary(self, n));
         out.push('\n');
         out.push_str(&n.seed);
         out
+    }
+}
+
+/// A session's first message from its seed on; any other line as it is.
+pub fn without_header(text: &str) -> &str {
+    match text.split_once("\n\n") {
+        Some((_, rest)) if text.starts_with("[nanonities] nitty ") => rest,
+        _ => text,
     }
 }
 
@@ -515,11 +534,9 @@ mod tests {
         assert!(!m.contains("nitties/1/2/AGENTS.md"));
         assert!(m.ends_with("\n\nDo the thing."));
         assert!(!m.contains("nanonities/topics/"), "no topic file yet");
-        assert!(!m.contains(ABOVE));
-        fs::write(reply.file(ABOVE), "1. do x").unwrap();
-        let m = store.first_message(&reply);
-        assert!(m.contains("nitties/1/2/3/above.md\n\nDo the thing."), "a pointer, before the seed: {m}");
-        assert!(!m.contains("1. do x"), "not its text");
+        assert!(!m.contains("goes on from"), "a parent is not where it came from");
+        assert_eq!(without_header(&m), "Do the thing.");
+        assert_eq!(without_header("a line\n\nand more"), "a line\n\nand more");
 
         let mut ch = crate::topics::Topics::default();
         ch.list.push(crate::topics::Topic { id: 7, title: None, nitties: vec![1] });

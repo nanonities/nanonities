@@ -307,16 +307,31 @@ pub enum Closed {
 /// shows the card with the return; a hidden pane is ended. Under the
 /// timeline, the chat folds (`headless::closed`).
 pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
+    if !now && busy(ctx, &ctx.store.get(id)?)? {
+        return Ok(Closed::Busy);
+    }
+    let timeline = crate::headless::in_main(ctx)?;
+    end(ctx, id)?;
+    if timeline {
+        crate::headless::closed(ctx, id)?;
+    }
+    Ok(Closed::Done)
+}
+
+/// Whether closing the nitty would cut a turn.
+pub fn busy(ctx: &Ctx, n: &Nitty) -> Result<bool> {
+    let running = ctx.tmux.pane_of(n.id)?.is_some_and(|p| p.state == "running" && !p.dead);
+    Ok(n.meta.state == State::Open && running && !n.file(WAITING).exists() && n.read_return()?.is_none())
+}
+
+/// Closes one nitty as [`close`] does, whatever runs, and tells no one: its
+/// conversation may go on.
+pub fn end(ctx: &Ctx, id: u32) -> Result<()> {
     let n = ctx.store.get(id)?;
     if n.meta.state != State::Open {
         bail!("nitty {id} is not open");
     }
     let pane = ctx.tmux.pane_of(id)?;
-    let running = pane.as_ref().is_some_and(|p| p.state == "running" && !p.dead);
-    if running && !now && !n.file(WAITING).exists() && n.read_return()?.is_none() {
-        return Ok(Closed::Busy);
-    }
-    let timeline = crate::headless::in_main(ctx)?;
     crate::closing::write(&ctx.store.root, &n)?;
     ctx.store.close(id)?;
     crate::headless::close(ctx, &n)?;
@@ -332,10 +347,7 @@ pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
             ctx.tmux.kill(&p.id)?;
         }
     }
-    if timeline {
-        crate::headless::closed(ctx, id)?;
-    }
-    Ok(Closed::Done)
+    Ok(())
 }
 
 /// The hidden window's name: the id and the start of the title.

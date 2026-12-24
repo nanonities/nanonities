@@ -66,14 +66,16 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     let ret = n.read_return()?.unwrap_or_default();
     let (settled, task) = next(&ret).with_context(|| format!("nitty {id}: no `Next` in its return"))?;
     let seed = format!(
-        "The user said yes to building what nitty {id} \"{}\" settled. Its return:\n\n{settled}\n\nBuild this now:\n\n{task}",
-        n.meta.title
+        "The user said yes to building what nitty {id} \"{}\" settled. Its return:\n\n{settled}\n\n{}\n\n{task}",
+        n.meta.title,
+        crate::prompt::BUILD,
     );
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     let shown = ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main) || crate::headless::shown(ctx)? == Some(id);
-    run::close(ctx, id, true)?;
+    // Not told: the conversation goes on in the build.
+    run::end(ctx, id)?;
     let title = crate::shift::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
-    let child = ctx.store.create(Some(id), &title, &seed)?;
+    let child = ctx.store.create_from(Some(id), &title, &seed, Some(id))?;
     run::open(ctx, child.id, Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..Layer::default() })?;
     if shown {
         run::show(ctx, child.id, true)?;
