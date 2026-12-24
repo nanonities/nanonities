@@ -137,7 +137,7 @@ fn chats_run_headless_under_one_input() {
     assert!(!store.get(2).unwrap().file(shift::PASS).exists());
     let recent = || {
         let s = t.capture(&ws.sidebar).unwrap();
-        s.lines().skip_while(|l| !l.contains("RECENT CHATS")).skip(1).take_while(|l| !l.starts_with('─')).map(String::from).collect::<Vec<_>>()
+        s.lines().skip_while(|l| !l.contains("RECENT CHATS")).skip(1).filter(|l| l.contains(['●', '◆', '✓', '⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'])).map(String::from).collect::<Vec<_>>()
     };
     wait_for("one recent row", || recent().len() == 1 && recent()[0].contains("plan the trip"));
 
@@ -158,7 +158,7 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "→ new chat · claude");
     t.type_line(&home, "Second talk").unwrap();
     sees(&env, "→ 3 · Second talk");
-    sees(&env, "◆ 2 · plan the trip");
+    sees(&env, "✓ 2 · plan the trip");
     assert!(line("you said stay with it").is_none(), "folded");
     wait_for("two recent rows", || recent().len() == 2);
     wait_for("the turn's end", || waiting(3));
@@ -243,7 +243,8 @@ fn chats_run_headless_under_one_input() {
     t.keys(&ws.sidebar, &["M-X"]).unwrap();
     sees(&env, "5: a turn is running: again to cut it and close");
     assert_eq!(store.get(5).unwrap().meta.state, State::Open);
-    click("→ 5 ·");
+    // The box's own ✕, on its upper edge.
+    click("✕ ╮");
     sees(&env, "5 closed");
     sees(&env, "→ new chat · claude");
     assert!(line("one two").is_none(), "folded: {}", screen(&env));
@@ -380,6 +381,14 @@ fn chats_run_headless_under_one_input() {
     sees(&env, &format!("→ {party} · plan the party"));
     sees(&env, &format!("◆ {asker} · Paint the wall"));
     assert!(line("you said Is it blue?").is_none(), "folded: {}", screen(&env));
+    // The left pane agrees: the question on one, `✓` on the other.
+    let left = |a: &str, b: &str| {
+        let s = t.capture(&t.workspace().unwrap().unwrap().sidebar).unwrap();
+        let lines: Vec<&str> = s.lines().collect();
+        lines.windows(2).any(|w| w[0].contains(a) && w[1].contains(b))
+    };
+    wait_for("the question on the left", || left("◆ Paint the wall", "asks: you said Is it"));
+    wait_for("the end on the left", || left("✓ plan the party", "finished · "));
     assert!(lines(store, party)[1].contains("Is it blue?"), "the summary: {:?}", lines(store, party));
     run::show(ctx, asker, true).unwrap();
     sees(&env, &format!("→ {asker} · Paint the wall"));

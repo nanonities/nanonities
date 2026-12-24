@@ -314,6 +314,8 @@ fn an_agents_prompt_is_not_the_users_line() {
     let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
     let (waiting, wrote, pass) = (n.file(WAITING), n.file(WROTE), n.file(shift::PASS));
     fs::write(&pass, "").unwrap();
+    // Written when the chat was made.
+    fs::remove_file(&wrote).unwrap();
     for prompt in AGENT_PROMPTS {
         fs::write(&waiting, "").unwrap();
         assert_eq!(hook(&env, n.id, prompt, transcript), "");

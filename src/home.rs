@@ -32,7 +32,6 @@ use crate::prompt::wrap;
 use crate::run::{self, Ctx};
 use crate::shift::WAIT;
 use crate::thread::Entry;
-use crate::sidebar::HINT;
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
 use crate::topics::Topics;
 use anyhow::Result;
@@ -125,6 +124,8 @@ struct Known {
     /// Its harness asks something, in its own screen.
     asking: bool,
     waiting: bool,
+    /// Its last reply ends with a question.
+    question: bool,
     live: Option<Live>,
     stamp: Option<SystemTime>,
 }
@@ -266,7 +267,8 @@ impl Known {
             State::Closed => Doing::Closed,
             _ if self.asking || live.is_some_and(|l| !l.asks.is_empty()) => Doing::Asks,
             _ if live.is_some_and(|l| l.busy) || (self.screen && !self.waiting) => Doing::Running,
-            _ if self.driven || self.screen => Doing::Waiting,
+            _ if (self.driven || self.screen) && self.question => Doing::Waiting,
+            _ if self.driven || self.screen => Doing::Finished,
             _ => Doing::Ended,
         }
     }
@@ -466,7 +468,9 @@ impl Home {
             let (live, stamp) = old.filter(|_| driven).map_or((None, None), |k| (k.live, k.stamp));
             let live = if driven { live.or_else(|| Some(Live::default())) } else { Self::left(n) };
             let asking = screen && n.file(ASKING).exists();
-            let k = Known { nitty: n.clone(), base: reader.turns(&ctx.store, n), driven, screen, asking, waiting: n.file(WAITING).exists(), live, stamp };
+            let waiting = n.file(WAITING).exists();
+            let question = waiting && (driven || screen) && crate::thread::question(&ctx.store.root, n).is_some();
+            let k = Known { nitty: n.clone(), base: reader.turns(&ctx.store, n), driven, screen, asking, waiting, question, live, stamp };
             if let Some(p) = crate::usage::of(&ctx.store.root, n).and_then(|u| u.percent()) {
                 self.usage.insert(n.id, p);
             }
@@ -1055,11 +1059,11 @@ impl Home {
         // A proposal has nothing to close.
         let closes = self.chat().filter(|k| k.nitty.meta.state != State::Proposed).map(|k| k.nitty.id);
         self.cross = closes.map(|id| (Rect::new(input.right().saturating_sub(CROSS_WIDTH + 1), input.y, CROSS_WIDTH, 1), id));
-        let room = width.saturating_sub(4 + if closes.is_some() { usize::from(CROSS_WIDTH) } else { 0 });
-        let title: String = self.title(harnesses).chars().take(room).collect();
-        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title(title);
+        // On the lower edge; the cross stays on the upper one.
+        let title: String = self.title(harnesses).chars().take(width.saturating_sub(4)).collect();
+        let mut block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title_bottom(title);
         if closes.is_some() {
-            block = block.title(Line::from(CROSS).right_aligned());
+            block = block.title_top(Line::from(CROSS).right_aligned());
         }
         f.render_widget(Paragraph::new(body).block(block), input);
 
@@ -1076,8 +1080,7 @@ impl Home {
             Layout::horizontal([Constraint::Min(0), Constraint::Length(mode.width() as u16), Constraint::Length(wide)]).areas(foot);
         f.render_widget(Paragraph::new(mode), middle);
         let told = self.told();
-        let hint = format!("{}   ↵ send  alt+↵ new line", HINT.join("  "));
-        let line = if told.is_empty() { Line::from(hint).dark_gray() } else { Line::from(told.replace('\n', " ")).yellow() };
+        let line = if told.is_empty() { Line::from("↵ send  alt+↵ new line").dark_gray() } else { Line::from(told.replace('\n', " ")).yellow() };
         f.render_widget(Paragraph::new(line), left);
         f.render_widget(Paragraph::new(more).yellow(), right);
     }
@@ -1287,7 +1290,7 @@ mod tests {
         h.app.accordion = true;
         h.app.chats.insert(1, Chat::of(&n, &[], &Topics::default(), doing));
         h.app.turns.insert(1, overlay(&n, &base, &live));
-        h.known.insert(1, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: false, live: Some(live), stamp: None });
+        h.known.insert(1, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: false, question: false, live: Some(live), stamp: None });
         // Lays out.
         screen(&mut h);
         h.poll(true);
@@ -1522,7 +1525,7 @@ mod tests {
             let n = store.start(id, "S", "claude", None).unwrap();
             let base = Rc::new(vec![Turn { at: format!("9{id}"), prompt: format!("prompt {id}"), entries: vec![Entry::Assistant(format!("reply {id}"))] }]);
             h.app.chats.insert(id, Chat::of(&n, &[], &Topics::default(), Doing::Waiting));
-            h.known.insert(id, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: true, live: Some(Live::default()), stamp: None });
+            h.known.insert(id, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: true, question: id == 2, live: Some(Live::default()), stamp: None });
         }
         h.app.open.clear();
         h.poll(true);
@@ -1549,7 +1552,7 @@ mod tests {
         h.set(Target::New { other: false });
         h.sent();
         h.poll(true);
-        assert!(h.app.open.is_empty() && screen(&mut h).contains("◆ 3 · prompt 3"));
+        assert!(h.app.open.is_empty() && screen(&mut h).contains("✓ 3 · prompt 3"));
     }
 
     #[test]
@@ -1577,9 +1580,9 @@ mod tests {
         assert_eq!(h.aim(), Target::New { other: false });
         assert!(s.contains("  3 · prompt 3") && !s.contains("reply 3") && s.contains("3 closed"), "{s}");
         assert_eq!(at(&s).len(), 0, "none is open: 2 folded at the click on 3: {s}");
-        // The next key takes the report off; both sides have the same hint.
+        // The next key takes the report off.
         press(&mut h, 'a', KeyModifiers::NONE);
-        assert!(screen(&mut h).contains("alt+shift: n new  x close  c continue"));
+        assert!(screen(&mut h).contains("↵ send  alt+↵ new line"));
         // Aimed at again, it opens and can be written in.
         h.set(Target::Chat(3));
         assert!(screen(&mut h).contains("closed, writing reopens it"));
@@ -1619,7 +1622,7 @@ mod tests {
         assert!(screen(&mut h).contains(CUT));
         h.cut = Instant::now().checked_sub(WAIT);
         let s = screen(&mut h);
-        assert!(!s.contains("new context") && s.contains("alt+shift: n new"), "{s}");
+        assert!(!s.contains("new context") && s.contains("↵ send"), "{s}");
         // One of it closed: the rest goes on.
         h.known.get_mut(&1).unwrap().nitty.meta.state = State::Closed;
         h.reported(Told::Closed(1), Instant::now());
@@ -1816,7 +1819,7 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("reply 3") && !s.contains("prompt 2") && !s.contains(LAST), "{s}");
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
-        assert!(screen(&mut h).contains("◆ 3 · prompt 3"), "it folds as any other");
+        assert!(screen(&mut h).contains("✓ 3 · prompt 3"), "it folds as any other");
         // A line that is on its way takes the offer off too.
         h.begin();
         h.sent();

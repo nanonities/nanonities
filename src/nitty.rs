@@ -267,8 +267,9 @@ impl Store {
         self.save(&n)?;
         log(&n, "created", Some(&n.seed))?;
         drop(lock);
+        // `created` is in whole seconds: too coarse to order the chats by.
+        self.wrote(&n)?;
         if from.is_some() {
-            self.wrote(&n)?;
             // Without the files the chat still starts, with less to read.
             crate::flow::write(self, &n).ok();
         }

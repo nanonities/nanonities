@@ -228,8 +228,9 @@ nitty 84):
     - Closing a chat folds it to its grey line, and the input becomes a
       new prompt, so there is always somewhere to write. Writing in a
       closed chat still goes on there (reopen).
-    - Both sides show the same hint: alt+shift: n new, x close,
-      c continue, h harness, s stay, r own screen, arrows. Plain `n`,
+    - The shared keys (alt+shift: n new, x close, c continue,
+      h harness, s stay, r own screen, arrows) are on the key bar, not in
+      the panes (the status bar, point 15a). Plain `n`,
       `x`, `c` stay in the sidebar. Renaming a topic moves from `r` to
       `t`, so that `r` has one meaning.
     - A clickable `✕` at the top right of the input box closes the chat
@@ -777,11 +778,15 @@ Decided (2026-12-21):
 Decided (2026-12-22), the status bar:
 
 15. One line at the bottom of the main area, drawn with tmux's pane
-    border (`pane-border-status bottom`); the tmux status line stays
-    off. Left: the shown nitty's stats, kept in a pane option, so they
+    border (`pane-border-status bottom`). Left: the shown nitty's stats, kept in a pane option, so they
     move with the pane on `swap-pane`. Right: the global stats. The
     sidebar writes these options on its one-second reread; no extra
     process.
+    15a. Decided (2026-12-24, nitty 109; built and merged into main):
+    the key bar, tmux's status line, one row under both
+    panes. It shows the shared keys, after the sidebar's own while the
+    sidebar has the keyboard. The panes show only the keys of what is
+    typed in them (`↵ send`, `esc cancel`). The numbers stay on the border.
 16. The shown nitty's stats: harness and model, context size
     (`53k / 200k (27%)`), turns, the session's cache-read tokens (the
     cost, see Why), and how long it has run or been idle.

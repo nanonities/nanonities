@@ -3,7 +3,10 @@
 //! line each.
 
 use crate::nitty::Nitty;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Entry {
@@ -166,6 +169,31 @@ pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
 pub fn read(root: &Path, n: &Nitty) -> Option<(String, PathBuf)> {
     let path = path_of(root, n)?;
     Some((std::fs::read_to_string(&path).ok()?, path))
+}
+
+type Asked = (PathBuf, u64, Option<SystemTime>, Option<String>);
+/// By session.
+static ASKED: Mutex<Option<HashMap<String, Asked>>> = Mutex::new(None);
+
+/// The question the session's last reply ends with. The transcript is read
+/// again only when its size or time changed.
+pub fn question(root: &Path, n: &Nitty) -> Option<String> {
+    let session = n.meta.session.as_deref()?;
+    let mut asked = ASKED.lock().ok()?;
+    let asked = asked.get_or_insert_with(HashMap::new);
+    let known = asked.get(session);
+    let path = known.map(|k| k.0.clone()).or_else(|| path_of(root, n))?;
+    let meta = std::fs::metadata(&path).ok()?;
+    let stamp = (meta.len(), meta.modified().ok());
+    if let Some((_, len, time, q)) = known
+        && (*len, *time) == stamp
+    {
+        return q.clone();
+    }
+    let text = std::fs::read_to_string(&path).ok()?;
+    let q = last_reply(n, &text).and_then(|r| crate::classify::question(&r));
+    asked.insert(session.to_string(), (path, stamp.0, stamp.1, q.clone()));
+    q
 }
 
 /// The last text the session wrote, word for word.

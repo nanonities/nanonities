@@ -175,7 +175,7 @@ pub fn draw(f: &mut Frame, ed: &Editor) {
         .map(|(i, l)| Line::from(format!(" {} {l}", if i == 0 { ">" } else { " " })))
         .collect();
     let edge = if ed.focused { Style::default().fg(Color::Cyan) } else { Style::default().dark_gray() };
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title(format!(" New prompt · {now} "));
+    let block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title_bottom(format!(" New prompt · {now} "));
     f.render_widget(Paragraph::new(body).block(block), input);
     let hint = vec![
         Line::from(format!("  ↵ start {now}   alt+↵ new line   esc back to the chat")),

@@ -29,23 +29,19 @@ fn shown(env: &Env, id: u32) -> bool {
     env.ctx.tmux.pane_of(id).unwrap().is_some_and(|p| p.id == main_pane(env))
 }
 
-/// Moves the sidebar's cursor (`›`) to the first row with `title` under
-/// "Chats by topic". Headings are lines, not rows: the cursor skips them.
+/// Moves the sidebar's cursor (`›`) to the first row with `title`. The line
+/// under a title and the blank ones are not rows: the cursor skips them.
 fn select(env: &Env, title: &str) {
     let side = sidebar(env);
-    let rows = || -> (Vec<String>, usize) {
-        let lines: Vec<String> = screen(env, &side).lines().map(String::from).collect();
-        let row = |l: &&String| l.starts_with('›') || l.starts_with("   ");
-        let split = lines.iter().position(|l| l == "CHATS BY TOPIC").unwrap_or(lines.len());
-        let recent = lines[..split].iter().filter(row).count();
-        (lines.iter().filter(row).cloned().collect(), recent)
-    };
     // The cursor's row and the title's, from one capture: the sidebar may
     // be in the middle of a redraw.
     let places = || {
-        let (rows, recent) = rows();
+        let text = screen(env, &side);
+        // A row has its mark after the cursor's column and its indent.
+        let row = |l: &&str| l.trim_start_matches(['›', ' ']).chars().next().is_some_and(|c| !c.is_alphanumeric()) || l.starts_with('›');
+        let rows: Vec<&str> = text.lines().skip_while(|l| *l != " RECENT CHATS").skip(1).filter(row).collect();
         let at = rows.iter().position(|l| l.starts_with('›'))?;
-        let to = rows.iter().skip(recent).position(|l| l.contains(title))? + recent;
+        let to = rows.iter().position(|l| l.contains(title))?;
         Some((at, to))
     };
     let mut found = None;
@@ -176,10 +172,10 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("the sidebar shows the keyboard left", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| !l.contains('\u{258c}')));
     // Alt+Shift+↑/↓ from the main area, as tmux forwards it: the next chat is
     // shown and keeps the keyboard.
-    t.keys(&ws.sidebar, &["Down"]).unwrap();
+    t.keys(&ws.sidebar, &["Up"]).unwrap();
     wait_for("another nitty shown", || !shown(&env, 1));
     assert!(active(&main_pane(&env)) && !active(&ws.sidebar));
-    t.keys(&ws.sidebar, &["Up"]).unwrap();
+    t.keys(&ws.sidebar, &["Down"]).unwrap();
     wait_for("nitty 1 back", || shown(&env, 1));
     t.select(&ws.sidebar).unwrap();
     assert_eq!(t.live().unwrap().len(), 3);
@@ -213,8 +209,8 @@ fn the_sidebar_drives_the_workspace() {
     // Writing in a closed nitty's card reopens the same session with that
     // message.
     let session = store.get(3).unwrap().meta.session.unwrap();
-    select(&env, "A message");
-    t.keys(&ws.sidebar, &["Enter"]).unwrap();
+    // The row of its conversation is that of 4, the latest.
+    run::show(ctx, 3, true).unwrap();
     wait_for("3's card again", || shown(&env, 3));
     t.type_line(&main_pane(&env), "go on").unwrap();
     wait_for("3 reopened", || args(store, 3).last().map(String::as_str) == Some("go on"));
@@ -225,7 +221,8 @@ fn the_sidebar_drives_the_workspace() {
     // A harness that ends by itself leaves its screen and a prompt; writing
     // there resumes it.
     t.type_line(&main_pane(&env), "exit").unwrap();
-    wait_for("the ended mark", || screen(&env, &ws.sidebar).lines().any(|l| l.contains("A message") && l.contains('◌')));
+    // Its row has the mark of 4, which still runs in the same conversation.
+    wait_for("the ended mark", || nanonities::sidebar::gather(ctx).unwrap().iter().any(|r| r.id == 3 && r.mark() == "◌"));
     let s = screen(&env, &main_pane(&env));
     assert!(s.contains("fake harness of nitty 3") && s.contains("the session ended"), "{s}");
     t.type_line(&main_pane(&env), "back").unwrap();

@@ -73,9 +73,9 @@ fn an_idle_process_ends_and_its_chat_goes_on() {
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(live(&env), [turn, draft, job, handoff, shown]);
     assert_eq!(store.get(idle).unwrap().meta.state, State::Open);
-    let side = env.ctx.tmux.workspace().unwrap().unwrap().sidebar;
-    let row = |mark: char| env.ctx.tmux.capture(&side).unwrap().lines().any(|l| l.contains(" Idle ") && l.ends_with(mark));
-    wait_for("the ended mark", || row('◌'));
+    // The oldest of six: below the lines the sidebar shows.
+    let row = || nanonities::sidebar::gather(&env.ctx).unwrap().into_iter().find(|r| r.id == idle).unwrap();
+    wait_for("the ended mark", || row().mark() == "◌");
 
     // Writing there resumes the session; out of the main area, the other ends.
     let pane = run::show(&env.ctx, idle, true).unwrap();

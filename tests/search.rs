@@ -35,14 +35,14 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
 
     let ws = run::workspace(ctx).unwrap();
     let side = || t.capture(&ws.sidebar).unwrap();
-    wait_for("the lists", || side().contains("CHATS BY TOPIC"));
+    wait_for("the lists", || side().contains("RECENT CHATS"));
     t.select(&ws.sidebar).unwrap();
     t.literal(&ws.sidebar, "/").unwrap();
     wait_for("the input", || side().contains("esc back"));
     t.literal(&ws.sidebar, "butter").unwrap();
     wait_for("the hit", || side().contains("1 FOUND") && side().contains("›Cooking"));
     t.keys(&ws.sidebar, &["Escape"]).unwrap();
-    wait_for("the lists again", || side().contains("CHATS BY TOPIC") && !side().contains("esc back"));
+    wait_for("the lists again", || side().contains("RECENT CHATS") && !side().contains("esc back"));
 
     t.literal(&ws.sidebar, "/").unwrap();
     wait_for("the input again", || side().contains("esc back"));
@@ -52,7 +52,7 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
     let main = || t.workspace().unwrap().unwrap().main;
     wait_for("the closed chat's card", || t.pane_of(2).unwrap().is_some_and(|p| p.id == main()));
     wait_for("its return", || t.capture(&main()).unwrap().contains("less butter"));
-    wait_for("the lists after Enter", || side().contains("CHATS BY TOPIC"));
+    wait_for("the lists after Enter", || side().contains("RECENT CHATS"));
     assert_eq!(store.all().unwrap().len(), 3, "no copy is made");
     assert_eq!(t.panes().unwrap().iter().filter(|p| p.nitty == Some(2)).count(), 1);
 }
