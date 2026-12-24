@@ -26,6 +26,8 @@ pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
 /// When the user last wrote in the nitty, in milliseconds since the epoch.
 pub const WROTE: &str = "wrote";
+/// When the user last opened the chat, as [`WROTE`].
+pub const OPENED: &str = "opened";
 /// Present once the session's turn ended, until the user writes. Empty when
 /// a turn ended; [`RESUMED`] when a session was resumed with nothing to do.
 pub const WAITING: &str = "waiting";
@@ -122,6 +124,16 @@ impl Nitty {
             .unwrap_or_else(|| clock::parse(&self.meta.created).unwrap_or(0) * 1000)
     }
 
+    /// When the user was last here, opening it or writing in it, as harnesses
+    /// write times. `line` is the time of its last line, for a chat from
+    /// before [`WROTE`]: a line that waited its turn has a later one than when
+    /// it was written.
+    pub fn last_open(&self, line: &str) -> String {
+        let read = |f| fs::read_to_string(self.file(f)).ok()?.trim().parse().ok().map(clock::stamp_ms);
+        let wrote = read(WROTE).unwrap_or_else(|| line.to_string());
+        read(OPENED).map_or(wrote.clone(), |o| o.max(wrote))
+    }
+
     /// The return, if any.
     pub fn read_return(&self) -> Result<Option<String>> {
         let path = self.file(RETURN);
@@ -211,6 +223,12 @@ impl Store {
     pub fn wrote(&self, n: &Nitty) -> Result<()> {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         fs::write(n.file(WROTE), now.to_string()).with_context(|| format!("writing in {}", n.dir.display()))
+    }
+
+    /// The user opened the chat, or writes in it: now.
+    pub fn opened(&self, id: u32) -> Result<()> {
+        let n = self.get(id)?;
+        fs::write(n.file(OPENED), clock::millis().to_string()).with_context(|| format!("writing in {}", n.dir.display()))
     }
 
     pub fn save(&self, n: &Nitty) -> Result<()> {
@@ -462,6 +480,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn the_last_opening_is_kept_and_an_older_chat_counts_from_its_last_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let n = store.create(None, "t", "t").unwrap();
+        let ms = |t: u64| clock::stamp_ms(t);
+        assert_eq!(ms(1_766_534_400_007), "2025-12-24T00:00:00.007Z");
+        assert_eq!(n.last_open("9"), ms(n.last_write()), "not when a line that waited was sent");
+        fs::remove_file(n.file(WROTE)).unwrap();
+        assert_eq!(n.last_open("2026-01-01T00:00:00Z"), "2026-01-01T00:00:00Z");
+        fs::write(n.file(WROTE), "2000").unwrap();
+        fs::write(n.file(OPENED), "1000").unwrap();
+        assert_eq!(n.last_open(""), ms(2000), "written in after it was opened");
+        // A new process finds it.
+        store.opened(1).unwrap();
+        let n = Store { root: dir.path().to_path_buf() }.get(1).unwrap();
+        assert!(n.last_open("") > ms(2000) && n.last_write() == 2000);
     }
 
     #[test]

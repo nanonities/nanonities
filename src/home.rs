@@ -88,7 +88,10 @@ enum Act {
     Approve(Vec<String>, u32, Request),
     /// The input's target becomes this chat, and the keyboard goes there.
     Aim(u32),
-    /// The same; the keyboard stays where it is.
+    /// The same for a chat the user opens: the time is kept, and with it the
+    /// chat's place at the bottom.
+    Open(u32),
+    /// As [`Act::Aim`]; the keyboard stays where it is.
     Step(u32),
     /// Turns auto mode on or off.
     Mode,
@@ -491,6 +494,9 @@ impl Home {
         self.app.chats = self.known.values().map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, k.doing()))).collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
+        // The time of the last line is only for chats of before it was kept.
+        let line = |k: &Known| k.base.last().map(|t| t.at.clone()).unwrap_or_default();
+        self.app.opened = self.known.values().map(|k| (k.nitty.id, k.nitty.last_open(&line(k)))).collect();
         self.app.visible = headless::started(&ctx.store).map(|s| self.since(&s));
         self.remap();
         self.poll(true);
@@ -595,6 +601,13 @@ impl Home {
         }
     }
 
+    /// A chat is chosen with a click: its conversation goes to the bottom.
+    fn open(&mut self, id: u32) -> Act {
+        self.app.touch(id);
+        self.set(Target::Chat(id));
+        Act::Open(id)
+    }
+
     /// Something was told, here or in the left pane.
     fn reported(&mut self, told: Told, now: Instant) {
         if let Told::Closed(id) = told
@@ -613,6 +626,8 @@ impl Home {
     }
 
     /// Alt+Shift+↑/↓: to the chat above or below, as the timeline has them.
+    /// It stays in its place, or each step would go back and forth between
+    /// the same two.
     fn step(&mut self, by: isize) -> Act {
         let at = if let Target::Chat(id) = self.aim() { Some(id) } else { None };
         let Some(id) = self.app.neighbour(at, by) else { return Act::None };
@@ -630,6 +645,9 @@ impl Home {
         let id = if let Target::Chat(id) = self.aim() { Some(id) } else { None };
         // An older chat was chosen to be read: now the user is at the end.
         self.target = id.map(Target::Chat).or(self.target);
+        if let Some(id) = id {
+            self.app.touch(id);
+        }
         self.app.fold_all_but(id);
         self.app.follow = true;
     }
@@ -804,8 +822,7 @@ impl Home {
             MouseEventKind::Down(MouseButton::Left) if mapped => {
                 let Some(id) = self.map.click(m.column, m.row) else { return Act::None };
                 (self.full, self.list) = (None, None);
-                self.set(Target::Chat(id));
-                return Act::Aim(id);
+                return self.open(id);
             }
             MouseEventKind::ScrollUp => self.scroll(-WHEEL),
             MouseEventKind::ScrollDown => self.scroll(WHEEL),
@@ -820,10 +837,7 @@ impl Home {
                 Some((_, Hit::Lasting)) => return self.lasting(now),
                 Some((_, Hit::Full)) => self.toggle_full(),
                 Some((_, Hit::List)) => self.toggle_list(),
-                Some((_, Hit::Write(id))) => {
-                    self.set(Target::Chat(id));
-                    return Act::Aim(id);
-                }
+                Some((_, Hit::Write(id))) => return self.open(id),
                 None if self.list.is_some() => {
                     if let Some((_, key)) = self.list_rows.iter().rfind(|(y, _)| *y == m.row).cloned() {
                         (self.picked, self.list) = (Some(key), None);
@@ -841,8 +855,9 @@ impl Home {
     }
 
     fn click(&mut self, y: u16) -> Act {
-        // The text stays where the click was, but for a chat that waits for
-        // an answer: what it asks is at its end.
+        // A folded line opens at the bottom, a heading stays where it is. But a
+        // chat that waits for an answer shows what it asks, at its end.
+        let folded = self.app.folded_at(y);
         let Some(mut id) = self.app.click(y) else { return Act::None };
         let asks = |id: &u32| self.known.get(id).is_some_and(|k| k.doing() == Doing::Asks);
         if !asks(&id)
@@ -857,7 +872,7 @@ impl Home {
         self.target = Some(Target::Chat(id));
         self.status.clear();
         self.report = None;
-        Act::Aim(id)
+        if folded { Act::Open(id) } else { Act::Aim(id) }
     }
 
     /// `→ title · claude 12% · running, esc interrupts`. No id: a conversation
@@ -1267,7 +1282,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 Event::Mouse(m) => home.mouse(m, Instant::now()),
                 _ => Act::None,
             };
-            let chosen = if let Act::Aim(id) | Act::Step(id) = act { Some(id) } else { None };
+            let chosen = if let Act::Aim(id) | Act::Open(id) | Act::Step(id) = act { Some(id) } else { None };
             let done = match act {
                 Act::None => Ok(()),
                 Act::Send(text) => {
@@ -1275,8 +1290,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     way = Some(send(&ctx.store, home.aim(), text));
                     // The left pane follows; a stay is for the chat shown.
                     match home.aim() {
-                        t @ Target::Chat(_) if headless::target(&ctx.store) != Some(t) => headless::set_target(&ctx.store, t),
-                        _ => Ok(()),
+                        t @ Target::Chat(id) => ctx.store.opened(id).and_then(|()| {
+                            if headless::target(&ctx.store) == Some(t) { Ok(()) } else { headless::set_target(&ctx.store, t) }
+                        }),
+                        Target::New { .. } => Ok(()),
                     }
                 }
                 Act::Tell(all) => home.tell(&all),
@@ -1287,6 +1304,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 }
                 // A chat with a screen of its own is shown there.
                 Act::Aim(id) => run::show(ctx, id, true).map(drop),
+                Act::Open(id) => ctx.store.opened(id).and_then(|()| run::show(ctx, id, true)).map(drop),
                 Act::Step(id) => run::show(ctx, id, false).map(drop),
                 Act::Mode => mode::toggle(ctx).and_then(|says| {
                     home.status = says;
@@ -1571,6 +1589,8 @@ mod tests {
             h.app.chats.insert(id, Chat::of(&n, &[], &Topics::default(), Doing::Waiting));
             h.known.insert(id, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: true, question: id == 2, live: Some(Live::default()), stamp: None });
         }
+        // Before any real time: 1, 2, 3.
+        h.app.opened = (1..=3).map(|id| (id, format!("1{id}"))).collect();
         h.app.open.clear();
         h.poll(true);
         (h, d)
@@ -1681,7 +1701,7 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("! 1 asks (1/1): Drink?") && s.contains("→ Chat 3"), "{s}");
         let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
-        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Aim(1));
+        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Open(1));
         assert!(screen(&mut h).contains("→ your answer to 1's question · Parsers"));
         h.editor.insert("water");
         let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
@@ -1692,7 +1712,7 @@ mod tests {
         h.app.fold_all_but(None);
         let s = screen(&mut h);
         let y = s.lines().position(|l| l.starts_with("! 3 · prompt 3")).expect(&s);
-        assert_eq!(h.click(y as u16), Act::Aim(1));
+        assert_eq!(h.click(y as u16), Act::Open(1));
     }
 
     #[test]
@@ -1701,7 +1721,7 @@ mod tests {
         let (mut h, _d) = three(Live { busy: true, turn: turn(Vec::new()), asks: vec![ask], ..Live::default() });
         let s = screen(&mut h);
         let y = s.lines().position(|l| l.starts_with("! 1 · about parsers") && l.trim_end().ends_with("waits for your answer")).expect(&s);
-        assert_eq!(h.click(y as u16), Act::Aim(1));
+        assert_eq!(h.click(y as u16), Act::Open(1));
         let s = screen(&mut h);
         assert!(s.contains("! 1 wants to run a command") && !s.contains("reply 3"), "open alone, with its answers under the timeline: {s}");
     }
@@ -1813,7 +1833,7 @@ mod tests {
         assert_eq!(enter(&mut h, Instant::now() + SEEN), Act::Send("a line".into()));
         // Going to a chat brings up what it asks.
         let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
-        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Aim(2));
+        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Open(2));
         h.set(Target::Chat(1));
         let s = screen(&mut h);
         assert!(s.contains("! 1 asks (1/1): Drink?") && s.contains("→ your answer to 1's question"), "{s}");
@@ -1840,6 +1860,41 @@ mod tests {
         assert_eq!(h.aim(), Target::Chat(2));
         h.set(Target::New { other: false });
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(3), "from a new prompt, the last chat");
+    }
+
+    fn order(h: &Home) -> Vec<u32> {
+        let mut out = vec![h.app.neighbour(None, -1).unwrap()];
+        while let Some(id) = h.app.neighbour(out.last().copied(), -1) {
+            out.push(id);
+        }
+        out.reverse();
+        out
+    }
+
+    #[test]
+    fn opening_moves_a_chat_to_the_bottom_and_stepping_does_not() {
+        let (mut h, _d) = three(Live::default());
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        assert_eq!((arrow(&mut h, KeyCode::Up, both), arrow(&mut h, KeyCode::Up, both)), (Act::Step(2), Act::Step(1)));
+        assert_eq!(order(&h), [1, 2, 3]);
+        // A click on the heading of the chat stepped to only aims.
+        let at = |h: &mut Home, s: &str| screen(h).lines().position(|l| l.contains(s)).unwrap() as u16;
+        let y = at(&mut h, "1 · new chat");
+        assert_eq!((h.click(y), order(&h)), (Act::Aim(1), vec![1, 2, 3]));
+        // A line written there moves it, at once.
+        h.sent();
+        assert_eq!((order(&h), h.app.last_chat(), h.app.follow), (vec![2, 3, 1], Some(1), true));
+        h.sending = false;
+        std::thread::sleep(Duration::from_millis(2));
+        let y = at(&mut h, "2 · prompt 2");
+        assert_eq!((h.click(y), order(&h)), (Act::Open(2), vec![3, 1, 2]));
+        // A choice in the left pane that only steps, as its arrows do.
+        h.set(Target::Chat(3));
+        assert_eq!((order(&h), h.aim()), (vec![3, 1, 2], Target::Chat(3)));
+        // Writing a new prompt moves nothing.
+        h.set(Target::New { other: false });
+        h.sent();
+        assert_eq!(order(&h), [3, 1, 2]);
     }
 
     #[test]
@@ -1894,7 +1949,7 @@ mod tests {
         assert!(!s.join("\n").contains("reply 2"), "{s:?}");
         let x = s[1].chars().position(|c| c == '◆').unwrap() as u16;
         let click = |h: &mut Home, column, row| h.mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE }, Instant::now());
-        assert_eq!(click(&mut h, x, 1), Act::Aim(2));
+        assert_eq!(click(&mut h, x, 1), Act::Open(2));
         let s = tall(&mut h);
         assert!(s.join("\n").contains("reply 2") && s.join("\n").contains("→ Chat 3"), "{s:?}");
         // What is below the band is clicked where it is seen.

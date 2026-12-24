@@ -9,9 +9,16 @@ pub fn now() -> String {
 
 /// Now, as harnesses write it in their transcripts: `...SS.mmmZ`.
 pub fn now_ms() -> String {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    let secs = stamp(now.as_secs());
-    format!("{}.{:03}Z", secs.trim_end_matches('Z'), now.subsec_millis())
+    stamp_ms(millis())
+}
+
+pub fn millis() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// Milliseconds since 1970-01-01, written as [`now_ms`] does.
+pub fn stamp_ms(ms: u64) -> String {
+    format!("{}.{:03}Z", stamp(ms / 1000).trim_end_matches('Z'), ms % 1000)
 }
 
 /// Today's UTC date, `YYYY-MM-DD`.
