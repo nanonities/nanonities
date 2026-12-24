@@ -480,10 +480,13 @@ otherwise.
       indented under it, and the group is placed by the newest line written
       in any of it. Apart from each other, the two looked unrelated.
     - Decided (nitty 119; built on branch `w-closed-chats`, merged):
-      Recent chats holds only the open ones; the closed ones are below, in
-      a section **Closed chats**.
-      As built, not discussed: a conversation is closed when all its chats
-      are; a proposal counts as open. Each section has the order and
+      two sections, Recent chats and below it **Closed chats**.
+      Decided (nitty 118; built on branch `w-recent-live`, merged; it replaces "only
+      the open ones"): Recent chats holds what is running, asks, or waits
+      for the user; finished, stopped and closed chats are below. The state
+      the row shows decides. Nothing is closed by moving down: a line
+      written in it brings it back up.
+      As built, not discussed: a proposal is in Recent chats. Each section has the order and
       indent above; a row whose parent is in the other section goes under
       the nearest one above it in its own, else to the left edge. A
       section without chats has no heading.
