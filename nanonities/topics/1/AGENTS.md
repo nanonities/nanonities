@@ -263,6 +263,10 @@ into main in nitty 84):
     - Always asked, even under auto-yes or alt+g: `git push`, `sudo`, `rm -r`
       outside the project. It matches text: it catches accidents, it is
       not a security barrier.
+    - Decided (nitty 96, built in nitty 94): alt+a and alt+shift+a also
+      answer the always-asked command on screen, since it was asked; the
+      next such one is asked again. The answer keys work with the keyboard
+      in the left pane too; alt+shift+n there is still the new prompt.
     - A red `!` marks a chat blocked on an answer, in the sidebar and the
       timeline, with a count at the top of the sidebar. `◆` only means
       that the turn is over and it is the user's move.
