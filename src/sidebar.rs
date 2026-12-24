@@ -344,6 +344,8 @@ pub enum Action {
     /// Moves a chat or a reply under another one; to the top without one.
     MoveUnder { id: u32, parent: Option<u32> },
     Rename { topic: u32, title: String },
+    /// Shows or hides the map above the timeline.
+    Map,
     /// Reads the texts and opens the search input.
     Search,
     /// Closes; in the middle of a turn, only when asked twice.
@@ -414,6 +416,9 @@ pub struct App {
     /// The nitty that each line of the list as last drawn selects; none on a
     /// heading or a blank line.
     lines: Vec<Option<u32>>,
+    /// The map is on, and where its button was last drawn.
+    pub map: bool,
+    button: Rect,
     /// Averages and cache reads per day, when any nitty has numbers.
     pub foot: Option<Foot>,
     /// The tokens of context where a row warns and where the budget cut
@@ -443,6 +448,8 @@ impl Default for App {
             offset: 0,
             list_top: 0,
             lines: Vec::new(),
+            map: false,
+            button: Rect::default(),
             foot: None,
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
             moving: BTreeSet::new(),
@@ -683,6 +690,11 @@ impl App {
         if at.is_some() && rows[k].shown { Action::None } else { Action::Preview(rows[k].id) }
     }
 
+    /// A click anywhere: the map's button, else a row.
+    fn click_at(&mut self, x: u16, y: u16, rows: &[Item]) -> Action {
+        if self.button.contains((x, y).into()) { Action::Map } else { self.click(y, rows) }
+    }
+
     /// A click on a row: select it and show it.
     pub fn click(&mut self, row: u16, rows: &[Item]) -> Action {
         let Some(i) = row.checked_sub(self.list_top).map(|r| r as usize) else { return Action::None };
@@ -787,6 +799,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let [name, count] = Layout::horizontal([Constraint::Min(0), Constraint::Length(blocked.len() as u16)]).areas(head);
     f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), name);
     f.render_widget(Paragraph::new(blocked).style(Style::default().red().bold().reversed()), count);
+    app.button = Rect::default();
     if app.searching() && app.input.as_ref().is_some_and(|i| !i.text.trim().is_empty()) {
         draw_hits(f, app, rows, list);
     } else {
@@ -832,6 +845,9 @@ pub fn indent(depth: usize) -> String {
 
 /// The headings of the two sections; a section without chats has none.
 const HEADINGS: [&str; 2] = [" RECENT CHATS", " CLOSED CHATS"];
+
+/// The button at the right end of the first heading: a switch for the map.
+const SWITCH: [&str; 2] = ["map ○─ ", "map ─● "];
 
 /// One line of the list.
 #[derive(Clone, Copy)]
@@ -884,6 +900,14 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
         lines.push(line);
     }
     f.render_widget(Paragraph::new(lines), area);
+    // The first line of the list is a heading, unless there are no chats.
+    if app.offset == 0 && !rows.is_empty() {
+        let text = Span::raw(SWITCH[usize::from(app.map)]);
+        let wide = (text.width() as u16).min(area.width);
+        app.button = Rect { x: area.right() - wide, width: wide, height: 1, ..area }.intersection(area);
+        let style = if app.map { Style::default().cyan().bold() } else { Style::default().dark_gray() };
+        f.render_widget(Paragraph::new(text.style(style)), app.button);
+    }
 }
 
 /// The two lines of the conversation whose latest chat is `rows[k]`.
@@ -1076,6 +1100,10 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             topics.rename(topic, &title)?;
             topics.save(&ctx.store)?;
         }
+        Action::Map => {
+            app.map = crate::map::toggle(&ctx.store)?;
+            app.status = if app.map && !headless::in_main(ctx)? { "The map is on; it shows above the timeline only.".into() } else { String::new() };
+        }
         Action::Search => app.start_search(ctx.store.docs()?),
         Action::Close(id) => app.status = headless::ask_close(ctx, id).says(),
         Action::Continue(id) => {
@@ -1180,6 +1208,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 };
             }
         }
+        app.map = crate::map::is_on(&ctx.store);
         app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
         if selected != Some(app.cursor) {
@@ -1201,7 +1230,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     action = app.key(k, &rows, Instant::now());
                 }
                 Event::Mouse(m) => match m.kind {
-                    MouseEventKind::Down(MouseButton::Left) => action = app.click(m.row, &rows),
+                    MouseEventKind::Down(MouseButton::Left) => action = app.click_at(m.column, m.row, &rows),
                     MouseEventKind::ScrollDown if app.input.is_none() => action = app.step(&rows, 1),
                     MouseEventKind::ScrollUp if app.input.is_none() => action = app.step(&rows, -1),
                     _ => {}
@@ -1473,6 +1502,23 @@ mod tests {
             assert_eq!(app.cursor, Some(ends));
         }
         assert!(screen(&mut app, &rows, 11)[1].starts_with(" RECENT CHATS"));
+    }
+
+    #[test]
+    fn the_button_beside_the_first_heading_turns_the_map_on_and_off() {
+        let rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        let mut app = App { cursor: Some(20), ..App::default() };
+        assert!(screen(&mut app, &rows, 11)[1].ends_with(" map ○─ "));
+        assert_eq!((app.click_at(22, 1, &rows), app.click_at(23, 1, &rows), app.click_at(29, 1, &rows)), (Action::None, Action::Map, Action::Map));
+        assert_eq!(app.click_at(25, 3, &rows), Action::Show(20));
+        app.map = true;
+        assert!(screen(&mut app, &rows, 11)[1].ends_with(" map ─● "));
+        // Scrolled away with its heading, it takes no click.
+        app.cursor = Some(1);
+        assert!(!screen(&mut app, &rows, 11).join("").contains("map"));
+        assert_ne!(app.click_at(25, 1, &rows), Action::Map);
+        // Without chats there is no heading to stand beside.
+        assert!(!screen(&mut App::default(), &[], 11).join("").contains("map"));
     }
 
     #[test]
@@ -1803,7 +1849,7 @@ mod tests {
         let style = |y: u16| term.backend().buffer()[(3, y)].style();
         let has = |y: u16, m: Modifier| style(y).add_modifier.contains(m);
         assert!(line(0).starts_with('\u{258c}') && line(0).contains("proj"), "{:?}", line(0));
-        assert_eq!(line(1).trim_end(), " RECENT CHATS");
+        assert_eq!(line(1), " RECENT CHATS          map ○─ ");
         assert!(line(3).starts_with("›● t2") && line(3).ends_with(" 12%"), "{:?}", line(3));
         assert!(line(4).starts_with("   running"), "{:?}", line(4));
         assert_eq!((line(6).trim_end(), line(7).trim_end()), (" ○ t3", "   not started"));

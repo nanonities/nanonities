@@ -7,7 +7,9 @@
 //! One that would start too far to the right starts anew on the left, after
 //! the title of the chat it came out of.
 
+use crate::nitty::Store;
 use crate::timeline::{Doing, cut};
+use anyhow::Result;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -15,6 +17,7 @@ use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use std::collections::{BTreeMap, VecDeque};
+use std::fs;
 
 /// The band with its heading and its lower edge: about what four recent chats
 /// take on the left. With fewer lanes it is lower.
@@ -29,6 +32,21 @@ const TITLES: [usize; 3] = [48, 36, 24];
 const JOINT: usize = 5;
 /// A lane with fewer columns than this starts anew on the left.
 const LANE: usize = 30;
+
+/// In `.nanonities/` while the map is on: both panes turn it on and off.
+const ON: &str = "map";
+
+pub fn is_on(store: &Store) -> bool {
+    store.dir().join(ON).exists()
+}
+
+/// Shows or hides the map; the next start finds it as it is left. Gives back
+/// whether it is on now.
+pub fn toggle(store: &Store) -> Result<bool> {
+    let (file, on) = (store.dir().join(ON), !is_on(store));
+    if on { fs::write(file, "")? } else { fs::remove_file(file)? }
+    Ok(on)
+}
 
 /// A chat, as the map needs it.
 #[derive(Debug, Clone, PartialEq)]
