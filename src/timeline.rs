@@ -10,6 +10,9 @@
 //! divider gives that chat the keyboard, in the main area; what is typed
 //! here goes to the main area too.
 //!
+//! Once a turn has its answer, the steps to it (tool calls, and what the
+//! harness said between them) hide behind one grey line; a click shows them.
+//!
 //! With `headless` on, `home.rs` draws the same scroll as an accordion (The
 //! composer, point 12): a conversation that is not open is one line, and a
 //! scroll bar stands on the right edge.
@@ -39,6 +42,8 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// More tool calls in a row than this fold to a count and the last one.
 const TOOLS: usize = 3;
 const WHEEL: usize = 3;
+/// What n8s writes of itself in a chat; what follows it is another answer.
+const ASKED: &str = "n8s asked for";
 /// Closes the chat whose heading, or input box, it stands on.
 pub(crate) const CROSS: &str = " ✕ ";
 /// Its columns, all of which take the click.
@@ -122,8 +127,8 @@ pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
     let mut out: Vec<Turn> = Vec::new();
     for (at, e) in entries {
         let e = match e {
-            Entry::User(t) if t.starts_with(CLOSING_PREFIX) => Entry::Tool("n8s asked for the return".into()),
-            Entry::User(t) if t.starts_with(HANDOFF_PREFIX) => Entry::Tool("n8s asked for a handoff".into()),
+            Entry::User(t) if t.starts_with(CLOSING_PREFIX) => Entry::Tool(format!("{ASKED} the return")),
+            Entry::User(t) if t.starts_with(HANDOFF_PREFIX) => Entry::Tool(format!("{ASKED} a handoff")),
             Entry::User(t) if t.starts_with("[Request interrupted") => Entry::Tool("interrupted".into()),
             Entry::User(t) => {
                 out.push(Turn { at, prompt: clean(n, &t), entries: Vec::new() });
@@ -155,6 +160,8 @@ pub enum Kind {
     Folded,
     /// What an open chat waits for an answer to.
     Asks,
+    /// Stands for the steps of an answered turn.
+    Steps,
     Body,
 }
 
@@ -189,15 +196,56 @@ fn tool_line(text: &str, width: usize) -> Line<'static> {
     Line::from(format!("⚙ {}", text.chars().take(width.saturating_sub(2)).collect::<String>())).dark_gray()
 }
 
-fn body(t: &Turn, width: usize) -> Vec<Line<'static>> {
+/// Which entries were only steps to an answer: the tool calls, and what was
+/// said between them. None where no answer followed, as after an interrupt.
+/// Text of more than one line stays: it may be an answer that the chat gave
+/// before it went on working.
+fn steps(entries: &[Entry]) -> Vec<bool> {
+    let asked = |e: &Entry| matches!(e, Entry::Tool(s) if s.starts_with(ASKED));
+    let mut out = Vec::new();
+    for part in entries.chunk_by(|_, b| !asked(b)) {
+        let answered = matches!(part.last(), Some(Entry::Assistant(_)));
+        out.extend(part.iter().enumerate().map(|(i, e)| {
+            answered
+                && i + 1 < part.len()
+                && match e {
+                    Entry::Tool(_) => true,
+                    Entry::Assistant(s) => !s.trim().contains('\n'),
+                    Entry::User(_) => false,
+                }
+        }));
+    }
+    out
+}
+
+/// How a turn shows its steps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Steps {
+    /// It still runs: as they come.
+    Live,
+    Hidden,
+    /// Hidden, and opened by a click.
+    Opened,
+}
+
+/// A turn's lines, and which of them stands for its steps.
+fn body(t: &Turn, width: usize, show: Steps) -> (Vec<Line<'static>>, Option<usize>) {
     let mut out = prompt_lines(&t.prompt, width);
-    for run in t.entries.chunk_by(|a, b| matches!((a, b), (Entry::Tool(_), Entry::Tool(_)))) {
+    let hide = if show == Steps::Live { vec![false; t.entries.len()] } else { steps(&t.entries) };
+    let count = hide.iter().filter(|h| **h).count();
+    let toggle = (count > 0).then(|| {
+        let mark = if show == Steps::Opened { "▾" } else { "▸" };
+        out.push(Line::from(format!("{mark} {count} step{}", if count == 1 { "" } else { "s" })).dark_gray());
+        out.len() - 1
+    });
+    let shown: Vec<&Entry> = t.entries.iter().zip(hide).filter(|(_, h)| !h || show == Steps::Opened).map(|(e, _)| e).collect();
+    for run in shown.chunk_by(|a, b| matches!((a, b), (Entry::Tool(_), Entry::Tool(_)))) {
         out.push(Line::from(""));
         match run {
             [Entry::User(s) | Entry::Assistant(s)] => out.extend(wrap(s, width).into_iter().map(Line::from)),
             tools => {
                 let all: Vec<&str> = tools.iter().filter_map(|e| if let Entry::Tool(s) = e { Some(s.as_str()) } else { None }).collect();
-                if all.len() > TOOLS {
+                if all.len() > TOOLS && show != Steps::Opened {
                     out.push(tool_line(&format!("{} tool calls, the last one:", all.len()), width));
                     out.push(tool_line(all[all.len() - 1], width));
                 } else {
@@ -206,7 +254,7 @@ fn body(t: &Turn, width: usize) -> Vec<Line<'static>> {
             }
         }
     }
-    out
+    (out, toggle)
 }
 
 /// `── 50 · new chat · # topic · title ─────`, and `✕` at the end if `cross`.
@@ -266,9 +314,10 @@ fn weight(t: &Turn) -> usize {
     t.entries.iter().map(|e| 1 + match e { Entry::User(s) | Entry::Assistant(s) | Entry::Tool(s) => s.len() }).sum()
 }
 
-/// The wrapped bodies: for each turn, the width and the weight they were
-/// made with. A transcript only grows.
-type Bodies = HashMap<Key, (usize, usize, Rc<Vec<Line<'static>>>)>;
+/// The wrapped bodies: for each turn, the width, the weight and the steps
+/// they were made with, and the line that stands for the steps. A transcript
+/// only grows.
+type Bodies = HashMap<Key, ((usize, usize, Steps), Rc<Vec<Line<'static>>>, Option<usize>)>;
 
 #[derive(Default)]
 pub struct App {
@@ -278,6 +327,8 @@ pub struct App {
     pub target: Option<u32>,
     /// Running chats shown in full above the last block.
     pub unfolded: BTreeSet<u32>,
+    /// Answered turns whose steps a click opened.
+    steps: BTreeSet<Key>,
     /// Which chats are one conversation.
     pub flows: Flows,
     /// The chats whose conversations are here, the others being hidden whole;
@@ -406,6 +457,8 @@ impl App {
     pub fn layout(&mut self, width: usize) {
         let anchor = self.rows.get(self.top).map(|r| r.key);
         let into = anchor.map_or(0, |k| self.rows[..self.top].iter().rev().take_while(|r| r.key == k).count());
+        let under = anchor.map_or(0, |k| self.rows[self.top..].iter().take_while(|r| r.key == k).count());
+        let same_width = width == self.width;
         let blocks = self.blocks();
         let last = blocks.last().and_then(|b| b.last()).copied();
         let mut rows = Vec::new();
@@ -460,15 +513,22 @@ impl App {
                 own(Kind::Live, Line::from(vec![Span::raw(text).yellow(), Span::raw("  click to unfold").dark_gray()]));
                 continue;
             }
-            let lines = match self.bodies.get(&key) {
-                Some((w, n, lines)) if (*w, *n) == (width, weight(turn)) => lines.clone(),
+            let steps = match chat.doing {
+                Doing::Running | Doing::Asks if k + 1 == turns.len() => Steps::Live,
+                _ if self.steps.contains(&key) => Steps::Opened,
+                _ => Steps::Hidden,
+            };
+            let made = (width, weight(turn), steps);
+            let (lines, toggle) = match self.bodies.get(&key) {
+                Some((with, lines, toggle)) if *with == made => (lines.clone(), *toggle),
                 _ => {
-                    let lines = Rc::new(body(turn, width));
-                    self.bodies.insert(key, (width, weight(turn), lines.clone()));
-                    lines
+                    let (lines, toggle) = body(turn, width, steps);
+                    let lines = Rc::new(lines);
+                    self.bodies.insert(key, (made, lines.clone(), toggle));
+                    (lines, toggle)
                 }
             };
-            rows.extend((0..lines.len()).map(|i| Row { key, kind: Kind::Body, text: Text::Body(lines.clone(), i) }));
+            rows.extend((0..lines.len()).map(|i| Row { key, kind: if toggle == Some(i) { Kind::Steps } else { Kind::Body }, text: Text::Body(lines.clone(), i) }));
             for asks in chat.asks.iter().filter(|_| k + 1 == turns.len()) {
                 let own = |line| Row { key, kind: Kind::Asks, text: Text::Own(line) };
                 rows.push(own(Line::from("")));
@@ -486,6 +546,8 @@ impl App {
         self.width = width;
         if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| r.key == k)) {
             let len = self.rows[at..].iter().take_while(|r| Some(r.key) == anchor).count();
+            // Its steps went: the answer, at its end, is what stays in place.
+            let into = if same_width && len < into + under { len.saturating_sub(under) } else { into };
             self.top = at + into.min(len - 1);
         } else if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| self.flows.together(r.key.0, k.0))) {
             // Its conversation folded.
@@ -557,6 +619,16 @@ impl App {
                     self.unfolded.insert(id);
                 }
                 self.layout(self.width);
+            }
+            Kind::Steps => {
+                let (key, top) = (row.key, self.top);
+                if !self.steps.remove(&key) {
+                    self.steps.insert(key);
+                }
+                self.layout(self.width);
+                // Only what is under the click moved.
+                self.top = top.min(self.end());
+                self.follow = self.top == self.end();
             }
             Kind::Body => {}
         }
@@ -1160,8 +1232,63 @@ mod tests {
     #[test]
     fn many_tool_calls_fold_to_a_count() {
         let tools = |n: usize| Turn { at: String::new(), prompt: "p".into(), entries: (1..=n).map(|i| Entry::Tool(format!("t{i}"))).collect() };
-        assert_eq!(body(&tools(3), 40).len(), 5);
-        let many: Vec<String> = body(&tools(9), 40).iter().map(Line::to_string).collect();
+        assert_eq!(body(&tools(3), 40, Steps::Live).0.len(), 5);
+        let many: Vec<String> = body(&tools(9), 40, Steps::Live).0.iter().map(Line::to_string).collect();
         assert_eq!(many, ["› p", "", "⚙ 9 tool calls, the last one:", "⚙ t9"]);
+    }
+
+    /// A turn that says and does some things before its answer.
+    fn worked(at: &str, prompt: &str) -> Turn {
+        let entries = vec![
+            Entry::Assistant("I look first.".into()),
+            Entry::Tool("Bash: ls".into()),
+            Entry::Tool("Read: a".into()),
+            Entry::Assistant("The\nanswer.".into()),
+        ];
+        Turn { at: at.into(), prompt: prompt.into(), entries }
+    }
+
+    #[test]
+    fn the_steps_hide_once_the_answer_is_there() {
+        let mut a = accordion(vec![(1, vec![worked("T1", "a"), worked("T2", "b")])], &[1]);
+        a.height = 30;
+        a.layout(40);
+        let whole = ["I look first.", "⚙ Bash: ls", "⚙ Read: a", "The", "answer."];
+        assert_eq!(text(&a)[1..5], ["› a", "▸ 3 steps", "The", "answer."]);
+        assert_eq!(text(&a)[5..], [&["› b"], &whole[..]].concat(), "still running");
+        a.chats.get_mut(&1).unwrap().doing = Doing::Asks;
+        a.layout(40);
+        assert!(text(&a).contains(&"⚙ Read: a".to_string()));
+        a.chats.get_mut(&1).unwrap().doing = Doing::Finished;
+        a.layout(40);
+        assert_eq!(text(&a)[5..], ["› b", "▸ 3 steps", "The", "answer."]);
+        // A click shows them, another hides them again.
+        let at = a.rows.iter().position(|r| r.kind == Kind::Steps).unwrap() as u16;
+        assert_eq!(a.click(at), None);
+        assert_eq!(text(&a)[1..8], [&["› a", "▾ 3 steps"], &whole[..]].concat());
+        a.click(at);
+        assert_eq!(text(&a)[1..5], ["› a", "▸ 3 steps", "The", "answer."]);
+    }
+
+    #[test]
+    fn only_steps_to_an_answer_hide() {
+        let (say, tool) = (|s: &str| Entry::Assistant(s.into()), |s: &str| Entry::Tool(s.into()));
+        assert_eq!(steps(&[say("a"), tool("t"), tool("interrupted")]), [false; 3]);
+        assert_eq!(steps(&[say("1. one\n2. two"), tool("t"), say("Recorded.")]), [false, true, false]);
+        assert_eq!(steps(&[tool("t"), say("Yes."), tool("n8s asked for the return"), tool("t"), say("ret")]), [true, false, true, true, false]);
+        assert_eq!(steps(&[]), [false; 0]);
+    }
+
+    #[test]
+    fn the_answer_being_read_stays_in_place_when_the_steps_hide() {
+        let mut t = worked("T1", "a");
+        t.entries[3] = Entry::Assistant((0..30).map(|i| format!("l{i}\n")).collect());
+        let mut a = accordion(vec![(1, vec![t])], &[1]);
+        a.height = 5;
+        a.layout(40);
+        a.top = a.rows.iter().position(|r| r.line().to_string() == "l9").unwrap();
+        a.chats.get_mut(&1).unwrap().doing = Doing::Finished;
+        a.layout(40);
+        assert_eq!(a.rows[a.top].line().to_string(), "l9");
     }
 }
