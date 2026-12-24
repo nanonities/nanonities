@@ -15,6 +15,7 @@
 //! scroll bar stands on the right edge.
 
 use crate::flow::Flows;
+use crate::sidebar::urgency;
 use crate::harness::{CLOSING_PREFIX, HANDOFF_PREFIX};
 use crate::nitty::{Nitty, State, Store, WAITING, without_header};
 use crate::prompt::{prompt_of, selected_path, wrap};
@@ -58,8 +59,10 @@ pub enum Doing {
     Running,
     /// Stopped in the middle of a turn: a permission, or a question.
     Asks,
-    /// Its turn ended: the user's line is next.
+    /// Its turn ended with a question.
     Waiting,
+    /// Its turn ended without one.
+    Finished,
     /// Open, without a process.
     Ended,
     Closed,
@@ -72,6 +75,7 @@ impl Doing {
             Doing::Running => ("●", "running"),
             Doing::Asks => ("!", "waits for your answer"),
             Doing::Waiting => ("◆", "waiting for you"),
+            Doing::Finished => ("✓", "finished"),
             Doing::Ended => ("◌", ""),
             Doing::Closed => (" ", "closed"),
         }
@@ -352,7 +356,7 @@ impl App {
         let mut out = self.chats.get(&latest)?.clone();
         for c in self.chats.iter().filter(|(i, _)| self.flows.together(**i, id)).map(|(_, c)| c) {
             out.auto |= c.auto;
-            if c.doing == Doing::Asks || (c.doing == Doing::Running && out.doing != Doing::Asks) {
+            if urgency(c.doing.says().0) > urgency(out.doing.says().0) {
                 out.doing = c.doing;
             }
         }
