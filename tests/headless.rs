@@ -243,7 +243,8 @@ fn chats_run_headless_under_one_input() {
     t.keys(&ws.sidebar, &["M-X"]).unwrap();
     sees(&env, "5: a turn is running: again to cut it and close");
     assert_eq!(store.get(5).unwrap().meta.state, State::Open);
-    click("→ 5 ·");
+    // The box's own ✕, on its upper edge.
+    click("✕ ╮");
     sees(&env, "5 closed");
     sees(&env, "→ new chat · claude");
     assert!(line("one two").is_none(), "folded: {}", screen(&env));
