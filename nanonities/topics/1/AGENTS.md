@@ -354,6 +354,34 @@ Decided (2026-12-24, nitty 98; built in nitty 99 and merged into main, `src/flow
     line, which name other subjects. Tried with a real claude: it read the
     right file, two chats back.
 
+Decided (2026-12-24, nitty 101; built in nitty 102 and
+merged into main in nitty 108):
+
+20. Starting empty, in headless mode. `n8s` opens on a new prompt with the
+    keyboard, no chat selected, and an empty right pane.
+    - The right pane shows only the conversations of this start: those
+      written in or chosen since. Older ones are not there, not even
+      folded; the left pane lists them all, and choosing one brings it in.
+    - The first line is a new prompt: no parent, no summary; its topic is
+      found by similarity as always.
+    - Until the first line is sent, a grey line offers
+      `alt+shift+↑ last conversation`.
+    - Nothing is closed or stopped; what any chat asks still shows above
+      the input (point 16). Unsent text is kept in the input.
+    - Every run of `n8s` is a start, also after `q` or a closed terminal.
+      Not a start: the workspace is open in another terminal (the second
+      joins it as it is), or a pane restarts after a rebuild.
+    - Setting `start = "empty"` (default) or `"last"` (the right pane as it
+      was left), global or per project. No popup on closing: closing the
+      terminal only detaches tmux, so n8s could not ask, and nothing is
+      lost.
+    - As built, not discussed: `.nanonities/start` holds the time of the last
+      empty start and the chats chosen since; without it nothing is hidden.
+      `alt+shift+↑` goes first through what is shown, then brings in the
+      hidden conversations, the latest first. In the left pane, with no row
+      selected, `↑` or `↓` takes the first one. `"last"` leaves the file
+      as it is, so what an earlier empty start hid stays hidden.
+
 ## Chats and topics (decided 2026-12-23, nitties 41 and 43)
 
 The words are in the root's Terms. These replace whatever below says
@@ -726,7 +754,9 @@ Decided (2026-12-21):
     on the left, the selected nitty's session in the main area, the
     others running underneath. It creates the project's tmux session or
     joins it if it exists; closing the terminal detaches, and `n8s`
-    again finds everything as it was.
+    again finds everything as it was. Changed (nitty 101): the sessions
+    and the left pane, yes; the right pane starts empty (The composer,
+    point 20).
 13. First run: `n8s` in a project without `.nanonities/` creates it and
     shows an empty prompt; what the user types becomes the first chat
     and starts its session (UI point 1). No `init` or `new` by hand.
@@ -925,7 +955,11 @@ the split of new prompts, the measured thresholds. New tests:
 The composer, points 12 and 13; tested with the fake harness and through a
 real tmux client, not with a real claude; `tests/outdated.rs`. Nitty 83:
 The composer, points 5, 15 and 16, merged into main in nitty 84;
-tested with the fake harness, and with two real claude chats.
+tested with the fake harness, and with two real claude chats. Nitty 102:
+The composer, point 20 (`run::start`, `headless::begin`); `tests/start.rs`
+runs the real `n8s` in terminals of a second tmux server. Run from a chat
+that n8s drives, `cargo test` needs the `N8S_*` variables unset: with
+`N8S_DRIVEN` set, five hook tests fail.
 
 - `src/lib.rs` holds the modules; `src/main.rs` is the `n8s` binary:
   alone, the workspace; `init`, `new <title> [--under <id>] [--seed
