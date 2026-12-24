@@ -1,8 +1,8 @@
 //! `n8s sidebar`: the list on the left of the workspace.
 //!
 //! The conversations (`flow.rs`), the one the user wrote in last on top, each
-//! with its state on a second line: first those with an open chat, then the
-//! closed ones. One that came out of another is indented under it. Activity moves nothing: it only changes the
+//! with its state on a second line: first those that work, ask or did not
+//! start, then the finished, stopped and closed ones. One that came out of another is indented under it. Activity moves nothing: it only changes the
 //! mark and the second line. It
 //! rereads the store and tmux every second and holds no state of its own
 //! beyond the cursor, whether it has the keyboard and an input being typed.
@@ -123,6 +123,26 @@ impl Item {
     }
 }
 
+impl Item {
+    /// Whether its row is in "Recent chats": it works, needs the user or did
+    /// not start. What is finished, stopped or closed is below.
+    fn current(&self) -> bool {
+        match self.state {
+            State::Proposed => true,
+            State::Closed => false,
+            // As in `says`: a turn that ended without a question is finished.
+            State::Open if self.waiting => self.asks || self.question.is_some() || self.since == 0,
+            State::Open => self.run == Run::Running,
+        }
+    }
+}
+
+/// The chat whose state stands for the whole conversation of `r`, its latest
+/// one: the most urgent, else `r`.
+fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
+    rows.iter().filter(|o| o.flow == r.flow).max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote)).unwrap_or(r)
+}
+
 /// How much a mark matters among those of one conversation: what cannot go on
 /// without the user, what works, what asks, what is finished, then the rest.
 pub(crate) fn urgency(mark: &str) -> usize {
@@ -130,8 +150,8 @@ pub(crate) fn urgency(mark: &str) -> usize {
 }
 
 /// The rows of "Recent chats" and of "Closed chats", each with its depth: of
-/// each conversation the chat the user wrote in last. One is closed when all
-/// its chats are. A conversation that came out of another is under it, or
+/// each conversation the chat the user wrote in last. The state its row shows
+/// decides the section (`Item::current`). A conversation that came out of another is under it, or
 /// under the nearest one above it in the same section, and the whole group
 /// stands where its newest line puts it.
 fn sections(rows: &[Item]) -> [Vec<(usize, usize)>; 2] {
@@ -143,7 +163,7 @@ fn sections(rows: &[Item]) -> [Vec<(usize, usize)>; 2] {
             *head = k;
         }
     }
-    let live: BTreeSet<u32> = rows.iter().filter(|r| r.state != State::Closed).map(|r| r.flow).collect();
+    let live: BTreeSet<u32> = heads.iter().filter(|(_, k)| speaks(rows, &rows[**k]).current()).map(|(f, _)| *f).collect();
     let above = |flow: u32| {
         let up = |f: u32| rows[heads[&f]].under.filter(|u| *u < f && heads.contains_key(u));
         std::iter::successors(up(flow), |f| up(*f)).find(|f| live.contains(f) == live.contains(&flow))
@@ -870,8 +890,7 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, depth: usize, selected: bool, 
     let r = &rows[k];
     let wide = |s: &str| Span::raw(s.to_string()).width();
     let whole: Vec<&Item> = rows.iter().filter(|o| o.flow == r.flow).collect();
-    // The chat whose state stands for all of them: the most urgent, else the latest.
-    let speaks = whole.iter().copied().max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote)).unwrap_or(r);
+    let speaks = speaks(rows, r);
     let mut style = Style::default();
     if whole.iter().all(|r| r.state == State::Closed) {
         style = style.dark_gray();
@@ -1396,6 +1415,31 @@ mod tests {
         let s = screen(&mut app, &rows, 11);
         assert!(s[1].starts_with(" CLOSED CHATS") && s[3].starts_with("›  t10"), "{s:?}");
         assert_eq!((app.click(1, &rows), app.click(3, &rows)), (Action::None, Action::Show(10)));
+    }
+
+    #[test]
+    fn only_what_works_asks_or_did_not_start_is_recent() {
+        // Apart, so that each is a row; the newest first.
+        let mut rows: Vec<Item> = (1..=8).map(|i| item(i, None, 1, State::Open, 100 - u64::from(i))).collect();
+        let done = |r: &mut Item| (r.waiting, r.since) = (true, 1_000);
+        done(&mut rows[0]);
+        rows[1].run = Run::Ended;
+        (rows[2].state, rows[2].run) = (State::Closed, Run::None);
+        done(&mut rows[3]);
+        // It asks, and still does when its process ended.
+        (rows[3].question, rows[3].run) = (Some("red?".into()), Run::Ended);
+        // "waiting for you": no turn ended.
+        (rows[4].waiting, rows[4].run) = (true, Run::Ended);
+        (rows[5].state, rows[5].run) = (State::Proposed, Run::None);
+        done(&mut rows[7]);
+        rows[7].asks = true;
+        let split = |rows: &[Item]| sections(rows).map(|s| s.into_iter().map(|(k, _)| rows[k].id).collect::<Vec<_>>());
+        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8], vec![1, 2, 3]]);
+        // The state the row shows decides: 1 works on in an older chat of 3's.
+        rows[2].flow = 1;
+        assert_eq!(split(&rows)[1], [1, 2]);
+        rows[0].waiting = false;
+        assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
     }
 
     #[test]

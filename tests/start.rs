@@ -118,9 +118,10 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     assert_ne!(pid(), old);
     shows(&env, &["→ Second talk", "2 · new chat", "> half a line"], &["1 · ", LAST]);
 
-    // Chosen in the left pane, the other one comes in too.
+    // Chosen in the left pane, the other one comes in too. It asks, so it
+    // is above 2, which is finished.
     wait_for("the left pane on 2", || selected() == "2");
-    t.keys(&ws.sidebar, &["Down"]).unwrap();
+    t.keys(&ws.sidebar, &["Up"]).unwrap();
     shows(&env, &["→ First talk", "1 · new chat", "2 · Second talk"], &[]);
 
     // Left in a harness's own screen: a start shows the timeline again, and
