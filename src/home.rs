@@ -121,6 +121,8 @@ struct Known {
     /// Its harness asks something, in its own screen.
     asking: bool,
     waiting: bool,
+    /// Its last reply ends with a question.
+    question: bool,
     live: Option<Live>,
     stamp: Option<SystemTime>,
 }
@@ -260,7 +262,8 @@ impl Known {
             State::Closed => Doing::Closed,
             _ if self.asking || live.is_some_and(|l| !l.asks.is_empty()) => Doing::Asks,
             _ if live.is_some_and(|l| l.busy) || (self.screen && !self.waiting) => Doing::Running,
-            _ if self.driven || self.screen => Doing::Waiting,
+            _ if (self.driven || self.screen) && self.question => Doing::Waiting,
+            _ if self.driven || self.screen => Doing::Finished,
             _ => Doing::Ended,
         }
     }
@@ -460,7 +463,9 @@ impl Home {
             let (live, stamp) = old.filter(|_| driven).map_or((None, None), |k| (k.live, k.stamp));
             let live = if driven { live.or_else(|| Some(Live::default())) } else { Self::left(n) };
             let asking = screen && n.file(ASKING).exists();
-            let k = Known { nitty: n.clone(), base: reader.turns(&ctx.store, n), driven, screen, asking, waiting: n.file(WAITING).exists(), live, stamp };
+            let waiting = n.file(WAITING).exists();
+            let question = waiting && (driven || screen) && crate::thread::question(&ctx.store.root, n).is_some();
+            let k = Known { nitty: n.clone(), base: reader.turns(&ctx.store, n), driven, screen, asking, waiting, question, live, stamp };
             if let Some(p) = crate::usage::of(&ctx.store.root, n).and_then(|u| u.percent()) {
                 self.usage.insert(n.id, p);
             }
@@ -1269,7 +1274,7 @@ mod tests {
         h.app.accordion = true;
         h.app.chats.insert(1, Chat::of(&n, &[], &Topics::default(), doing));
         h.app.turns.insert(1, overlay(&n, &base, &live));
-        h.known.insert(1, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: false, live: Some(live), stamp: None });
+        h.known.insert(1, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: false, question: false, live: Some(live), stamp: None });
         // Lays out.
         screen(&mut h);
         h.poll(true);
@@ -1490,7 +1495,7 @@ mod tests {
             let n = store.start(id, "S", "claude", None).unwrap();
             let base = Rc::new(vec![Turn { at: format!("9{id}"), prompt: format!("prompt {id}"), entries: vec![Entry::Assistant(format!("reply {id}"))] }]);
             h.app.chats.insert(id, Chat::of(&n, &[], &Topics::default(), Doing::Waiting));
-            h.known.insert(id, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: true, live: Some(Live::default()), stamp: None });
+            h.known.insert(id, Known { nitty: n, base, driven: true, screen: false, asking: false, waiting: true, question: id == 2, live: Some(Live::default()), stamp: None });
         }
         h.app.open.clear();
         h.poll(true);
@@ -1517,7 +1522,7 @@ mod tests {
         h.set(Target::New { other: false });
         h.sent();
         h.poll(true);
-        assert!(h.app.open.is_empty() && screen(&mut h).contains("◆ 3 · prompt 3"));
+        assert!(h.app.open.is_empty() && screen(&mut h).contains("✓ 3 · prompt 3"));
     }
 
     #[test]
@@ -1784,7 +1789,7 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("reply 3") && !s.contains("prompt 2") && !s.contains(LAST), "{s}");
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
-        assert!(screen(&mut h).contains("◆ 3 · prompt 3"), "it folds as any other");
+        assert!(screen(&mut h).contains("✓ 3 · prompt 3"), "it folds as any other");
         // A line that is on its way takes the offer off too.
         h.begin();
         h.sent();

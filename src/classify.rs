@@ -144,14 +144,28 @@ pub fn is_yes_no(message: &str, reply: &str) -> bool {
 /// Whether `reply` holds a question: a `?` that ends a word, so not one
 /// inside a URL.
 fn asks(reply: &str) -> bool {
-    reply.split_whitespace().any(|w| w.trim_end_matches(['*', '_', ')', '"', '\'', '`']).ends_with('?'))
+    reply.split_whitespace().any(|w| ends(w, &['?']))
+}
+
+fn ends(word: &str, with: &[char]) -> bool {
+    word.trim_end_matches(['*', '_', ')', '"', '\'', '`']).ends_with(with)
 }
 
 /// Whether `reply` ends with a question: one in its last paragraph.
 pub fn ends_asking(reply: &str) -> bool {
+    question(reply).is_some()
+}
+
+/// The question `reply` ends with: the last one in its last paragraph, on
+/// one line, without Markdown's marks.
+pub fn question(reply: &str) -> Option<String> {
     let lines: Vec<&str> = reply.trim().lines().collect();
     let start = lines.iter().rposition(|l| l.trim().is_empty()).map_or(0, |i| i + 1);
-    asks(&lines[start..].join("\n"))
+    let words: Vec<&str> = lines[start..].iter().flat_map(|l| l.split_whitespace()).collect();
+    let end = words.iter().rposition(|w| ends(w, &['?']))?;
+    let from = words[..end].iter().rposition(|w| ends(w, &['.', '!', '?'])).map_or(0, |i| i + 1);
+    let text = words[from..=end].join(" ").replace(['*', '`'], "");
+    Some(text.trim_start_matches(['-', '#', '>', '_', ' ']).to_string())
 }
 
 /// The best cosine of `message` against the lines of `reply`, one by one:
@@ -284,6 +298,18 @@ mod tests {
             assert_eq!((of(score, false), of(score, true)), (under, over), "{score}");
         }
         assert_eq!(verdict("ok go on", "the parser", Some(0.0), true, &cfg()), Verdict::Same);
+    }
+
+    #[test]
+    fn the_question_a_reply_ends_with() {
+        for (reply, want) in [
+            ("Is it red?\n\nDone. **Which view\nfirst?** Say it.", Some("Which view first?")),
+            ("1. Kept.\n2. Shall I build it: the `list`?", Some("Shall I build it: the list?")),
+            ("- red or blue?", Some("red or blue?")),
+            ("Is it red?\n\nDone.", None),
+        ] {
+            assert_eq!(question(reply).as_deref(), want, "{reply}");
+        }
     }
 
     #[test]

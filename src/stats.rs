@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 pub struct Row {
     pub live: bool,
     pub open: bool,
-    /// Live, and waiting for the user: its row has the mark `◆`.
+    /// Live, and its last reply asks the user something: its row has the
+    /// mark `◆`.
     pub waiting: bool,
     pub harness: Option<String>,
     pub llm: Option<String>,

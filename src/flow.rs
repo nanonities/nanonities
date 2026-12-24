@@ -46,6 +46,8 @@ pub struct Flows {
     first: BTreeMap<u32, u32>,
     /// By conversation: the chat the user wrote in last.
     latest: BTreeMap<u32, u32>,
+    /// By conversation: the one it came out of. Always an older one.
+    under: BTreeMap<u32, u32>,
 }
 
 impl Flows {
@@ -57,6 +59,11 @@ impl Flows {
         for n in all {
             let first = from(n).filter(|_| !n.meta.apart).and_then(|f| out.first.get(&f).copied()).unwrap_or(n.id);
             out.first.insert(n.id, first);
+            if first == n.id
+                && let Some(f) = from(n).and_then(|f| out.first.get(&f).copied())
+            {
+                out.under.insert(first, f);
+            }
             let at = n.last_write();
             if wrote.get(&first).is_none_or(|w| at >= *w) {
                 wrote.insert(first, at);
@@ -69,6 +76,11 @@ impl Flows {
     /// The conversation of a chat: its first chat's id.
     pub fn of(&self, id: u32) -> u32 {
         self.first.get(&id).copied().unwrap_or(id)
+    }
+
+    /// The conversation that the one of `id` came out of.
+    pub fn under(&self, id: u32) -> Option<u32> {
+        self.under.get(&self.of(id)).copied()
     }
 
     pub fn latest(&self, id: u32) -> u32 {
@@ -220,6 +232,7 @@ mod tests {
         let f = Flows::new(&store.all().unwrap());
         assert_eq!([1, 2, 3, 4].map(|id| f.of(id)), [1, 1, 3, 3]);
         assert_eq!((f.latest(1), f.latest(3)), (2, 4), "the old one is written in at its own end");
+        assert_eq!([1, 2, 3, 4].map(|id| f.under(id)), [None, None, Some(1), Some(1)]);
         let s = summary(&store, &three);
         assert!(s.contains("- 2 \"two\": ") && s.contains("- 1 \"one\": ") && !s.contains("single conversation"), "{s}");
         // Stored, and only when set.

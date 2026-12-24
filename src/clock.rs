@@ -45,6 +45,26 @@ pub fn span(secs: u64) -> String {
     }
 }
 
+/// When something ended, as the user's clock says it: `14:52`, or `23 Dec`
+/// when that was not today. Both in seconds since the epoch.
+pub fn local(secs: u64, now: u64) -> String {
+    let of = |t: u64| {
+        let t = t as libc::time_t;
+        // SAFETY: both pointers are to live values; `tm` is plain data.
+        unsafe {
+            let mut tm: libc::tm = std::mem::zeroed();
+            libc::localtime_r(&t, &mut tm);
+            tm
+        }
+    };
+    let (t, today) = (of(secs), of(now));
+    if (t.tm_year, t.tm_yday) == (today.tm_year, today.tm_yday) {
+        return format!("{:02}:{:02}", t.tm_hour, t.tm_min);
+    }
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    format!("{} {}", t.tm_mday, MONTHS[t.tm_mon.clamp(0, 11) as usize])
+}
+
 pub fn seconds() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
@@ -82,6 +102,14 @@ mod tests {
         assert_eq!(parse("2026-12-22T17:34:17.123Z"), parse("2026-12-22T17:34:17Z"));
         assert_eq!(parse("nope"), None);
         assert_eq!((span(59), span(61), span(7200), span(200_000)), ("59s".into(), "1m".into(), "2h".into(), "2d".into()));
+    }
+
+    #[test]
+    fn a_time_of_today_or_a_date() {
+        // Whatever the zone: the same moment is today, two days ago is not.
+        let t = 1_798_000_000;
+        assert_eq!(local(t, t).as_bytes()[2], b':');
+        assert!(local(t - 2 * 86_400, t).ends_with(" Dec"), "{}", local(t - 2 * 86_400, t));
     }
 
     #[test]
