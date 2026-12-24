@@ -110,6 +110,10 @@ enum Cmd {
     /// Claude's PermissionRequest hook: the session asks the user something.
     #[command(hide = true)]
     ClaudeAsk,
+    /// Claude's PreToolUse hook for a shell command: what is always asked is
+    /// asked in auto mode too.
+    #[command(hide = true)]
+    ClaudeGate,
     /// After a session's own file edit: a watched file's edit is not noted
     /// back to it. The tool call is JSON on stdin; the nitty is `N8S_NITTY`.
     #[command(hide = true)]
@@ -326,6 +330,14 @@ fn main() -> Result<()> {
             if std::env::var_os(nanonities::drive::DRIVEN).is_none()
                 && let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
                 let _ = std::fs::write(dir.join(nanonities::nitty::ASKING), "");
+            }
+        }
+        Cmd::ClaudeGate => {
+            // On any error the user is asked, or auto mode would run it.
+            let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+            let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
+            if let Some(json) = nanonities::approve::gate(&raw, Store::find(&from).ok().as_ref().map(|s| s.root.as_path())) {
+                println!("{json}");
             }
         }
         Cmd::Edited => {
