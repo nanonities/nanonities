@@ -519,3 +519,21 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
     shift::through(store, 1, "go on").unwrap();
     assert!(!n.file(ASKING).exists());
 }
+
+/// Needs `minishlab/blink-8M`. What the header tells of the chats before is
+/// not this chat's subject: a line about it is still a new one.
+#[test]
+#[ignore]
+fn the_summary_of_earlier_chats_is_not_the_subject() {
+    let Some(env) = common::setup() else { return };
+    let (ctx, store) = (&env.ctx, &env.ctx.store);
+    let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
+    store.create(None, "Pasta recipes for dinner", dinner).unwrap();
+    let seed = "New subject, from nitty 1 \"Pasta recipes for dinner\".\nParent: /p\n\nhow does the parser recover from a missing semicolon";
+    let n = store.create_from(None, "Rust parser error recovery", seed, Some(1)).unwrap();
+    let first = store.first_message(&n);
+    assert!(first.contains(dinner), "{first}");
+    let judge = |line: &str| shift::judge(ctx, n.id, std::slice::from_ref(&first), "It skips to the next statement.", line).unwrap();
+    assert_eq!(judge("which pasta and tomatoes should I cook for dinner tomorrow"), nanonities::classify::Verdict::Shift);
+    assert_eq!(judge("and recover from a missing semicolon in the parser too"), nanonities::classify::Verdict::Same);
+}

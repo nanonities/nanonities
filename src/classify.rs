@@ -227,7 +227,7 @@ pub fn about(title: &str, seed: &str) -> String {
     let seed = split.as_deref().unwrap_or(seed);
     let own: Vec<&str> = seed
         .lines()
-        .filter(|l| !(l.starts_with("New subject, from nitty") || l.starts_with("Parent: ") || l.starts_with("Continues nitty")))
+        .filter(|l| !(l.starts_with("New subject, from nitty") || l.starts_with("Parent: ") || l.starts_with("Continues nitty") || *l == crate::prompt::LINE))
         .collect();
     let seed: String = own.join("\n").trim().chars().take(1500).collect();
     format!("{}\n{seed}", title.trim()).trim().to_string()

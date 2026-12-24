@@ -13,9 +13,10 @@ use crate::classify::Verdict;
 use crate::config::Layer;
 use crate::drive::{self, INBOX, LIVE, Live, Request};
 pub use crate::drive::driven;
+use crate::flow::Flows;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, State, Store, WAITING};
-use crate::run::{self, Closed, Ctx, Opened};
+use crate::run::{self, Ctx, Opened};
 use crate::shift;
 use crate::thread::{self, Entry};
 use crate::tmux::{BUILD, ID, Pane, ROLE, STATE, Workspace, build_of};
@@ -34,7 +35,7 @@ const TARGET: &str = "target";
 const PATIENCE: Duration = Duration::from_secs(5);
 /// While a turn runs, asked again within this, a close cuts it.
 pub const CONFIRM: Duration = Duration::from_secs(3);
-/// The chat whose close was asked for while its turn ran; the file's time is
+/// The conversation whose close was asked for while a turn ran; the file's time is
 /// when.
 const ASKED: &str = "close-asked";
 /// The last thing the line under the input has to say.
@@ -255,26 +256,41 @@ fn asked(store: &Store, id: u32) -> bool {
     soon && same
 }
 
-/// The one way the user closes a chat: `x` in the left pane, Alt+Shift+x and
-/// the `✕`s. In the middle of a turn it asks to be called again, from
-/// wherever. A closed chat only folds, and gives a new prompt.
+/// The one way the user closes a conversation, by any of its chats: `x` in
+/// the left pane, Alt+Shift+x and the `✕`s. In the middle of a turn it asks to
+/// be called again, from wherever. A closed one only folds, and gives a new
+/// prompt. With `headless` off, each chat has its own screen and closes alone.
 pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
     let act = || -> Result<Told> {
-        let state = ctx.store.get(id)?.meta.state;
-        if state == State::Closed && in_main(ctx)? {
-            closed(ctx, id)?;
-            return Ok(Told::Closed(id));
+        let all = ctx.store.all()?;
+        let state = all.iter().find(|n| n.id == id).with_context(|| format!("no nitty {id}"))?.meta.state;
+        let flows = Flows::new(&all);
+        let whole = ctx.launch_settings()?.headless;
+        let goes = |n: &&Nitty| n.meta.state == State::Open && if whole { flows.together(n.id, id) } else { n.id == id };
+        let open: Vec<&Nitty> = all.iter().filter(goes).collect();
+        let timeline = in_main(ctx)?;
+        if open.is_empty() && !(state == State::Closed && timeline) {
+            let told = Told::Note(format!("{id} is not open."));
+            tell(ctx, &told)?;
+            return Ok(told);
         }
-        let told = if state != State::Open {
-            Told::Note(format!("{id} is not open."))
-        } else if run::close(ctx, id, asked(&ctx.store, id))? == Closed::Done {
-            return Ok(Told::Closed(id));
-        } else {
-            fs::write(ctx.store.dir().join(ASKED), id.to_string())?;
-            Told::Running(id)
-        };
-        tell(ctx, &told)?;
-        Ok(told)
+        if !asked(&ctx.store, flows.of(id)) {
+            for n in &open {
+                if run::busy(ctx, n)? {
+                    fs::write(ctx.store.dir().join(ASKED), flows.of(id).to_string())?;
+                    let told = Told::Running(n.id);
+                    tell(ctx, &told)?;
+                    return Ok(told);
+                }
+            }
+        }
+        for n in open {
+            run::end(ctx, n.id)?;
+        }
+        if timeline {
+            closed(ctx, id)?;
+        }
+        Ok(Told::Closed(id))
     };
     act().unwrap_or_else(|e| {
         let told = Told::Note(format!("{e:#}"));
@@ -283,11 +299,14 @@ pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
     })
 }
 
-/// A chat closed under the timeline: it folds, and an input that wrote to it
-/// becomes a new prompt. The target first: the pane reads them the other way
+/// A chat closed under the timeline. When none of its conversation is open
+/// any more, it folds, and an input that wrote to it becomes a new prompt. The target first: the pane reads them the other way
 /// round, and where the input writes is never folded.
 pub fn closed(ctx: &Ctx, id: u32) -> Result<()> {
-    if target(&ctx.store).is_none_or(|t| t == Target::Chat(id)) {
+    let all = ctx.store.all()?;
+    let flows = Flows::new(&all);
+    let over = !all.iter().any(|n| n.meta.state == State::Open && flows.together(n.id, id));
+    if over && target(&ctx.store).is_none_or(|t| matches!(t, Target::Chat(at) if flows.together(at, id))) {
         set_target(&ctx.store, Target::New { other: false })?;
     }
     tell(ctx, &Told::Closed(id))

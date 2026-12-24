@@ -1,17 +1,17 @@
-//! What is carried from one chat to the next, on claude and on pi: a
-//! subject cut keeps the last reply above it, and a closed chat's return is
-//! collected from its transcript. One test: it sets the environment.
+//! What is carried from one chat to the next, on claude and on pi: a new
+//! chat can read the conversations it came from, and a closed chat's return
+//! is collected from its transcript. One test: it sets the environment.
 
 mod common;
 
 use common::{args, wait_for};
 use nanonities::config::Layer;
-use nanonities::nitty::ABOVE;
+use nanonities::flow::{CONVERSATION, Flows};
 use nanonities::{run, shift, thread};
 use std::fs;
 
 #[test]
-fn a_cut_keeps_the_last_reply_and_a_close_collects_it() {
+fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
     let Some(env) = common::setup() else { return };
     let (ctx, store) = (&env.ctx, &env.ctx.store);
     let pi_dir = env.dir.path().join("pi");
@@ -62,11 +62,24 @@ fn a_cut_keeps_the_last_reply_and_a_close_collects_it() {
         let child = n.id + 1;
         wait_for("the new chat", || !shift::waiting(store, n.id) && store.get(child).is_ok() && !args(store, child).is_empty());
         let c = store.get(child).unwrap();
-        let above = fs::read_to_string(c.file(ABOVE)).unwrap();
-        assert!(above.contains(&n.meta.title) && above.ends_with(&format!("{reply}\n")) && !above.contains("Looking."), "{above}");
+        let said = fs::read_to_string(n.file(CONVERSATION)).unwrap();
+        assert!(said.contains(&n.meta.title) && said.contains("which parser") && said.ends_with(&format!("Looking.\n\n{reply}\n")), "{said}");
+        assert!(!said.contains("p.rs"), "no tool calls: {said}");
         let first = args(store, child).pop().unwrap();
-        assert!(first.contains(&c.file(ABOVE).display().to_string()), "{first}");
-        assert!(!first.contains(&reply) && !c.seed.contains(ABOVE), "a pointer only, and not in the seed: {first}");
+        assert!(first.contains(&n.file(CONVERSATION).display().to_string()) && first.contains("  > which parser\n"), "{first}");
+        assert!(!first.contains(&reply) && !c.seed.contains(CONVERSATION), "a pointer only, and not in the seed: {first}");
+
+        // A third in a row: the nearest is listed first.
+        shift::offer(store, c.id, "buy a new bicycle").unwrap();
+        let third = child + 1;
+        wait_for("the third chat", || store.get(third).is_ok() && !args(store, third).is_empty());
+        let first = args(store, third).pop().unwrap();
+        let at = |id: u32| first.find(&store.get(id).unwrap().file(CONVERSATION).display().to_string()).unwrap_or_else(|| panic!("{id} in {first}"));
+        assert!(at(child) < at(n.id), "{first}");
+        assert!(first.ends_with("\n\nbuy a new bicycle"), "{first}");
+        let flows = Flows::new(&store.all().unwrap());
+        assert_eq!([child, third].map(|id| flows.of(id)), [n.id; 2]);
+        assert_eq!(flows.latest(n.id), third);
 
         run::close(ctx, n.id, true).unwrap();
         let ret = store.get(n.id).unwrap().read_return().unwrap().unwrap();

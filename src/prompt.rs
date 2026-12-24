@@ -23,13 +23,31 @@ pub fn select(store: &Store, id: Option<u32>) -> Result<()> {
     Ok(())
 }
 
+/// In the seed of a chat that takes over after a handoff: the user's line
+/// follows.
+pub const LINE: &str = "The user's line:";
+/// In the seed of a build: the task follows.
+pub const BUILD: &str = "Build this now:";
+
 /// What the user wrote to start a chat: its seed, without the header a
-/// subject cut or a split puts before the line.
+/// subject cut or a split puts before the line, and without the handoff or
+/// the return before it, which the conversation above already has.
 pub fn prompt_of(n: &Nitty) -> &str {
     if n.seed.starts_with("New subject, from nitty ")
         && let Some((_, line)) = n.seed.split_once("\n\n")
     {
         return line;
+    }
+    let after = |mark: &str| n.seed.split_once(&format!("\n\n{mark}\n\n")).map(|(_, rest)| rest);
+    if n.seed.starts_with("Continues nitty ")
+        && let Some(line) = after(LINE)
+    {
+        return line;
+    }
+    if n.seed.starts_with("The user said yes to building what nitty ")
+        && let Some(task) = after(BUILD)
+    {
+        return task;
     }
     if let Some(line) = n.seed.strip_prefix(crate::split::NOTE) {
         return line.trim_start();
@@ -69,6 +87,10 @@ mod tests {
         assert_eq!(prompt_of(&a), "the line\n\nand more");
         let b = store.create(None, "t", "a prompt\n\nin two parts").unwrap();
         assert_eq!(prompt_of(&b), "a prompt\n\nin two parts");
+        let c = store.create(None, "t", &format!("Continues nitty 1 \"x\", whose context went over budget. Its handoff:\n\n- a\n\n{LINE}\n\ngo on")).unwrap();
+        assert_eq!(prompt_of(&c), "go on");
+        let d = store.create(None, "t", &format!("The user said yes to building what nitty 1 \"x\" settled. Its return:\n\n- a\n\n{BUILD}\n\nthe thing")).unwrap();
+        assert_eq!(prompt_of(&d), "the thing");
     }
 
     #[test]
