@@ -77,7 +77,7 @@ Decided:
    (subject shift, placement, a new session) does not change.
    One block per chat (nitty 64, point 12): writing again in an older
    chat moves it, whole, to the bottom, in the same session.
-   One input, always at the bottom, names its target (`→ 49`): the last
+   One input, always at the bottom, names its target (`→ title`, without the id, nitty 118): the last
    block's chat by default, another when one is selected in the timeline
    or in the left pane. Subject shift still judges each line.
    Why: with one session per screen, a cut made the conversation vanish,
@@ -479,6 +479,14 @@ otherwise.
     - Decided (nitty 113): a conversation that came out of another is
       indented under it, and the group is placed by the newest line written
       in any of it. Apart from each other, the two looked unrelated.
+    - Decided (nitty 119; built on branch `w-closed-chats`, not merged):
+      Recent chats holds only the open ones; the closed ones are below, in
+      a section **Closed chats**.
+      As built, not discussed: a conversation is closed when all its chats
+      are; a proposal counts as open. Each section has the order and
+      indent above; a row whose parent is in the other section goes under
+      the nearest one above it in its own, else to the left edge. A
+      section without chats has no heading.
     - Proposed: the list has no limit of 7; it scrolls.
     - As built, not discussed: "came out of" is the link `from` of a chat
       marked `apart`, not its place in the tree. A row shows the most urgent
