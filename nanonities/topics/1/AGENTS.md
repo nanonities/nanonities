@@ -71,7 +71,8 @@ Decided:
 
 1. Decided (2026-12-23, nitty 49; it replaces the column of collapsed
    prompts): the right pane is one timeline, a single scroll of all
-   chats, of every topic, in the order the user wrote. A cut never
+   chats, of every topic, in the order the user wrote (since nitty 87:
+   last opened, point 21). A cut never
    replaces the screen: it draws a divider (id, title, "new chat",
    topic) and the new chat goes on below it. The logic underneath
    (subject shift, placement, a new session) does not change.
@@ -200,11 +201,12 @@ Decided (2026-12-23, nitty 64; built and merged in nitty 66):
       open chats stay open"): choosing a chat, with a click, with
       `Alt+Shift+↑/↓` or in the left pane, opens it, aims the input at it
       and folds every other one. What was clicked stays under the mouse
-      when it can. Merged into main (nitty 100) together with point 18, so
+      when it can (replaced by point 21 for a folded line). Merged into main (nitty 100) together with point 18, so
       "chat" here means conversation.
     - An automatic subject cut goes on in the same conversation (point 18),
       so the chat the line came from stays in view above the new one.
-    - One block per chat; writing in it moves it to the bottom.
+    - One block per chat; writing in it moves it to the bottom, and so
+      does opening it (point 21).
     - A scroll bar on the right edge whenever there is more than fits;
       click and drag work.
     - `Alt+Shift+↑/↓` go to the chat above or below in the timeline's
@@ -414,6 +416,28 @@ merged into main in nitty 108):
       hidden conversations, the latest first. In the left pane, with no row
       selected, `↑` or `↓` takes the first one. `"last"` leaves the file
       as it is, so what an earlier empty start hid stays hidden.
+
+Decided (2026-12-24, nitty 87; built in nitty 132 and merged into main):
+
+21. The right pane's order, in headless mode: by when the user last opened
+    each conversation, the latest at the bottom, next to the input. It
+    replaces the order of the last line written.
+    - Opening is: starting it, a click on its folded line, choosing it in
+      the left pane, or writing in it. A chat that runs, replies or asks in
+      the background does not move.
+    - `Alt+Shift+↑/↓` do not reorder, or each step would go back and forth
+      between the same two; the conversation moves once a line is written
+      in it.
+    - A clicked folded line goes to the bottom and the view follows it; it
+      no longer opens under the mouse.
+    - The times are saved, so the order survives a restart. Without one, a
+      conversation counts from the last line written in it.
+    - As built, not discussed: the time is the file `opened` in the chat's
+      folder, beside `wrote`. In the left pane a click, `↵` or `→` opens; its
+      arrows and the wheel only step, so they leave the order. A click on
+      the map, or on an ask's line to type an answer, opens too; answering an
+      ask does not. A line that waited behind a running turn counts from when
+      it was written, and the view no longer jumps to a folded last chat.
 
 ## Chats and topics (decided 2026-12-23, nitties 41 and 43)
 
