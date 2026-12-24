@@ -188,10 +188,14 @@ Decided (2026-12-23, nitty 64; built and merged in nitty 66):
     an open chat takes the height of its text.
     - Sending a new prompt folds every other chat to one line: mark, id,
       prompt (cut with `…`), state. Open, a chat shows its whole prompt.
-    - A click on a folded line opens it and aims the input at it; other
-      open chats stay open.
+    - One chat open at a time (2026-12-23, nitty 91; it replaces "other
+      open chats stay open"): choosing a chat, with a click, with
+      `Alt+Shift+↑/↓` or in the left pane, opens it, aims the input at it
+      and folds every other one. What was clicked stays under the mouse
+      when it can. The subject cut below is the one exception.
     - An automatic subject cut keeps the chat the line came from open
-      above the new one; it folds at the user's next line.
+      above the new one; it folds at the user's next line, or when the
+      user chooses a chat.
     - One block per chat; writing in it moves it to the bottom.
     - A scroll bar on the right edge whenever there is more than fits;
       click and drag work.
@@ -281,6 +285,15 @@ into main in nitty 84):
       that run another one (`sh -c`, `xargs`, `env`, `find -exec`). A command
       that starts with `sudo`, an unknown name or an unclear `rm -r` target is
       asked.
+
+Decided (2026-12-23, nitty 85; built and merged into main):
+
+17. While the chat the input names runs, a moving line stands right above
+    the input: `✻ Weaving… 1m 05s · 4 tool calls`. The star pulses, a light
+    runs over the word; one word per turn, which claims nothing about what
+    the harness does. `Sending…` while a line is judged and sent. Not shown
+    when the chat stops to ask. The time counts from `since` in
+    `drive.json`. No token count: the drivers do not report it mid-turn.
 
 ## Chats and topics (decided 2026-12-23, nitties 41 and 43)
 
