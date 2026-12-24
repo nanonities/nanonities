@@ -2,10 +2,11 @@
 //! timeline of all chats, and under it one input that names its target
 //! (The composer, point 1).
 //!
-//! The timeline is an accordion (point 12): only the chat the input writes to
-//! is open. A line the user sends folds every other one, and so does choosing
-//! a chat, with a click, with Alt+Shift+↑/↓ or in the left pane. A subject cut
-//! alone keeps two open: the new chat, and the one the line came from.
+//! The timeline is an accordion (point 12) of conversations (point 18): only
+//! the one the input writes to is open. A line the user sends folds every
+//! other one, and so does choosing one, with a click, with Alt+Shift+↑/↓ or in
+//! the left pane. A line goes to the conversation's latest chat, whichever of
+//! its chats was chosen; a subject cut goes on in the same flow.
 //!
 //! The conversation comes from the transcripts, as in the timeline alone; the
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
@@ -23,10 +24,12 @@
 use crate::approve;
 use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
+use crate::flow::Flows;
 use crate::headless::{self, CONFIRM, Sent, Target, Told};
 use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
 use crate::prompt::wrap;
 use crate::run::{self, Ctx};
+use crate::shift::WAIT;
 use crate::thread::Entry;
 use crate::sidebar::HINT;
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
@@ -47,6 +50,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 const REFRESH: Duration = Duration::from_secs(1);
+/// Under the input while a cut waits.
+const CUT: &str = "new context · alt+shift+s stay";
 const TICK: Duration = Duration::from_millis(100);
 const WHEEL: isize = 3;
 /// The most lines the model's description of a call gets.
@@ -123,11 +128,11 @@ struct Known {
 pub struct Home {
     app: timeline::App,
     editor: Editor,
-    /// None: the last block's chat.
+    /// None: the last block's chat. The chat that was chosen; the line goes
+    /// where [`Home::aim`] says.
     target: Option<Target>,
-    /// The chat the last line was for, and the newest chat then, until the
-    /// input moves.
-    from: Option<(u32, u32)>,
+    /// When a line was held for a new chat.
+    cut: Option<Instant>,
     known: BTreeMap<u32, Known>,
     usage: HashMap<u32, u8>,
     status: String,
@@ -298,7 +303,9 @@ impl Known {
 /// driver has it, which is ahead of the transcript.
 fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
     let mut turns = base.as_ref().clone();
-    if let Some(t) = &live.turn {
+    // A turn n8s asked for is not the user's: the transcript has it, folded.
+    let own = |t: &&drive::LiveTurn| !t.prompt.trim_start().starts_with(crate::harness::HANDOFF_PREFIX);
+    if let Some(t) = live.turn.as_ref().filter(own) {
         // No transcript yet: the seed alone stands for the first turn.
         if let [only] = &turns[..]
             && only.entries.is_empty()
@@ -316,8 +323,13 @@ fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
 }
 
 impl Home {
+    /// Where the next line goes: a conversation's latest chat. A proposal is
+    /// chosen to be started.
     fn aim(&self) -> Target {
-        self.target.or(self.app.last_chat().map(Target::Chat)).unwrap_or(Target::New { other: false })
+        match self.target.or(self.app.last_chat().map(Target::Chat)) {
+            Some(Target::Chat(id)) if self.known.get(&id).is_none_or(|k| k.nitty.meta.state != State::Proposed) => Target::Chat(self.app.flows.latest(id)),
+            t => t.unwrap_or(Target::New { other: false }),
+        }
     }
 
     fn chat(&self) -> Option<&Known> {
@@ -380,9 +392,12 @@ impl Home {
         Some(key.clone())
     }
 
-    /// Puts what this chat asks before the rest: the user went there.
+    /// Puts what this chat asks, or another one of its conversation, before
+    /// the rest: the user went there.
     fn pick(&mut self, chat: u32) {
-        if let Some(key) = self.queue().into_iter().find(|(id, _)| *id == chat).map(|(id, a)| key_of(id, a)) {
+        let all = self.queue();
+        let near = all.iter().find(|(id, _)| *id == chat).or_else(|| all.iter().find(|(id, _)| self.app.flows.together(*id, chat)));
+        if let Some(key) = near.map(|(id, a)| key_of(*id, a)) {
             self.picked = Some(key);
             self.sync(Instant::now());
         }
@@ -451,6 +466,7 @@ impl Home {
         self.known = known;
         self.app.chats = self.known.values().map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, k.doing()))).collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
+        self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
         self.poll(true);
         Ok(())
     }
@@ -502,18 +518,14 @@ impl Home {
     }
 
     /// The input's target, chosen by the user or by the sidebar, or moved by
-    /// a subject cut.
+    /// a subject cut, which stays in its conversation.
     fn set(&mut self, t: Target) {
-        let from = self.from.take();
         self.target = Some(t);
         self.status.clear();
         self.report = None;
+        self.cut = None;
         if let Target::Chat(id) = t {
             self.app.fold_all_but(Some(id));
-            // A chat made after the line was sent: a cut.
-            if let Some((from, _)) = from.filter(|(_, newest)| id > *newest) {
-                self.app.unfold(from);
-            }
             self.app.go_to(id);
             self.pick(id);
         } else {
@@ -523,7 +535,9 @@ impl Home {
 
     /// Something was told, here or in the left pane.
     fn reported(&mut self, told: Told, now: Instant) {
-        if let Told::Closed(id) = told {
+        if let Told::Closed(id) = told
+            && !self.known.values().any(|k| k.nitty.meta.state == State::Open && self.app.flows.together(k.nitty.id, id))
+        {
             self.app.fold(id);
         }
         self.report = Some((told, now));
@@ -548,9 +562,11 @@ impl Home {
     fn sent(&mut self) {
         self.sending = true;
         self.report = None;
+        self.cut = None;
         self.status.clear();
         let id = if let Target::Chat(id) = self.aim() { Some(id) } else { None };
-        self.from = id.zip(self.known.keys().next_back().copied());
+        // An older chat was chosen to be read: now the user is at the end.
+        self.target = id.map(Target::Chat).or(self.target);
         self.app.fold_all_but(id);
         self.app.follow = true;
     }
@@ -570,7 +586,8 @@ impl Home {
     }
 
     /// Yes to all that this chat asks until its turn ends, or that every
-    /// chat running now does. What is always asked still is.
+    /// chat running now does. The one on screen gets its yes too, even if it is
+    /// always asked: it was asked. The next such one is asked again.
     fn auto(&mut self, all: bool, now: Instant) -> Act {
         if self.permission().is_none() {
             return Act::None;
@@ -578,13 +595,8 @@ impl Home {
         let Some(key) = self.current(now) else { return Act::None };
         let running = self.known.iter().filter(|(id, k)| **id == key.0 || (all && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
         let mut out: Vec<(u32, Request)> = running.map(|(id, _)| (*id, Request::Auto(true))).collect();
-        match self.permission().and_then(|(_, a)| a.always_asked.clone()) {
-            Some(why) => self.status = format!("auto-yes is on; this one still needs alt+y or alt+n: {why}"),
-            None => {
-                out.push((key.0, Request::Answer { id: key.1.clone(), answer: Answer::Allow }));
-                self.settle(key, now);
-            }
-        }
+        out.push((key.0, Request::Answer { id: key.1.clone(), answer: Answer::Allow }));
+        self.settle(key, now);
         Act::Tell(out)
     }
 
@@ -634,10 +646,11 @@ impl Home {
     }
 
     /// The chat whose question the next typed line answers: the input's own.
+    /// Or that of the chat that was chosen, further up in its conversation.
     /// The input's title says so.
     fn typing(&self) -> Option<u32> {
         let (id, _) = self.ask().filter(|_| self.question().is_some())?;
-        (self.aim() == Target::Chat(id)).then_some(id)
+        (self.aim() == Target::Chat(id) || self.target == Some(Target::Chat(id))).then_some(id)
     }
 
     fn tell(&self, all: &[(u32, Request)]) -> Result<()> {
@@ -756,13 +769,18 @@ impl Home {
     fn click(&mut self, y: u16) -> Act {
         // The text stays where the click was, but for a chat that waits for
         // an answer: what it asks is at its end.
-        let Some(id) = self.app.click(y) else { return Act::None };
-        if self.known.get(&id).is_some_and(|k| k.doing() == Doing::Asks) {
+        let Some(mut id) = self.app.click(y) else { return Act::None };
+        let asks = |id: &u32| self.known.get(id).is_some_and(|k| k.doing() == Doing::Asks);
+        if !asks(&id)
+            && let Some(other) = self.known.keys().find(|o| self.app.flows.together(**o, id) && asks(o))
+        {
+            id = *other;
+        }
+        if asks(&id) {
             self.app.go_to(id);
             self.pick(id);
         }
         self.target = Some(Target::Chat(id));
-        self.from = None;
         self.status.clear();
         self.report = None;
         Act::Aim(id)
@@ -778,10 +796,10 @@ impl Home {
                 None => return format!(" → {id} "),
             },
         };
-        let n = &k.nitty;
-        if let Some(id) = self.typing() {
-            return format!(" → your answer to {id}'s question · {} ", n.meta.title);
+        if let Some(asker) = self.typing().and_then(|id| self.known.get(&id)) {
+            return format!(" → your answer to {}'s question · {} ", asker.nitty.id, asker.nitty.meta.title);
         }
+        let n = &k.nitty;
         let title: String = n.meta.title.chars().take(40).collect();
         let harness = n.meta.harness.as_deref().unwrap_or(default);
         let used = self.usage.get(&n.id).map(|p| format!(" {p}%")).unwrap_or_default();
@@ -848,7 +866,7 @@ impl Home {
         }
         let mut offer = |text: String, hit: Hit| out.extend(whole(&text, width).into_iter().map(|l| (Line::from(l).cyan(), Some(hit.clone()))));
         offer("  alt+y  yes, this time".into(), Hit::Answer(Answer::Allow));
-        let (what, others) = (if a.always_asked.is_some() { "all else" } else { "all" }, self.known.iter().any(|(i, k)| *i != id && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
+        let (what, others) = (if a.always_asked.is_some() { "this and all else" } else { "all" }, self.known.iter().any(|(i, k)| *i != id && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
         offer(format!("  alt+a  yes to {what} in {id}, until its turn ends"), Hit::Auto(false));
         if others {
             offer("  alt+shift+a  the same in every chat running now".into(), Hit::Auto(true));
@@ -909,6 +927,9 @@ impl Home {
             && !(matches!(told, Told::Running(_)) && at.elapsed() >= CONFIRM)
         {
             return told.says();
+        }
+        if self.cut.is_some_and(|at| at.elapsed() < WAIT) {
+            return CUT.into();
         }
         if !self.status.is_empty() {
             return self.status.clone();
@@ -1112,9 +1133,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             way = None;
             home.sending = false;
             loaded = None;
+            home.cut = matches!(sent, Ok(Sent::Cut)).then(Instant::now);
             home.status = match sent {
-                Ok(Sent::Here | Sent::New(_)) => String::new(),
-                Ok(Sent::Cut) => "new subject: it opens a chat; alt+shift+s keeps it here".into(),
+                Ok(Sent::Here | Sent::New(_) | Sent::Cut) => String::new(),
                 Ok(Sent::Split) => "several subjects: each opens a chat; alt+shift+s keeps one chat".into(),
                 Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; alt+shift+s keeps it here".into(),
                 Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),
@@ -1153,7 +1174,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 Act::Send(text) => {
                     home.sent();
                     way = Some(send(&ctx.store, home.aim(), text));
-                    Ok(())
+                    // The left pane follows; a stay is for the chat shown.
+                    match home.aim() {
+                        t @ Target::Chat(_) if headless::target(&ctx.store) != Some(t) => headless::set_target(&ctx.store, t),
+                        _ => Ok(()),
+                    }
                 }
                 Act::Tell(all) => home.tell(&all),
                 // Approved for good or not, this one was allowed.
@@ -1277,6 +1302,9 @@ mod tests {
         assert_eq!(shape(vec![t("T1", 2)], 1), [2, 1], "not in the transcript yet");
         assert_eq!(shape(vec![t("T1", 2), t("T6", 1)], 3), [2, 3]);
         assert_eq!(shape(vec![t("T1", 2), t("T6", 4)], 3), [2, 4]);
+        let mut asked = live(3);
+        asked.turn.as_mut().unwrap().prompt = crate::harness::handoff_prompt(std::path::Path::new("/h"));
+        assert_eq!(overlay(n, &Rc::new(vec![t("T1", 2)]), &asked).len(), 1, "n8s's own prompt is no turn of the user");
     }
 
     #[test]
@@ -1434,24 +1462,17 @@ mod tests {
     }
 
     #[test]
-    fn a_sent_line_folds_the_others_and_a_cut_folds_nothing() {
+    fn a_sent_line_or_a_chosen_chat_folds_the_others() {
         let (mut h, _d) = three(Live { busy: true, turn: turn(vec![Entry::Assistant("They parse".into())]), ..Live::default() });
         let s = screen(&mut h);
         assert!(s.contains("● 1 · about parsers") && s.contains("running") && s.contains("◆ 2 · prompt 2"), "{s}");
         assert!(s.contains("3 · new chat") && s.contains("reply 3"), "the last one is where the input writes: {s}");
         h.set(Target::Chat(2));
         assert_eq!(h.app.open, [2].into(), "one at a time");
-        // A line for 2 is a new subject: it opens 3, and the input moves.
-        let new = h.known.remove(&3).unwrap();
         h.sent();
-        h.known.insert(3, new);
         assert_eq!(h.app.open, [2].into());
         h.set(Target::Chat(3));
-        assert_eq!(h.app.open, [2, 3].into(), "the chat the line came from stays open");
-        h.sent();
-        assert_eq!(h.app.open, [3].into(), "until the next line");
-        h.set(Target::Chat(1));
-        assert_eq!(h.app.open, [1].into(), "an older chat, chosen after a line, is no cut");
+        assert_eq!(h.app.open, [3].into(), "another conversation, chosen after a line");
         // A new prompt has no block yet.
         h.set(Target::New { other: false });
         h.sent();
@@ -1495,6 +1516,64 @@ mod tests {
         assert!(screen(&mut h).contains("1: a turn is running: again to cut it and close"));
         h.report = Instant::now().checked_sub(CONFIRM).map(|t| (Told::Running(1), t));
         assert!(!screen(&mut h).contains("again to cut"));
+    }
+
+    /// [`three`], where 2 came from 1 and 3 from 2.
+    fn talk(live: Live) -> (Home, tempfile::TempDir) {
+        let (mut h, d) = three(live);
+        for id in [2, 3] {
+            h.known.get_mut(&id).unwrap().nitty.meta.from = Some(id - 1);
+        }
+        h.app.flows = Flows::new(h.known.values().map(|k| &k.nitty));
+        h.poll(true);
+        (h, d)
+    }
+
+    #[test]
+    fn a_line_goes_to_the_latest_chat_whichever_was_chosen() {
+        let (mut h, _d) = talk(Live::default());
+        let s = screen(&mut h);
+        assert_eq!(s.matches("new chat").count(), 1, "one heading: {s}");
+        assert!(["› prompt 2", "reply 2", "› prompt 3", "reply 3"].iter().all(|t| s.contains(t)), "{s}");
+        h.set(Target::Chat(1));
+        assert!(screen(&mut h).contains("→ 3 · Chat 3"));
+        h.editor.insert("go on");
+        assert_eq!(h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now()), Act::Send("go on".into()));
+        h.sent();
+        assert_eq!((h.target, h.app.open.clone()), (Some(Target::Chat(3)), [1].into()));
+        // The hint of a cut, for as long as the line waits.
+        h.sending = false;
+        h.cut = Some(Instant::now());
+        assert!(screen(&mut h).contains(CUT));
+        h.cut = Instant::now().checked_sub(WAIT);
+        let s = screen(&mut h);
+        assert!(!s.contains("new context") && s.contains("alt+shift: n new"), "{s}");
+        // One of it closed: the rest goes on.
+        h.known.get_mut(&1).unwrap().nitty.meta.state = State::Closed;
+        h.reported(Told::Closed(1), Instant::now());
+        assert_eq!(h.app.open, [1].into());
+    }
+
+    #[test]
+    fn an_older_chats_question_can_be_answered_by_typing() {
+        let q = drive::Question { text: "Drink?".into(), options: Vec::new() };
+        let ask = Ask { id: "Q".into(), title: "a question".into(), questions: vec![q], ..Ask::default() };
+        let (mut h, _d) = talk(Live { busy: true, turn: turn(Vec::new()), asks: vec![ask], ..Live::default() });
+        let s = screen(&mut h);
+        assert!(s.contains("! 1 asks (1/1): Drink?") && s.contains("→ 3 · Chat 3"), "{s}");
+        let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
+        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Aim(1));
+        assert!(screen(&mut h).contains("→ your answer to 1's question · Parsers"));
+        h.editor.insert("water");
+        let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
+        assert_eq!(act, tell(1, Request::Answer { id: "Q".into(), answer: Answer::Replies(vec!["water".into()]) }));
+        assert!(screen(&mut h).contains("→ 3 · Chat 3"), "then the end again");
+        // Folded, a click goes to what waits.
+        h.answered.clear();
+        h.app.fold_all_but(None);
+        let s = screen(&mut h);
+        let y = s.lines().position(|l| l.starts_with("! 3 · prompt 3")).expect(&s);
+        assert_eq!(h.click(y as u16), Act::Aim(1));
     }
 
     #[test]
@@ -1569,13 +1648,12 @@ mod tests {
     fn auto_yes_for_one_chat_or_for_all_that_run() {
         let push = Ask { always_asked: Some("git push".into()), ..bash("git push") };
         let (mut h, _d) = asking_three([bash("one"), push, bash("three")]);
-        // On what is always asked, it answers nothing.
+        // What is always asked is on screen: it is answered too.
         let s = screen(&mut h);
-        assert!(s.contains("always asked: git push") && s.contains("yes to all else in 2") && s.contains("alt+shift+a") && !s.contains("alt+g"), "{s}");
-        assert_eq!(press(&mut h, 'a', KeyModifiers::ALT), tell(2, Request::Auto(true)));
-        assert!(screen(&mut h).contains("$ git push") && h.told().contains("auto-yes is on"));
+        assert!(s.contains("always asked: git push") && s.contains("yes to this and all else in 2") && s.contains("alt+shift+a") && !s.contains("alt+g"), "{s}");
         assert_eq!(press(&mut h, 'g', KeyModifiers::ALT), Act::None);
-        press(&mut h, 'n', KeyModifiers::ALT);
+        assert_eq!(press(&mut h, 'a', KeyModifiers::ALT), Act::Tell(vec![(2, Request::Auto(true)), allow(2)]));
+        assert!(!screen(&mut h).contains("$ git push"), "the next one comes up");
         let later = Instant::now() + SEEN * 3;
         h.known.get_mut(&1).unwrap().live.as_mut().unwrap().busy = false;
         let act = h.key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::ALT), later);

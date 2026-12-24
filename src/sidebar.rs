@@ -1,7 +1,7 @@
 //! `n8s sidebar`: the list on the left of the workspace.
 //!
-//! Two lists: the chats the user wrote in last, flat, and every chat under
-//! its topic. In the second one nothing moves: topics and chats are in
+//! Two lists: the conversations (`flow.rs`) the user wrote in last, a row
+//! each, and every chat under its topic. In the second one nothing moves: topics and chats are in
 //! creation order, replies under their chat; activity is only a mark. It
 //! rereads the store and tmux every second and holds no state of its own
 //! beyond the cursor, whether it has the keyboard and an input being typed.
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 /// The keys that work from both sides, as both tell them.
 pub const HINT: [&str; 7] = ["alt+shift: n new", "x close", "c continue", "h harness", "s stay", "r own screen", "←→↑↓"];
 const REFRESH: Duration = Duration::from_secs(1);
-/// How many chats "Recent chats" holds. A starting value.
+/// How many conversations "Recent chats" holds. A starting value.
 pub const RECENT: usize = 7;
 /// How many lines the chats waiting for a lock may take. A starting value.
 const LOCK_LINES: usize = 3;
@@ -78,6 +78,8 @@ pub struct Item {
     pub stats: crate::stats::Row,
     /// The topic its top-level nitty is in: its id and title.
     pub topic: Option<(u32, String)>,
+    /// Its conversation: the id of the first chat of it.
+    pub flow: u32,
 }
 
 impl Item {
@@ -92,6 +94,12 @@ impl Item {
             (State::Closed, _) => " ",
         }
     }
+}
+
+/// How much a mark matters among those of one conversation: what cannot go on
+/// without the user, what works, what waits for the next line, then the rest.
+fn urgency(mark: &str) -> usize {
+    ["!", "●", "◆", "○", "◌", "↩"].iter().rev().position(|m| *m == mark).map_or(0, |i| i + 1)
 }
 
 /// Tree order: topics in creation order, chats in creation order (the
@@ -116,11 +124,13 @@ pub fn order(mut items: Vec<Item>) -> Vec<Item> {
     out
 }
 
-/// The rows of "Recent chats": the ones the user wrote in last, newest
-/// first.
+/// The rows of "Recent chats": of each conversation the chat the user wrote
+/// in last, newest first.
 pub fn recent(rows: &[Item]) -> Vec<usize> {
     let mut at: Vec<usize> = (0..rows.len()).collect();
     at.sort_by_key(|&k| Reverse((rows[k].wrote, rows[k].id)));
+    let mut seen = BTreeSet::new();
+    at.retain(|&k| seen.insert(rows[k].flow));
     at.truncate(RECENT);
     at
 }
@@ -159,6 +169,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let by_id: BTreeMap<u32, _> = panes.iter().filter(|p| p.role == "nitty").filter_map(|p| Some((p.nitty?, p))).collect();
     let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
     let (all, topics) = crate::topics::load_synced(&ctx.store, above)?;
+    let flows = crate::flow::Flows::new(&all);
     let topic_of = |n: &crate::nitty::Nitty| {
         let top = n.ancestors.first().copied().unwrap_or(n.id);
         topics.of(top).map(|c| (c.id, crate::topics::Topics::title(c, &all)))
@@ -200,6 +211,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                     memory: 0,
                 },
                 topic: topic_of(n),
+                flow: flows.of(n.id),
             };
             item.stats.waiting = item.mark() == "◆";
             item
@@ -252,6 +264,8 @@ pub enum Action {
     Show(u32),
     /// Shows the nitty in the main area; the keyboard stays where it is.
     Preview(u32),
+    /// An answer to what the chats ask, as a tmux key for the timeline.
+    Answer(String),
     /// The new prompt, in the main area; `other` toggles its harness.
     Compose { other: bool },
     /// Moves a chat to the topic named; empty for a new one.
@@ -417,6 +431,13 @@ impl App {
         if key.modifiers.contains(KeyModifiers::ALT)
             && let KeyCode::Char(c) = key.code
         {
+            // Before the shifted keys: alt+n is an answer, alt+shift+n a new prompt.
+            let shift = key.modifiers.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase();
+            if self.input.is_none() && answers(c, shift) {
+                self.status.clear();
+                let c = if shift { c.to_ascii_uppercase() } else { c };
+                return Action::Answer(format!("M-{c}"));
+            }
             return self.global(c.to_ascii_lowercase(), rows, now);
         }
         if self.searching() {
@@ -592,6 +613,16 @@ impl App {
             }
             _ => Action::None,
         }
+    }
+}
+
+/// Whether Alt with this key answers what the chats ask (`home.rs`): the
+/// timeline shows the question whichever pane has the keyboard.
+fn answers(c: char, shift: bool) -> bool {
+    match c.to_ascii_lowercase() {
+        'a' | 'v' => true,
+        'y' | 'n' | 'g' | 'o' | 'l' | '1'..='9' => !shift,
+        _ => false,
     }
 }
 
@@ -782,6 +813,8 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
                 Drawn::Row(pos) => *pos,
             };
             let r = &rows[pos.1];
+            // A recent row stands for its whole conversation.
+            let whole: Vec<&Item> = if pos.0 { rows.iter().filter(|o| o.flow == r.flow).collect() } else { vec![r] };
             let selected = Some(pos) == cursor;
             let lead = if selected { "›" } else { " " };
             let indent = if pos.0 { "  ".to_string() } else { indent(r.level) };
@@ -794,11 +827,11 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             let pad = room.saturating_sub(title.chars().count());
             title.push_str(&" ".repeat(pad));
             let mut style = Style::default();
-            if r.state == State::Closed {
+            if whole.iter().all(|r| r.state == State::Closed) {
                 style = style.dark_gray();
             }
             // Bold in both lists.
-            if r.shown {
+            if whole.iter().any(|r| r.shown) {
                 style = style.add_modifier(Modifier::BOLD);
             }
             // Reversed only while the keyboard is here. Always reversing
@@ -814,10 +847,11 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             };
             // Traffic turns the running mark; the others say something of
             // their own, so they keep their shape and only take the color.
-            let (mark, tint) = match r.mark() {
+            let moving = whole.iter().any(|r| app.moving.contains(&r.id));
+            let (mark, tint) = match whole.iter().map(|r| r.mark()).max_by_key(|m| urgency(m)).unwrap_or(" ") {
                 "!" => ("!", style.red().bold()),
-                "●" if app.moving.contains(&r.id) => (MOVING[app.frame % MOVING.len()], style.cyan()),
-                m if app.moving.contains(&r.id) => (m, style.cyan()),
+                "●" if moving => (MOVING[app.frame % MOVING.len()], style.cyan()),
+                m if moving => (m, style.cyan()),
                 m => (m, style),
             };
             Line::from(vec![
@@ -917,6 +951,13 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         Action::None => {}
         Action::Show(id) => drop(run::show(ctx, id, true)?),
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
+        Action::Answer(key) => {
+            if headless::in_main(ctx)?
+                && let Some(ws) = ctx.tmux.workspace()?
+            {
+                ctx.tmux.keys(&ws.main, &[&key])?;
+            }
+        }
         Action::Compose { other } => {
             // Esc there goes back to the selected chat: the one shown now,
             // which the last reread may not have seen yet.
@@ -979,6 +1020,8 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Detach => ctx.tmux.detach()?,
         Action::Stay(id) => {
+            // The chat that takes the line now: the last reread may be older.
+            let id = headless::shown(ctx)?.or(id);
             if let Some(one) = crate::shift::keep_new(ctx)? {
                 app.status = format!("{one}: one chat for the whole prompt.");
             } else if let Some(id) = id
@@ -1166,6 +1209,7 @@ mod tests {
             held: 0,
             stats: crate::stats::Row::default(),
             topic: None,
+            flow: id,
         }
     }
 
@@ -1192,6 +1236,20 @@ mod tests {
     }
 
     #[test]
+    fn answers_go_to_the_timeline_from_here_too() {
+        let rows = vec![item(1, None, 1, State::Open, 10)];
+        let mut app = App { cursor: Some(1), ..App::default() };
+        let t = Instant::now();
+        for c in "yangolv19".chars() {
+            assert_eq!(app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), &rows, t), Action::Answer(format!("M-{c}")));
+        }
+        assert_eq!(app.key(alt('A'), &rows, t), Action::Answer("M-A".into()));
+        assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false }, "alt+shift+n is still the new prompt");
+        app.key(key('m'), &rows, t);
+        assert_eq!(app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), &rows, t), Action::None, "while something is typed here");
+    }
+
+    #[test]
     fn topics_keep_creation_order_recent_follows_the_users_writing() {
         let mut items = vec![
             item(1, None, 1, State::Closed, 10),
@@ -1209,6 +1267,30 @@ mod tests {
         assert_eq!(recent, [2, 4, 3, 1, 5]);
         let many: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
         assert_eq!(super::recent(&many).len(), RECENT);
+    }
+
+    #[test]
+    fn a_conversation_is_one_recent_row_with_its_most_urgent_mark() {
+        // 1, 2, 3 in a row, under different parents; 4 from a new prompt.
+        let mut rows = vec![item(1, None, 1, State::Open, 10), item(2, Some(4), 2, State::Open, 20), item(3, None, 1, State::Open, 30), item(4, None, 1, State::Open, 25)];
+        for r in &mut rows[..3] {
+            (r.flow, r.waiting) = (1, true);
+        }
+        rows[3].waiting = true;
+        let rows = order(rows);
+        assert_eq!(recent(&rows).into_iter().map(|k| rows[k].id).collect::<Vec<_>>(), [3, 4]);
+        let last = |rows: &[Item], y: usize| screen(&mut App::default(), rows, 24)[y].trim_end().to_string();
+        assert!(last(&rows, 2).contains("t3") && last(&rows, 2).ends_with('◆'), "{}", last(&rows, 2));
+        assert!(last(&rows, 4).starts_with('─'), "two rows, then every chat");
+        assert_eq!((6..14).filter(|y| last(&rows, *y).contains(" t")).count(), 4);
+        let mut busy = rows.clone();
+        let at = |rows: &[Item], id| rows.iter().position(|r| r.id == id).unwrap();
+        let (one, two) = (at(&rows, 1), at(&rows, 2));
+        busy[two].waiting = false;
+        assert!(last(&busy, 2).ends_with('●'));
+        busy[one].asks = true;
+        assert!(last(&busy, 2).contains("t3") && last(&busy, 2).ends_with('!'));
+        assert!(last(&busy, 3).ends_with('◆'), "4 is another conversation");
     }
 
     #[test]

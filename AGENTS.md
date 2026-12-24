@@ -47,7 +47,10 @@ notice the new subject, ask for a handoff, clear, paste.
    proof of concept building in one, a brainstorm in another, a
    benchmark in a third. One session at a time is not acceptable.
 5. A nitty receives only what its level of the tree needs: from its
-   parents a summary, from its siblings nothing.
+   parents a summary, from its siblings nothing. Decided (2026-12-24,
+   nitty 98): it also gets a summary of the chats it came from, and may
+   read their conversations when a line refers back to them (n8s topic,
+   The composer, point 19).
 6. The aim, seen from the user: something that looks like one terminal
    standing still, while underneath it moves to a new nitty at each new
    subject, each time with a small context.
