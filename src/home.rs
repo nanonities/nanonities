@@ -31,7 +31,6 @@ use crate::prompt::wrap;
 use crate::run::{self, Ctx};
 use crate::shift::WAIT;
 use crate::thread::Entry;
-use crate::sidebar::HINT;
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
 use crate::topics::Topics;
 use anyhow::Result;
@@ -1065,8 +1064,7 @@ impl Home {
         let wide = more.chars().count() as u16;
         let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(wide)]).areas(foot);
         let told = self.told();
-        let hint = format!("{}   ↵ send  alt+↵ new line", HINT.join("  "));
-        let line = if told.is_empty() { Line::from(hint).dark_gray() } else { Line::from(told.replace('\n', " ")).yellow() };
+        let line = if told.is_empty() { Line::from("↵ send  alt+↵ new line").dark_gray() } else { Line::from(told.replace('\n', " ")).yellow() };
         f.render_widget(Paragraph::new(line), left);
         f.render_widget(Paragraph::new(more).yellow(), right);
     }
@@ -1547,9 +1545,9 @@ mod tests {
         assert_eq!(h.aim(), Target::New { other: false });
         assert!(s.contains("  3 · prompt 3") && !s.contains("reply 3") && s.contains("3 closed"), "{s}");
         assert_eq!(at(&s).len(), 0, "none is open: 2 folded at the click on 3: {s}");
-        // The next key takes the report off; both sides have the same hint.
+        // The next key takes the report off.
         press(&mut h, 'a', KeyModifiers::NONE);
-        assert!(screen(&mut h).contains("alt+shift: n new  x close  c continue"));
+        assert!(screen(&mut h).contains("↵ send  alt+↵ new line"));
         // Aimed at again, it opens and can be written in.
         h.set(Target::Chat(3));
         assert!(screen(&mut h).contains("closed, writing reopens it"));
@@ -1589,7 +1587,7 @@ mod tests {
         assert!(screen(&mut h).contains(CUT));
         h.cut = Instant::now().checked_sub(WAIT);
         let s = screen(&mut h);
-        assert!(!s.contains("new context") && s.contains("alt+shift: n new"), "{s}");
+        assert!(!s.contains("new context") && s.contains("↵ send"), "{s}");
         // One of it closed: the rest goes on.
         h.known.get_mut(&1).unwrap().nitty.meta.state = State::Closed;
         h.reported(Told::Closed(1), Instant::now());
