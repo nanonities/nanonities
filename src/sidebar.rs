@@ -26,8 +26,6 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
-/// The keys that work from both sides, as both tell them.
-pub const HINT: [&str; 7] = ["alt+shift: n new", "x close", "c continue", "h harness", "s stay", "r own screen", "←→↑↓"];
 const REFRESH: Duration = Duration::from_secs(1);
 /// How many conversations "Recent chats" holds. A starting value.
 pub const RECENT: usize = 7;
@@ -684,6 +682,19 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         2 + prompt::wrap(&format!("{}▏", i.text), width).len().min(area.height as usize / 2) as u16
     });
     let foot_height = if app.foot.is_some() && app.input.is_none() { 3 } else { 0 };
+    // Only what is typed here has its keys here; the rest is on the key bar
+    // (`tmux.conf`).
+    let help = if app.searching() {
+        vec![Line::from("↵ show  ↑↓ choose  esc back")]
+    } else if let Some(i) = &app.input {
+        let mut help = vec![Line::from("↵ ok   esc cancel")];
+        if matches!(i.kind, Kind::Move(_)) {
+            help.push(Line::from(">42 under chat 42"));
+        }
+        help
+    } else {
+        Vec::new()
+    };
     let [head, list, input, locks, status, foot, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
@@ -691,7 +702,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         Constraint::Length(app.locks.len().min(LOCK_LINES) as u16),
         Constraint::Length(if app.status.is_empty() { 0 } else { 2 }),
         Constraint::Length(foot_height),
-        Constraint::Length(6),
+        Constraint::Length(help.len() as u16),
     ])
     .areas(area);
     if let Some(ft) = app.foot.as_ref().filter(|_| foot_height > 0) {
@@ -729,32 +740,8 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     if !app.status.is_empty() {
         f.render_widget(Paragraph::new(app.status.clone()).wrap(Wrap { trim: true }).yellow(), status);
     }
-    let help = if app.searching() {
-        vec![Line::from("↵ show  ↑↓ choose  esc back")]
-    } else if let Some(i) = &app.input {
-        let mut help = vec![Line::from("↵ ok   esc cancel")];
-        if matches!(i.kind, Kind::Move(_)) {
-            help.push(Line::from(">42 under chat 42"));
-        }
-        help
-    } else {
-        let own = ["↵/→ show  n new prompt", "x close  c continue  q quit", "m move  t topic  / search"];
-        own.into_iter().map(Line::from).chain(hint_lines(30).into_iter().map(Line::from)).collect()
-    };
     let hint = if app.focused { Style::default().dim() } else { Style::default().dark_gray() };
     f.render_widget(Paragraph::new(help).style(hint), keys);
-}
-
-/// [`HINT`] in lines of at most `width` columns, no key apart from its word.
-fn hint_lines(width: usize) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for part in HINT {
-        match out.last_mut().filter(|l| l.chars().count() + 2 + part.chars().count() <= width) {
-            Some(l) => *l = format!("{l}  {part}"),
-            None => out.push(part.to_string()),
-        }
-    }
-    out
 }
 
 /// One line per chat waiting for a lock; the last one counts the rest.
@@ -1646,8 +1633,7 @@ mod tests {
         assert!(line(11).starts_with("   t3"), "{:?}", line(11));
         assert!(bold(2) && bold(9), "the open chat is bold in both lists");
         assert!(!bold(4) && !bold(8));
-        assert!(line(12).contains("n new prompt") && line(14).contains("t topic"));
-        assert_eq!([line(15), line(16), line(17)].map(|l| l.trim_end().to_string()), ["alt+shift: n new  x close", "c continue  h harness  s stay", "r own screen  ←→↑↓"]);
+        assert!((12..18).all(|y| line(y).trim().is_empty()), "the keys are on the key bar");
         // A click on a heading does nothing; on a row it shows that nitty.
         assert_eq!(app.click(7, &rows), Action::None);
         assert_eq!(app.click(11, &rows), Action::Show(3));
