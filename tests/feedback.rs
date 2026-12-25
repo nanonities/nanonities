@@ -4,15 +4,15 @@
 mod common;
 
 use common::{Server, setup, wait_for};
-use nanonities::ctx::{self, Ctx};
-use nanonities::feedback;
-use nanonities::kind;
-use nanonities::launch;
-use nanonities::nitty::WAITING;
-use nanonities::run;
-use nanonities::submit;
-use nanonities::target;
-use nanonities::tmux;
+use nanonities::app::ctx::{self, Ctx};
+use nanonities::app::feedback;
+use nanonities::app::launch;
+use nanonities::app::run;
+use nanonities::app::submit;
+use nanonities::app::target;
+use nanonities::app::tmux;
+use nanonities::domain::kind;
+use nanonities::domain::nitty::WAITING;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;

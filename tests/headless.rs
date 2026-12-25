@@ -5,18 +5,18 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
-use nanonities::approve;
-use nanonities::drive;
-use nanonities::entry;
-use nanonities::headless;
-use nanonities::held;
-use nanonities::home_pane;
-use nanonities::nitty::{State, WAITING};
-use nanonities::run;
-use nanonities::shift;
-use nanonities::submit;
-use nanonities::target;
-use nanonities::thread;
+use nanonities::app::headless;
+use nanonities::app::home_pane;
+use nanonities::app::run;
+use nanonities::app::shift;
+use nanonities::app::submit;
+use nanonities::app::target;
+use nanonities::domain::entry;
+use nanonities::domain::nitty::{State, WAITING};
+use nanonities::harness::approve;
+use nanonities::harness::drive;
+use nanonities::harness::thread;
+use nanonities::store::held;
 use std::fs;
 
 fn main_pane(env: &Env) -> String {
@@ -75,7 +75,7 @@ fn chats_run_headless_under_one_input() {
             .and_then(|p| p.pid)
     };
     let old = pid();
-    t.set(&home, nanonities::tmux::BUILD, "another").unwrap();
+    t.set(&home, nanonities::app::tmux::BUILD, "another").unwrap();
     assert_eq!(run::workspace(ctx).unwrap(), ws);
     assert_ne!(pid(), old);
     sees(&env, "→ new chat · claude");
@@ -207,7 +207,7 @@ fn chats_run_headless_under_one_input() {
     // The older chat, chosen in the left pane: the line still goes to the
     // latest one.
     let line = |text: &str| screen(&env).lines().position(|l| l.contains(text));
-    let selected = || fs::read_to_string(nanonities::selected::selected_path(store)).unwrap_or_default();
+    let selected = || fs::read_to_string(nanonities::store::selected::selected_path(store)).unwrap_or_default();
     run::show(ctx, 1, true).unwrap();
     wait_for("the left pane on 1", || selected() == "1");
     t.type_line(&home, "one more").unwrap();
@@ -306,14 +306,14 @@ fn chats_run_headless_under_one_input() {
                 &store
                     .get(id)
                     .unwrap()
-                    .file(nanonities::conversation::CONVERSATION)
+                    .file(nanonities::app::conversation::CONVERSATION)
                     .display()
                     .to_string(),
             )
             .expect(&first)
     });
     assert!(at.is_sorted() && !first.contains("Second talk"), "{first}");
-    let said = fs::read_to_string(store.get(1).unwrap().file(nanonities::conversation::CONVERSATION)).unwrap();
+    let said = fs::read_to_string(store.get(1).unwrap().file(nanonities::app::conversation::CONVERSATION)).unwrap();
     assert!(
         said.contains("then this") && said.contains("you said back again"),
         "{said}"
@@ -412,17 +412,17 @@ fn chats_run_headless_under_one_input() {
     headless::send(ctx, asking, "make a file").unwrap();
     wait_for("the question", || headless::asks(&store.get(asking).unwrap()));
     run::show(ctx, 3, true).unwrap();
-    let limits = nanonities::config::IdleLimits {
+    let limits = nanonities::domain::config::IdleLimits {
         after: 60.0,
         cap: 0,
         quiet: 0.0,
     };
-    let now = nanonities::clock::seconds();
-    let mut idle = nanonities::idle::Idle::default();
+    let now = nanonities::domain::clock::seconds();
+    let mut idle = nanonities::app::idle::Idle::default();
     let mut tick = |now| {
         idle.tick(
             ctx,
-            &nanonities::rows::gather(ctx).unwrap(),
+            &nanonities::app::rows::gather(ctx).unwrap(),
             &Default::default(),
             limits,
             now,
@@ -501,7 +501,7 @@ fn chats_run_headless_under_one_input() {
     // A new subject while a question is open stays in the same conversation:
     // its row speaks for the new chat, and the question is above in the flow.
     let last = || store.all().unwrap().iter().map(|n| n.id).max().unwrap();
-    let flows = || nanonities::flow::Flows::new(&store.all().unwrap());
+    let flows = || nanonities::store::flow::Flows::new(&store.all().unwrap());
     let opens = |id: u32| {
         wait_for("the new chat", || {
             store.get(id).is_ok_and(|c| c.meta.state == State::Open)
@@ -608,11 +608,11 @@ fn chats_run_headless_under_one_input() {
 
     // The switch off again: the workspace as it was.
     fs::write(&config, text.replace("headless = true", "headless = false")).unwrap();
-    let ctx = nanonities::ctx::Ctx::with(
+    let ctx = nanonities::app::ctx::Ctx::with(
         nanonities::store::Store {
             root: store.root.clone(),
         },
-        nanonities::tmux::Tmux {
+        nanonities::app::tmux::Tmux {
             socket: t.socket.clone(),
             session: t.session.clone(),
         },

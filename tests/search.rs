@@ -4,8 +4,8 @@
 mod common;
 
 use common::wait_for;
-use nanonities::nitty::RETURN;
-use nanonities::run;
+use nanonities::app::run;
+use nanonities::domain::nitty::RETURN;
 use std::process::Command;
 
 #[test]

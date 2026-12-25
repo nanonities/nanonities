@@ -1,0 +1,120 @@
+//! What a command works with: the project's store, its tmux server, the
+//! configuration and this binary.
+
+use crate::app::tmux::Tmux;
+use crate::domain::config::{self, CONFIG_ENV, Layer, Settings};
+use crate::domain::nitty::{Nitty, State};
+use crate::store::Store;
+use crate::store::config_file;
+use anyhow::{Result, bail};
+use std::path::PathBuf;
+
+/// Whether the user turned it on, in their own configuration. A project's is
+/// never asked: a cloned one could turn it on.
+pub fn enabled(ctx: &Ctx) -> bool {
+    ctx.global_path
+        .as_ref()
+        .and_then(|p| Layer::load(p).ok())
+        .and_then(|l| l.contributions)
+        == Some(true)
+}
+
+pub struct Ctx {
+    pub store: Store,
+    pub tmux: Tmux,
+    /// The global layer's file, given to every pane as `N8S_CONFIG`.
+    pub global_path: Option<PathBuf>,
+    /// The global layer.
+    pub global: Layer,
+    /// The n8s binary, which every pane runs.
+    pub exe: PathBuf,
+}
+
+impl Ctx {
+    /// The context from the environment: n8s's own tmux server (or the
+    /// one `N8S_TMUX_SOCKET` names), the global configuration, this binary.
+    pub fn new(store: Store) -> Result<Ctx> {
+        let tmux = Tmux::for_project(&store.root);
+        // Linux says so when the binary was built again since this process
+        // started; what is at the path now is the one to run.
+        let exe = std::env::current_exe()?;
+        let exe = exe
+            .to_str()
+            .and_then(|e| e.strip_suffix(" (deleted)"))
+            .map_or(exe.clone(), PathBuf::from);
+        Ctx::with(store, tmux, config_file::global_path(), exe)
+    }
+
+    pub fn with(store: Store, tmux: Tmux, global_path: Option<PathBuf>, exe: PathBuf) -> Result<Ctx> {
+        let global = match &global_path {
+            Some(p) => Layer::load(p)?,
+            None => Layer::default(),
+        };
+        Ok(Ctx {
+            store,
+            tmux,
+            global_path,
+            global,
+            exe,
+        })
+    }
+
+    /// What every pane needs to find the same server and configuration.
+    pub fn pane_env(&self) -> Vec<(String, String)> {
+        let mut env = self.tmux.env();
+        if let Some(p) = &self.global_path {
+            env.push((CONFIG_ENV.to_string(), p.display().to_string()));
+        }
+        env
+    }
+
+    pub(crate) fn project(&self) -> Result<Layer> {
+        Layer::load(&self.store.config_path())
+    }
+
+    /// The harness a new nitty starts on, before a toggle.
+    pub fn default_harness(&self) -> Result<String> {
+        Ok(self.launch_settings()?.harness)
+    }
+
+    /// Global and project settings, before a nitty's own pin.
+    pub fn launch_settings(&self) -> Result<config::Settings> {
+        Ok(config::resolve_new(
+            [self.global.clone(), self.project()?],
+            Layer::default(),
+        ))
+    }
+
+    /// The settings for a nitty: global, project, what the nitty pinned,
+    /// the command line. A started nitty keeps its harness; a new one runs
+    /// a Claude model on the claude CLI only.
+    pub(crate) fn settings(&self, n: &Nitty, cli: Layer) -> Result<Settings> {
+        if let (Some(want), Some(have)) = (&cli.harness, &n.meta.harness)
+            && want != have
+        {
+            bail!("nitty {} runs on {have}: a session stays with its harness", n.id);
+        }
+        let pinned = Layer {
+            harness: n.meta.harness.clone(),
+            llm: n.meta.llm.clone(),
+            ..Layer::default()
+        };
+        if n.meta.state == State::Proposed {
+            return Ok(config::resolve_new([self.global.clone(), self.project()?, pinned], cli));
+        }
+        if let (Some(have), Some(llm)) = (&n.meta.harness, &cli.llm)
+            && have != "claude"
+            && config::is_claude_model(llm)
+        {
+            bail!(
+                "nitty {} runs on {have}: `{llm}` needs the claude harness; continue in a new nitty",
+                n.id
+            );
+        }
+        Ok(config::resolve([self.global.clone(), self.project()?, pinned, cli]))
+    }
+
+    pub(crate) fn exe(&self) -> String {
+        self.exe.display().to_string()
+    }
+}

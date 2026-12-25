@@ -1,9 +1,18 @@
 //! The files of a project's nitties, under `<root>/.nanonities/`: reading,
 //! writing and creating them. What each file is: `nitty.rs`.
 
-use crate::clock;
-use crate::kind::{TALK, TASK, file, is_plain};
-use crate::nitty::{DIR, LOG, Meta, NITTY, Nitty, OPENED, RETURN, State, WROTE};
+pub mod config_file;
+pub mod embedding;
+pub mod flow;
+pub mod held;
+pub mod note;
+pub mod notice;
+pub mod selected;
+pub mod topics;
+
+use crate::domain::clock;
+use crate::domain::kind::{TALK, TASK, file, is_plain};
+use crate::domain::nitty::{DIR, LOG, Meta, NITTY, Nitty, OPENED, RETURN, State, WROTE};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::Write;
@@ -66,11 +75,11 @@ impl Store {
     }
 
     /// What search reads: every nitty's title, seed and return.
-    pub fn docs(&self) -> Result<Vec<crate::search::Doc>> {
+    pub fn docs(&self) -> Result<Vec<crate::domain::search::Doc>> {
         let doc = |n: Nitty| {
             // A return that cannot be read hides only itself.
             let ret = n.read_return().ok().flatten().unwrap_or_default();
-            crate::search::Doc::new(n.id, &n.meta.title, &n.seed, &ret)
+            crate::domain::search::Doc::new(n.id, &n.meta.title, &n.seed, &ret)
         };
         Ok(self.all()?.into_iter().map(doc).collect())
     }
@@ -492,7 +501,7 @@ mod tests {
     #[test]
     fn a_task_names_its_kind_or_is_a_task() {
         let dir = tempfile::tempdir().unwrap();
-        let kinds = dir.path().join(crate::kind::DIR);
+        let kinds = dir.path().join(crate::domain::kind::DIR);
         fs::create_dir_all(&kinds).unwrap();
         fs::write(kinds.join("docs.md"), "x").unwrap();
         fs::write(dir.path().join("nanonities/out.md"), "x").unwrap();
