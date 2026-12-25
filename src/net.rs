@@ -1,112 +1,157 @@
-//! Which sessions have network traffic now, for the marks in the sidebar.
+//! The network traffic of each session: what its sockets sent and received
+//! since the last look, for `activity.rs`.
 //!
 //! `ss` (iproute2, Linux) gives the bytes each TCP socket has sent and
 //! received, and the process that holds it; no root is needed for one's
 //! own processes. A socket belongs to a nitty when its process descends
-//! from the nitty's pane: the harness, and what the harness runs. Without
-//! `ss` nothing ever moves and the marks stay as they were.
+//! from the nitty's pane: the harness, and what the harness runs. One call
+//! takes about 8 ms.
+//!
+//! A harness's telemetry is not activity. claude sends its log to a host of
+//! its own, not to the model's; that host is known by name, and looked up,
+//! since its address may change.
 
+use crate::activity::Watched;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-/// Fewer bytes than this between two samples are keep-alives, not movement.
-/// A starting value.
-const QUIET: u64 = 200;
-/// How long a mark keeps moving after the last bytes: longer than the time
-/// between two samples, so that a steady reply does not flicker.
-const HOLD: Duration = Duration::from_millis(2500);
-const EVERY: Duration = Duration::from_millis(900);
+/// Where harnesses send telemetry only: claude 2.1.358 (Datadog's intake).
+const TELEMETRY: [&str; 1] = ["http-intake.logs.us5.datadoghq.com"];
+const LOOKUP_EVERY: Duration = Duration::from_secs(600);
 
 #[derive(Debug, PartialEq)]
-struct Socket {
+pub(crate) struct Socket {
     /// Local and peer address.
     name: String,
+    peer: Option<IpAddr>,
     pids: Vec<u32>,
-    /// Sent and received since it opened.
-    bytes: u64,
+    /// Since it opened.
+    sent: u64,
+    received: u64,
+}
+
+/// Bytes since the last look.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Traffic {
+    pub sent: u64,
+    pub received: u64,
+    /// The part of both that is not the harness's own: a command it runs.
+    pub below: u64,
 }
 
 #[derive(Default)]
 pub struct Net {
-    /// Each socket's bytes at the last sample; none before the first.
-    seen: Option<HashMap<String, u64>>,
-    sampled: Option<Instant>,
-    moved: BTreeMap<u32, Instant>,
+    /// Each socket's bytes at the last look; none before the first.
+    seen: Option<HashMap<String, (u64, u64)>>,
+    telemetry: Arc<Mutex<BTreeSet<IpAddr>>>,
 }
 
 impl Net {
-    /// The nitties with traffic now. `panes` maps a pane's process to its
-    /// nitty.
-    pub fn moving(&mut self, panes: &BTreeMap<u32, u32>) -> BTreeSet<u32> {
-        let now = Instant::now();
-        if self.sampled.is_none_or(|t| now - t >= EVERY) {
-            self.sampled = Some(now);
-            let sockets = if panes.is_empty() { Vec::new() } else { sockets() };
-            self.update(&sockets, |pid| owner(pid, panes, parent), now);
-        }
-        self.moved
-            .iter()
-            .filter(|(_, t)| now - **t < HOLD)
-            .map(|(id, _)| *id)
-            .collect()
+    /// Looks the telemetry hosts up, now and then. Until it is known, or
+    /// without a name server, their bytes count.
+    pub fn watch_telemetry(&self) {
+        let to = Arc::downgrade(&self.telemetry);
+        std::thread::spawn(move || {
+            while let Some(known) = to.upgrade() {
+                for host in TELEMETRY {
+                    let found = (host, 443).to_socket_addrs().into_iter().flatten();
+                    let found: Vec<IpAddr> = found.map(|a| a.ip().to_canonical()).collect();
+                    // Older addresses stay: a socket may still be open to one.
+                    known.lock().unwrap().extend(found);
+                }
+                drop(known);
+                std::thread::sleep(LOOKUP_EVERY);
+            }
+        });
     }
 
-    fn update(&mut self, sockets: &[Socket], nitty_of: impl Fn(u32) -> Option<u32>, now: Instant) {
-        let mut delta: BTreeMap<u32, u64> = BTreeMap::new();
+    /// The traffic of the chats since the last call; none without `ss`.
+    pub fn look(&mut self, chats: &[Watched]) -> Option<BTreeMap<u32, Traffic>> {
+        Some(self.update(&sockets()?, chats, parent))
+    }
+
+    fn update(
+        &mut self,
+        sockets: &[Socket],
+        chats: &[Watched],
+        parent: impl Fn(u32) -> Option<u32>,
+    ) -> BTreeMap<u32, Traffic> {
+        let panes: BTreeMap<u32, &Watched> = chats.iter().map(|w| (w.pane, w)).collect();
+        let telemetry = self.telemetry.lock().unwrap();
+        let mut delta: BTreeMap<u32, Traffic> = BTreeMap::new();
         let mut seen = HashMap::new();
         for s in sockets {
-            seen.insert(s.name.clone(), s.bytes);
-            // At the first sample, how old the bytes are is not known.
+            seen.insert(s.name.clone(), (s.sent, s.received));
+            // At the first look, how old the bytes are is not known.
             let Some(before) = &self.seen else { continue };
-            let old = before.get(&s.name).copied().unwrap_or(0);
+            let old = before.get(&s.name).copied().unwrap_or_default();
             // Fewer than before: the same addresses, a new socket.
-            let new = s.bytes.checked_sub(old).unwrap_or(s.bytes);
-            if new > 0
-                && let Some(id) = s.pids.iter().find_map(|p| nitty_of(*p))
-            {
-                *delta.entry(id).or_default() += new;
+            let old = if s.sent < old.0 || s.received < old.1 {
+                (0, 0)
+            } else {
+                old
+            };
+            let (sent, received) = (s.sent - old.0, s.received - old.1);
+            if sent + received == 0 || s.peer.is_some_and(|p| telemetry.contains(&p)) {
+                continue;
+            }
+            if let Some((pid, w)) = s.pids.iter().find_map(|p| Some((*p, owner(*p, &panes, &parent)?))) {
+                let t = delta.entry(w.id).or_default();
+                t.sent += sent;
+                t.received += received;
+                if w.harness != 0 && pid != w.harness {
+                    t.below += sent + received;
+                }
             }
         }
+        drop(telemetry);
         self.seen = Some(seen);
-        for (id, n) in delta {
-            if n >= QUIET {
-                self.moved.insert(id, now);
-            }
-        }
+        delta
     }
 }
 
-fn sockets() -> Vec<Socket> {
+fn sockets() -> Option<Vec<Socket>> {
     let out = Command::new("ss")
         .args(["-HOtinp"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .output();
-    out.map(|o| String::from_utf8_lossy(&o.stdout).lines().filter_map(parse).collect())
-        .unwrap_or_default()
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).lines().filter_map(parse).collect())
 }
 
 /// One line of `ss -HOtinp`; none for a socket without a known process.
 fn parse(line: &str) -> Option<Socket> {
     let mut f = line.split_whitespace().skip(3);
-    let name = format!("{} {}", f.next()?, f.next()?);
+    let (local, peer) = (f.next()?, f.next()?);
     let pids: Vec<u32> = line
         .split("pid=")
         .skip(1)
         .filter_map(|s| s.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok())
         .collect();
     let count = |key: &str| -> u64 { f.clone().find_map(|w| w.strip_prefix(key)?.parse().ok()).unwrap_or(0) };
-    let bytes = count("bytes_sent:") + count("bytes_received:");
-    (!pids.is_empty()).then_some(Socket { name, pids, bytes })
+    (!pids.is_empty()).then(|| Socket {
+        name: format!("{local} {peer}"),
+        peer: peer.parse::<SocketAddr>().ok().map(|a| a.ip().to_canonical()),
+        sent: count("bytes_sent:"),
+        received: count("bytes_received:"),
+        pids,
+    })
 }
 
-/// The nitty whose pane's process is `pid` or an ancestor of it.
-fn owner(mut pid: u32, panes: &BTreeMap<u32, u32>, parent: impl Fn(u32) -> Option<u32>) -> Option<u32> {
+/// The chat whose pane's process is `pid` or an ancestor of it.
+fn owner<'a>(
+    mut pid: u32,
+    panes: &BTreeMap<u32, &'a Watched>,
+    parent: impl Fn(u32) -> Option<u32>,
+) -> Option<&'a Watched> {
     // Processes change while they are read: never climb forever.
     for _ in 0..64 {
-        if let Some(id) = panes.get(&pid) {
-            return Some(*id);
+        if let Some(w) = panes.get(&pid) {
+            return Some(w);
         }
         pid = parent(pid).filter(|p| *p > 1)?;
     }
@@ -123,11 +168,22 @@ fn parent(pid: u32) -> Option<u32> {
 mod tests {
     use super::*;
 
-    fn socket(name: &str, pid: u32, bytes: u64) -> Socket {
+    fn socket(name: &str, pid: u32, sent: u64, received: u64) -> Socket {
         Socket {
             name: name.into(),
+            peer: name.parse().ok(),
             pids: vec![pid],
-            bytes,
+            sent,
+            received,
+        }
+    }
+
+    fn chat(id: u32, pane: u32, harness: u32) -> Watched {
+        Watched {
+            id,
+            pane,
+            harness,
+            works: true,
         }
     }
 
@@ -139,43 +195,66 @@ mod tests {
             s,
             Socket {
                 name: "192.168.1.2:36104 35.190.46.17:443".into(),
+                peer: "35.190.46.17".parse().ok(),
                 pids: vec![70, 71],
-                bytes: 8704
+                sent: 1802,
+                received: 6902,
             }
         );
+        let six = parse(r#"ESTAB 0 0 [::ffff:1.1.1.1]:1 [::ffff:2.2.2.2]:2 users:(("a",pid=7,fd=3))"#).unwrap();
+        assert_eq!(six.peer, "2.2.2.2".parse().ok());
         assert_eq!(parse("ESTAB 0 0 1.1.1.1:1 2.2.2.2:2 cubic bytes_sent:9"), None);
     }
 
     #[test]
     fn a_socket_belongs_to_the_pane_above_its_process() {
-        let panes = BTreeMap::from([(10, 1), (20, 2)]);
+        let (a, b) = (chat(1, 10, 0), chat(2, 20, 0));
+        let panes = BTreeMap::from([(10, &a), (20, &b)]);
         let parent = |p| {
             BTreeMap::from([(12, 11), (11, 10), (10, 5), (20, 5), (30, 5), (5, 1)])
                 .get(&p)
                 .copied()
         };
-        assert_eq!(owner(12, &panes, parent), Some(1));
-        assert_eq!(owner(20, &panes, parent), Some(2));
-        assert_eq!(owner(30, &panes, parent), None);
+        let of = |p| owner(p, &panes, parent).map(|w| w.id);
+        assert_eq!((of(12), of(20), of(30)), (Some(1), Some(2), None));
     }
 
     #[test]
-    fn only_new_bytes_past_the_keep_alives_move() {
-        let t = Instant::now();
+    fn new_bytes_count_by_direction_and_telemetry_does_not() {
         let mut net = Net::default();
-        let of = |p: u32| (p < 10).then_some(p);
-        net.update(&[socket("a", 1, 90_000), socket("b", 2, 500)], of, t);
-        assert!(net.moved.is_empty(), "old bytes are not movement");
-        net.update(
-            &[
-                socket("a", 1, 90_040),
-                socket("b", 2, 500 + QUIET),
-                socket("c", 3, 5000),
-                socket("d", 99, 5000),
-            ],
-            of,
-            t,
+        net.telemetry.lock().unwrap().insert("9.9.9.9".parse().unwrap());
+        // 11 is the harness of chat 1, 12 a command below it.
+        let chats = [chat(1, 10, 11), chat(2, 20, 21)];
+        let parent = |p: u32| match p {
+            12 => Some(11),
+            11 => Some(10),
+            21 => Some(20),
+            _ => None,
+        };
+        let first = [socket("a", 11, 90_000, 7), socket("9.9.9.9", 21, 5, 5)];
+        assert!(
+            net.update(&first, &chats, parent).is_empty(),
+            "old bytes are not movement"
         );
-        assert_eq!(net.moved.keys().copied().collect::<Vec<_>>(), [2, 3]);
+        let mut telemetry = socket("t", 21, 100_000, 300);
+        telemetry.peer = "9.9.9.9".parse().ok();
+        let then = [
+            socket("a", 11, 90_000, 17),
+            socket("c", 12, 100, 5000),
+            telemetry,
+            socket("d", 99, 1, 5000),
+        ];
+        let t = net.update(&then, &chats, parent);
+        assert_eq!(
+            t,
+            BTreeMap::from([(
+                1,
+                Traffic {
+                    sent: 100,
+                    received: 5010,
+                    below: 5100
+                }
+            )])
+        );
     }
 }

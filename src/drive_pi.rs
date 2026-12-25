@@ -328,6 +328,11 @@ impl Driver for Pi {
                 self.cut |= v["aborted"] == true;
                 self.done()
             }
+            "tool_execution_start" => vec![Event::Started(
+                s(&v["toolCallId"]).into(),
+                fold(s(&v["toolName"]), &v["args"]),
+            )],
+            "tool_execution_end" => vec![Event::Finished(s(&v["toolCallId"]).into())],
             "message_update" => self.update(&v["assistantMessageEvent"]),
             "message_end" if v["message"]["role"] == "assistant" => {
                 // A later try that works takes the error back.
@@ -428,6 +433,8 @@ mod tests {
                     json!({"type":"toolcall_end","contentIndex":1,"toolCall":{"name":"bash","arguments":{"command":"ls"}}}),
                 ),
                 json!({"type":"message_end","message":{"role":"assistant","stopReason":"toolUse"}}),
+                json!({"type":"tool_execution_start","toolCallId":"c1","toolName":"bash","args":{"command":"ls"}}),
+                json!({"type":"tool_execution_end","toolCallId":"c1","toolName":"bash","result":{},"isError":false}),
                 json!({"type":"agent_end","messages":[],"willRetry":false}),
             ],
         );
@@ -437,7 +444,9 @@ mod tests {
                 Event::Began,
                 Event::Text("Let me ".into()),
                 Event::Said("Let me look.".into()),
-                Event::Tool("bash: ls".into())
+                Event::Tool("bash: ls".into()),
+                Event::Started("c1".into(), "bash: ls".into()),
+                Event::Finished("c1".into())
             ]
         );
         assert_eq!(all(&mut p, &[json!({"type":"agent_settled","aborted":false})]), [NONE]);

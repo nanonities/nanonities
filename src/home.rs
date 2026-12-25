@@ -23,12 +23,13 @@
 //!
 //! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline.
 
+use crate::activity;
 use crate::approve;
 use crate::compose::{self, Action, Editor};
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
 use crate::flow::Flows;
 use crate::headless::{self, CONFIRM, Sent, Target, Told};
-use crate::map::{self, Map};
+use crate::map::{self, Map, wide};
 use crate::mode;
 use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
 use crate::prompt::wrap;
@@ -69,8 +70,6 @@ const QUESTION: usize = 8;
 /// for the one before it. A starting value.
 const SEEN: Duration = Duration::from_millis(400);
 
-/// The columns a background job's name may take there: its time follows.
-const JOB: usize = 40;
 /// The star of the progress line: it opens and closes, one shape per `TICK`.
 const STAR: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 /// What a running turn is called, one word for the whole turn. They claim
@@ -163,6 +162,8 @@ pub struct Home {
     /// When a line was held for a new chat.
     cut: Option<Instant>,
     known: BTreeMap<u32, Known>,
+    /// What the chats at work do now, as the sidebar read it.
+    readings: BTreeMap<u32, activity::Reading>,
     usage: HashMap<u32, u8>,
     status: String,
     /// claude's permission mode in this project, as configured.
@@ -647,6 +648,7 @@ impl Home {
             turn: None,
             asks: Vec::new(),
             jobs: Vec::new(),
+            calls: Vec::new(),
             ..live
         })
     }
@@ -1334,19 +1336,30 @@ impl Home {
 
     /// The line above the input while the chat it names works, in a turn or
     /// in the background, or while a line is on its way. None when it stopped to ask.
-    fn working(&self, millis: u128) -> Option<Line<'static>> {
+    /// Its end is what moves now, as in the sidebar; while nothing does, the
+    /// star and the light rest. The names are cut to `width`, never a time.
+    fn working(&self, millis: u128, width: usize) -> Option<Line<'static>> {
         let frame = (millis / TICK.as_millis()) as usize;
         if self.sending {
             return Some(progress("Sending…", "", frame));
         }
         let k = self.chat()?;
+        let now = (millis / 1000) as u64;
+        let reading = self.readings.get(&k.nitty.id);
+        // Of a turn's calls, or of the jobs.
+        let frame = |calls: &[drive::Call], jobs: &[drive::Job]| {
+            if reading.is_none_or(|r| r.moves(calls, jobs)) {
+                frame
+            } else {
+                0
+            }
+        };
         if k.doing() == Doing::Background {
-            let (name, more, time) = drive::jobs_say(&k.live.as_ref()?.jobs, (millis / 1000) as u64)?;
-            return Some(progress(
-                &format!("In background: {}{more}", one_line(&name, JOB, "")),
-                &format!("· {time}"),
-                frame,
-            ));
+            const LEAD: &str = "In background:";
+            let jobs = &k.live.as_ref()?.jobs;
+            let room = width.saturating_sub(LEAD.len() + 3);
+            let says = activity::jobs_name(jobs, reading, now, room);
+            return Some(progress(LEAD, &says, frame(&[], jobs)));
         }
         let live = Some(k)
             .filter(|k| k.doing() == Doing::Running)?
@@ -1363,7 +1376,7 @@ impl Home {
         let since = crate::clock::parse(since);
         let word = WORDS[since.unwrap_or(0) as usize % WORDS.len()];
         let mut note: Vec<String> = since
-            .map(|s| crate::clock::lasted(((millis / 1000) as u64).saturating_sub(s)))
+            .map(|s| crate::clock::lasted(now.saturating_sub(s)))
             .into_iter()
             .collect();
         match turn.map_or(0, |t| t.entries.iter().filter(|e| matches!(e, Entry::Tool(_))).count()) {
@@ -1371,7 +1384,12 @@ impl Home {
             1 => note.push("1 tool call".into()),
             n => note.push(format!("{n} tool calls")),
         }
-        Some(progress(&format!("{word}…"), &note.join(" · "), frame))
+        let word = format!("{word}…");
+        let used = wide(&word) + note.iter().map(|n| wide(n) + 3).sum::<usize>() + 3;
+        note.extend(
+            activity::turn_says(&live.calls, reading, now, width.saturating_sub(used)).map(|p| activity::plain(&p)),
+        );
+        Some(progress(&word, &note.join(" · "), frame(&live.calls, &[])))
     }
 
     fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
@@ -1398,7 +1416,7 @@ impl Home {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         // In a very low window the text goes first.
-        let working = self.working(millis).filter(|_| area.height > height + 5);
+        let working = self.working(millis, width).filter(|_| area.height > height + 5);
         let busy = u16::from(working.is_some());
         let ask_height = (asked.len() as u16).min(area.height.saturating_sub(height + 4 + busy));
         let [text, ask, work, input, foot] = Layout::vertical([
@@ -1622,6 +1640,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         } else {
             home.poll(false);
         }
+        home.readings = activity::load(&ctx.store);
         if moved
             && !here
             && let Some(t) = now
@@ -1830,12 +1849,13 @@ mod tests {
         let job = |name: &str, since| drive::Job {
             name: name.into(),
             since,
+            shell: true,
         };
         let (mut h, _d) = home(Live {
             jobs: vec![job("Run the tests", 1_000)],
             ..Live::default()
         });
-        let at = |h: &Home, ms: u128| h.working(1_000_000 + ms).unwrap();
+        let at = |h: &Home, ms: u128| h.working(1_000_000 + ms, 100).unwrap();
         assert_eq!(
             at(&h, 250_000).to_string().chars().skip(2).collect::<String>(),
             "In background: Run the tests · 4m 10s"
@@ -1875,7 +1895,7 @@ mod tests {
         };
         let (mut h, _d) = home(live);
         let start = u128::from(crate::clock::parse(since).unwrap()) * 1000;
-        let at = |h: &Home, ms: u128| h.working(start + ms).unwrap();
+        let at = |h: &Home, ms: u128| h.working(start + ms, 100).unwrap();
         let line = at(&h, 65_000).to_string();
         assert!(line.ends_with("… 1m 05s · 2 tool calls"), "{line}");
         // The star moves, the light too, the word stays.
@@ -1894,11 +1914,35 @@ mod tests {
             .expect("the line");
         assert!(rows[row + 1].starts_with('╭'), "{s}");
 
+        // What moves now is at its end, and with nothing moving it rests.
+        let mut now = activity::Reading {
+            sent: 41_000,
+            received: 840,
+            ..Default::default()
+        };
+        h.readings.insert(1, now.clone());
+        let line = at(&h, 65_000).to_string();
+        assert!(line.ends_with("· model  ↑ 41 KB  ↓ 840 B/s"), "{line}");
+        assert_ne!(at(&h, 65_000), at(&h, 65_100));
+        now.still = 14_000;
+        h.readings.insert(1, now);
+        assert!(at(&h, 65_000).to_string().ends_with(" · model  quiet 14 s"));
+        assert_eq!(at(&h, 65_000), at(&h, 65_100));
+        let live = h.known.get_mut(&1).unwrap().live.as_mut().unwrap();
+        live.calls = vec![drive::Call {
+            id: "a".into(),
+            name: format!("Bash: {}", "long ".repeat(20)),
+            since: (start / 1000) as u64,
+        }];
+        let line = at(&h, 65_000);
+        assert!(line.to_string().ends_with("… · 1m 05s · idle"), "{line}");
+        assert!(line.width() <= 100);
+
         let k = h.known.get_mut(&1).unwrap().live.as_mut().unwrap();
         k.busy = false;
-        assert_eq!(h.working(start), None);
+        assert_eq!(h.working(start, 100), None);
         h.sending = true;
-        assert!(h.working(start).unwrap().to_string().contains("Sending…"));
+        assert!(h.working(start, 100).unwrap().to_string().contains("Sending…"));
         assert_eq!(
             [
                 crate::clock::lasted(9),

@@ -10,7 +10,8 @@
 //! panes. The title bar and the selected row light up only while this pane
 //! has the keyboard: otherwise moving here changes nothing visible.
 
-use crate::drive::Job;
+use crate::activity::{Parts, Reading, Sampler, Watched};
+use crate::drive::{Call, Job};
 use crate::headless::{self, CONFIRM, Told};
 use crate::map::wide;
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
@@ -74,6 +75,10 @@ pub struct Item {
     pub asks: bool,
     /// What runs in the background, when its turn ended and it asks nothing.
     pub jobs: Vec<Job>,
+    /// The tool calls of its turn that run now.
+    pub calls: Vec<Call>,
+    /// The harness's process, if its driver said it.
+    pub harness: u32,
     /// What it asks: inside a turn, or at the end of its last reply.
     pub question: Option<String>,
     /// When it began to run, or its turn ended, in seconds since the epoch;
@@ -122,7 +127,9 @@ impl Item {
                 None if self.since == 0 => "stopped".into(),
                 None => format!("finished · {}", crate::clock::local(self.since, now)),
             },
-            (State::Open, Run::Running) if !self.jobs.is_empty() => self.jobs_say(now, usize::MAX),
+            (State::Open, Run::Running) if !self.jobs.is_empty() => {
+                crate::activity::jobs_say(&self.jobs, None, now, usize::MAX)
+            }
             (State::Open, Run::Running) => match now.saturating_sub(self.since) {
                 0..60 => "running".into(),
                 s @ 60..3600 => format!("running · {} min", s / 60),
@@ -135,18 +142,20 @@ impl Item {
 }
 
 impl Item {
-    /// `in background: Run the tests +1 · 4m 10s` in `room` columns. Short of
-    /// room the first words go, then the job's name is cut, never the time.
-    fn jobs_say(&self, now: u64, room: usize) -> String {
-        let Some((name, more, time)) = crate::drive::jobs_say(&self.jobs, now) else {
-            return String::new();
+    /// In a turn, or with jobs in the background: something other than the
+    /// user has to move.
+    fn works(&self) -> bool {
+        self.state == State::Open && self.run == Run::Running && !self.waiting
+    }
+
+    /// The line under the title in `room` columns, live while the chat works.
+    fn live_says(&self, r: Option<&Reading>, now: u64, room: usize) -> Parts {
+        let live = match self.works() {
+            true if self.jobs.is_empty() => crate::activity::turn_says(&self.calls, r, now, room),
+            true => Some(vec![(crate::activity::jobs_say(&self.jobs, r, now, room), false)]),
+            false => None,
         };
-        let tail = format!("{more} · {time}");
-        let whole = format!("in background: {name}{tail}");
-        if wide(&whole) <= room {
-            return whole;
-        }
-        format!("bg: {}{tail}", cut(&name, room.saturating_sub(4 + wide(&tail))))
+        live.unwrap_or_else(|| vec![(self.says(now), false)])
     }
 
     /// Whether its row is in "Recent chats": it works, needs the user or did
@@ -275,6 +284,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 .filter(|l| !asks && !l.busy)
                 .map(|l| l.jobs.clone())
                 .unwrap_or_default();
+            let (calls, harness) = live.as_ref().map_or((Vec::new(), 0), |l| (l.calls.clone(), l.harness));
             let wrote = n.last_write();
             let question = match ask {
                 Some(a) => Some(
@@ -315,6 +325,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 waiting: asks || (jobs.is_empty() && ended.is_some()),
                 asks,
                 jobs,
+                calls,
+                harness,
                 question,
                 since,
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
@@ -488,8 +500,10 @@ pub struct App {
     /// The tokens of context where a row warns and where the budget cut
     /// falls.
     pub budget: (u64, u64),
-    /// The nitties whose session has network traffic now (`net.rs`).
+    /// The chats outside a turn whose session has network traffic now.
     pub moving: BTreeSet<u32>,
+    /// What each chat at work does now (`activity.rs`).
+    pub readings: BTreeMap<u32, Reading>,
     /// Which of `MOVING` is drawn; it only grows.
     pub frame: usize,
     /// The chats waiting for a lock (`n8s lock`), and the lock's name.
@@ -517,6 +531,7 @@ impl Default for App {
             foot: None,
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
             moving: BTreeSet::new(),
+            readings: BTreeMap::new(),
             frame: 0,
             locks: Vec::new(),
         }
@@ -1091,15 +1106,20 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     };
     // Traffic turns the running mark; the others say something of
     // their own, so they keep their shape and only take the color.
-    let moving = whole.iter().any(|r| app.moving.contains(&r.id));
+    let moves = |r: &Item| match app.readings.get(&r.id) {
+        Some(now) if r.works() => now.moves(&r.calls, &r.jobs),
+        _ => app.moving.contains(&r.id),
+    };
+    let moving = whole.iter().any(|r| moves(r));
     let (mark, tint) = match speaks.mark() {
         "!" => ("!", style.red().bold()),
-        "●" if moving => (MOVING[app.frame % MOVING.len()], style.cyan()),
-        m if moving => (m, style.cyan()),
-        "◐" => (
+        "●" if moves(speaks) => (MOVING[app.frame % MOVING.len()], style.cyan()),
+        // It rests when its jobs do; without a reading it always turns.
+        "◐" if moves(speaks) || !app.readings.contains_key(&speaks.id) => (
             TURNING[app.frame / TURN % TURNING.len()],
             if moving { style.cyan() } else { style },
         ),
+        m if moving => (m, style.cyan()),
         "✓" => ("✓", style.dim()),
         m => (m, style),
     };
@@ -1113,12 +1133,20 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     let title = fit(&r.title, width.saturating_sub(wide(lead) + 2 + usage.len()));
     let blank = " ".repeat(wide(lead) + 2);
     let room = width.saturating_sub(blank.len());
-    let says = if speaks.mark() == "◐" {
-        speaks.jobs_say(now, room)
+    let mut state = speaks.live_says(app.readings.get(&speaks.id), now, room);
+    // Only a line of one piece may be too long, or cut words of the user.
+    if let [(text, _)] = &mut state[..]
+        && wide(text) > room
+    {
+        *text = fit(text, room);
     } else {
-        speaks.says(now)
-    };
-    let state = fit(&says, room);
+        let used: usize = state.iter().map(|p| wide(&p.0)).sum();
+        state.push((" ".repeat(room.saturating_sub(used)), false));
+    }
+    let state = state.into_iter().map(|(text, lit)| {
+        let lit = if lit { under.not_dim().cyan() } else { under };
+        Span::styled(text, lit)
+    });
     [
         Line::from(vec![
             Span::styled(lead, style),
@@ -1126,7 +1154,7 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
             Span::styled(format!(" {title}"), style),
             Span::styled(usage, meter),
         ]),
-        Line::from(Span::styled(blank + &state, under)),
+        Line::from_iter(std::iter::once(Span::styled(blank, under)).chain(state)),
     ]
 }
 
@@ -1344,6 +1372,22 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     result
 }
 
+/// What to sample of a chat whose harness runs.
+fn watch(r: &Item) -> Option<Watched> {
+    let pane = r.pid?;
+    let works = r.works();
+    let harness = match r.harness {
+        0 if works => crate::activity::harness_of(pane),
+        h => h,
+    };
+    Some(Watched {
+        id: r.id,
+        pane,
+        harness,
+        works,
+    })
+}
+
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let project = ctx
         .store
@@ -1361,7 +1405,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
     let mut selected: Option<Option<u32>> = None;
-    let mut net = crate::net::Net::default();
+    let mut sampler = Sampler::start();
+    let mut watched: Vec<Watched> = Vec::new();
     let started = Instant::now();
     let mut began: Option<u64> = None;
     loop {
@@ -1382,7 +1427,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
             app.foot = foot(&rows, 30);
             app.locks = crate::lock::waiting(&ctx.store);
-            app.moving = net.moving(&rows.iter().filter_map(|r| Some((r.pid?, r.id))).collect());
+            watched = rows.iter().filter_map(watch).collect();
             memory.fill(&mut rows);
             if let Err(e) = publish(ctx, &rows, &mut sent) {
                 app.status = format!("{e:#}");
@@ -1406,6 +1451,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 };
             }
         }
+        sampler.tick(&watched, &ctx.store);
+        app.moving.clone_from(&sampler.traffic);
+        app.readings.clone_from(&sampler.readings);
         app.map = crate::map::is_on(&ctx.store);
         app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
@@ -1418,7 +1466,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         let mut action = Action::None;
         // Asked from the right side: what comes of it is told there too.
         let mut right = false;
-        if event::poll(Duration::from_millis(100))? {
+        if event::poll(sampler.due(&watched).clamp(Duration::from_millis(10), FRAME))? {
             match event::read()? {
                 Event::Key(k) => {
                     right = k.modifiers.contains(KeyModifiers::ALT) && app.input.is_none();
@@ -1539,6 +1587,8 @@ mod tests {
             waiting: false,
             asks: false,
             jobs: Vec::new(),
+            calls: Vec::new(),
+            harness: 0,
             question: None,
             since: 0,
             shown: false,
@@ -1831,6 +1881,7 @@ mod tests {
         let job = |name: &str| Job {
             name: name.into(),
             since: now - 250,
+            shell: true,
         };
         let mut rows = vec![item(1, None, 1, State::Open, 5), item(2, None, 1, State::Open, 9)];
         rows[0].jobs = vec![job("Run the tests")];
@@ -1839,9 +1890,15 @@ mod tests {
             (rows[0].mark(), rows[0].says(now).as_str()),
             ("◐", "in background: Run the tests · 4m 10s")
         );
-        assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the tests · 4m 10s");
+        assert_eq!(
+            crate::activity::plain(&rows[0].live_says(None, now, 26)),
+            "bg: Run the tests · 4m 10s"
+        );
         rows[0].jobs.push(job("b"));
-        assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the t… +1 · 4m 10s");
+        assert_eq!(
+            crate::activity::plain(&rows[0].live_says(None, now, 26)),
+            "bg: Run the t… +1 · 4m 10s"
+        );
         assert_eq!(sections(&rows), [vec![1, 0], vec![]]);
         // An ask comes first.
         rows[0].asks = true;
@@ -2021,6 +2078,72 @@ mod tests {
         assert_eq!(marks(&mut app), [MOVING[0], "◆", "●"]);
         app.frame = 11;
         assert_eq!(marks(&mut app), [MOVING[1], "◆", "●"]);
+    }
+
+    #[test]
+    fn a_chat_at_work_says_what_moves_and_its_mark_rests_with_it() {
+        let mut rows = vec![item(1, None, 1, State::Open, 5)];
+        let mut app = App::default();
+        // The two lines of the row, the first from its mark on.
+        let row = |app: &mut App, rows: &[Item]| {
+            let s = screen(app, rows, 8);
+            assert!(s.iter().all(|l| wide(l) <= 30), "{s:?}");
+            let at = s.iter().position(|l| l.contains("t1")).unwrap();
+            let mark = s[at].chars().nth(1).unwrap().to_string();
+            (mark, s[at + 1].trim().to_string())
+        };
+        let streams = Reading {
+            sent: 41_000,
+            received: 840,
+            receiving: true,
+            ..Reading::default()
+        };
+        app.readings.insert(1, streams.clone());
+        assert_eq!(
+            row(&mut app, &rows),
+            (MOVING[0].into(), "model  ↑ 41 KB  ↓ 840 B/s".into())
+        );
+        let quiet = Reading {
+            still: 14_000,
+            ..Reading::default()
+        };
+        app.readings.insert(1, quiet.clone());
+        assert_eq!(row(&mut app, &rows), ("●".into(), "model  quiet 14 s".into()));
+        // A command: the time stays whole, and the mark follows its use.
+        rows[0].calls = vec![Call {
+            id: "a".into(),
+            name: "Bash: cargo test --all-features".into(),
+            since: crate::clock::seconds() - 80,
+        }];
+        let (mark, says) = row(&mut app, &rows);
+        assert_eq!(mark, "●");
+        assert!(says.contains("… · 1m 2") && says.ends_with(" · idle"), "{says}");
+        app.readings.insert(
+            1,
+            Reading {
+                cpu: 340,
+                ..quiet.clone()
+            },
+        );
+        let (mark, says) = row(&mut app, &rows);
+        assert_eq!(mark, MOVING[0]);
+        assert!(says.contains("… · 1m 2") && says.ends_with(" · cpu 340%"), "{says}");
+        // A background job rests too.
+        rows[0].calls.clear();
+        rows[0].jobs = vec![Job {
+            name: "Serve".into(),
+            since: crate::clock::seconds(),
+            shell: true,
+        }];
+        app.readings.insert(1, quiet);
+        app.frame = TURN;
+        assert_eq!(row(&mut app, &rows).0, "◐");
+        app.readings.get_mut(&1).unwrap().cpu = 3;
+        assert_eq!(row(&mut app, &rows).0, "◓");
+        // A question or an end keeps its words.
+        rows[0].jobs.clear();
+        (rows[0].waiting, rows[0].question) = (true, Some("which?".into()));
+        assert_eq!(row(&mut app, &rows), ("◆".into(), "asks: which?".into()));
     }
 
     #[test]
