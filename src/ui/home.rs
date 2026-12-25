@@ -347,7 +347,7 @@ impl Home {
                     .get(&id)
                     .is_none_or(|k| k.nitty.meta.state != State::Proposed) =>
             {
-                Target::Chat(self.app.flows.latest(id))
+                Target::Chat(self.app.flows.of(id))
             }
             t => t.unwrap_or(Target::New { other: false }),
         }
@@ -551,7 +551,7 @@ impl Home {
             .map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, k.doing())))
             .collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
-        self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
+        self.app.set_flows(Flows::new(self.known.values().map(|k| &k.nitty)));
         // The time of the last line is only for chats of before it was kept.
         let line = |k: &Known| k.base.last().map(|t| t.at.clone()).unwrap_or_default();
         self.app.opened = self

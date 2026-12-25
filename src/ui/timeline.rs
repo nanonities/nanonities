@@ -3,8 +3,9 @@
 //!
 //! A turn is one line of the user and all that followed it. Each conversation
 //! (`flow.rs`) is one block, under a divider that names it, placed by its last
-//! turn; inside it nothing tells its chats apart (point 18), and their turns
-//! stand in the order the user wrote. A chat still running above the last
+//! turn: the chats from the top one down to its end, with nothing that tells
+//! them apart. What stands above two siblings is repeated in the block of each
+//! ("The tree", c). A chat still running above the last
 //! block folds its running turn to a live line. The pane follows the chat
 //! the sidebar selects, and a new turn scrolls to the end. A click on a
 //! divider gives that chat the keyboard, in the main area; what is typed
@@ -110,6 +111,9 @@ enum Text {
 #[derive(Debug, Clone)]
 pub struct Row {
     pub key: Key,
+    /// The conversation whose block it is in: a chat with siblings under it
+    /// is in several.
+    pub conv: u32,
     pub kind: Kind,
     text: Text,
 }
@@ -289,6 +293,9 @@ fn weight(t: &Turn) -> usize {
 /// only grows.
 type Bodies = HashMap<Key, ((usize, usize, Steps), Rc<Vec<Line<'static>>>, Option<usize>)>;
 
+/// A conversation's turns, and its end.
+type Block = (u32, Vec<Key>);
+
 #[derive(Default)]
 pub struct App {
     pub turns: BTreeMap<u32, Rc<Vec<Turn>>>,
@@ -339,6 +346,12 @@ impl App {
             .is_some_and(|v| !v.iter().any(|o| self.flows.together(*o, id)))
     }
 
+    /// The conversations as they are now. One that went on stays open.
+    pub(crate) fn set_flows(&mut self, flows: Flows) {
+        self.open = self.open.iter().map(|id| flows.of(*id)).collect();
+        self.flows = flows;
+    }
+
     /// Brings a hidden conversation in.
     pub(crate) fn bring(&mut self, id: u32) {
         if let Some(v) = &mut self.visible {
@@ -352,30 +365,31 @@ impl App {
     }
 
     /// The conversations shown.
-    fn blocks(&self) -> Vec<Vec<Key>> {
-        self.all_blocks().into_iter().filter(|b| !self.hidden(b[0].0)).collect()
+    fn blocks(&self) -> Vec<Block> {
+        self.all_blocks().into_iter().filter(|b| !self.hidden(b.0)).collect()
     }
 
     /// The conversations, by when the user last opened them or wrote in them:
-    /// the turns of all their chats, in the order of the user's lines.
-    fn all_blocks(&self) -> Vec<Vec<Key>> {
-        let mut all: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
-        for (id, turns) in self.turns.iter().filter(|(id, _)| self.chats.contains_key(id)) {
-            all.entry(self.flows.of(*id))
-                .or_default()
-                .extend((0..turns.len()).map(|k| (*id, k)));
-        }
-        let at = |k: &Key| self.turns[&k.0][k.1].at.as_str();
-        let mut out: Vec<Vec<Key>> = all.into_values().filter(|b| !b.is_empty()).collect();
-        for block in &mut out {
-            block.sort_by(|a, b| at(a).cmp(at(b)));
-        }
-        let last = |b: &[Key]| {
-            let end = b[b.len() - 1];
-            let time = |k: &Key| self.opened.get(&k.0).map_or(at(k), String::as_str);
-            (b.iter().map(time).max().unwrap_or_default().to_string(), end.0)
-        };
-        out.sort_by_cached_key(|b| last(b));
+    /// all the turns of the top chat, then those of the next one.
+    fn all_blocks(&self) -> Vec<Block> {
+        let ends = self.chats.keys().filter(|id| self.flows.of(**id) == **id);
+        let mut out: Vec<Block> = ends
+            .map(|end| {
+                let path = self.flows.path(*end).into_iter().filter(|id| self.chats.contains_key(id));
+                let turns = |id| (0..self.turns.get(&id).map_or(0, |t| t.len())).map(move |k| (id, k));
+                (*end, path.flat_map(turns).collect())
+            })
+            .filter(|b: &Block| !b.1.is_empty())
+            .collect();
+        // A chat above siblings counts for one of them, or all would move.
+        out.sort_by_cached_key(|(end, turns)| {
+            let own = turns.iter().filter(|k| self.flows.of(k.0) == *end);
+            let time = |k: &Key| {
+                let line = self.turns[&k.0][k.1].at.as_str();
+                self.opened.get(&k.0).map_or(line, String::as_str)
+            };
+            (own.map(time).max().unwrap_or_default().to_string(), *end)
+        });
         out
     }
 
@@ -388,7 +402,7 @@ impl App {
     /// The conversation of `id` as one chat, for its folded line: the chat
     /// that takes the next line, doing what is most urgent in any.
     fn merged(&self, id: u32) -> Option<(u32, Chat)> {
-        let latest = Some(self.flows.latest(id))
+        let latest = Some(self.flows.of(id))
             .filter(|l| self.chats.contains_key(l))
             .unwrap_or(id);
         let mut out = self.chats.get(&latest)?.clone();
@@ -429,7 +443,7 @@ impl App {
             .filter(|_| usize::from(y) < self.height)?;
         let from = self.width.checked_sub(usize::from(CROSS_WIDTH))?;
         (self.accordion && row.kind == Kind::Divider && (from..self.width).contains(&usize::from(x)))
-            .then_some(row.key.0)
+            .then_some(row.conv)
     }
 
     /// The user wrote, or chose a chat: every other conversation folds.
@@ -443,57 +457,64 @@ impl App {
     /// the last block. The hidden ones are above all that is shown.
     pub(crate) fn neighbour(&self, id: Option<u32>, by: isize) -> Option<u32> {
         let mut blocks = self.all_blocks();
-        blocks.sort_by_key(|b| !self.hidden(b[0].0));
+        blocks.sort_by_key(|b| !self.hidden(b.0));
         let at = id
-            .and_then(|id| blocks.iter().position(|b| self.flows.together(b[0].0, id)))
+            .and_then(|id| blocks.iter().position(|b| b.0 == self.flows.of(id)))
             .unwrap_or(blocks.len());
-        let id = blocks.get(at.checked_add_signed(by)?)?[0].0;
+        let id = blocks.get(at.checked_add_signed(by)?)?.0;
         self.merged(id).map(|m| m.0)
     }
 
     /// Rebuilds the rows. The turn at the top of the screen stays there
     /// when something above it folds or grows.
     pub fn layout(&mut self, width: usize) {
-        let anchor = self.rows.get(self.top).map(|r| r.key);
+        let place = |r: &Row| (r.conv, r.key);
+        let anchor = self.rows.get(self.top).map(place);
         let into = anchor.map_or(0, |k| {
-            self.rows[..self.top].iter().rev().take_while(|r| r.key == k).count()
+            self.rows[..self.top].iter().rev().take_while(|r| place(r) == k).count()
         });
-        let under = anchor.map_or(0, |k| self.rows[self.top..].iter().take_while(|r| r.key == k).count());
+        let under = anchor.map_or(0, |k| {
+            self.rows[self.top..].iter().take_while(|r| place(r) == k).count()
+        });
+        // The conversation may have gone on under another chat since.
+        let anchor = anchor.map(|(conv, key)| (self.flows.of(conv), key));
         let same_width = width == self.width;
         let blocks = self.blocks();
-        let last = blocks.last().and_then(|b| b.last()).copied();
+        let last = blocks.last().and_then(|b| b.1.last()).copied();
         let mut rows = Vec::new();
         // The block before was open: a folded line keeps its distance.
         let mut apart = false;
-        // Each turn, whether its block starts with it, and the block's end.
-        let mut shown: Vec<(Key, bool, Key)> = Vec::new();
-        for block in &blocks {
+        // Each turn with its block's conversation, whether the block starts
+        // with it, and the block's end.
+        let mut shown: Vec<(u32, Key, bool, Key)> = Vec::new();
+        for (conv, block) in &blocks {
             let (first, end) = (block[0], block[block.len() - 1]);
-            if self.is_open(first.0) {
-                shown.extend(block.iter().map(|k| (*k, *k == first, end)));
+            if self.is_open(*conv) {
+                shown.extend(block.iter().map(|k| (*conv, *k, *k == first, end)));
             } else {
-                shown.push((first, true, end));
+                shown.push((*conv, first, true, end));
             }
         }
-        for (key, first, end) in shown {
+        for (conv, key, first, end) in shown {
             let (id, k) = key;
             let turns = &self.turns[&id];
             let turn = &turns[k];
             let chat = &self.chats[&id];
-            let open = self.is_open(id);
-            if !open {
-                let Some((id, chat)) = self.merged(id) else { continue };
+            if !self.is_open(conv) {
+                let Some((id, chat)) = self.merged(conv) else { continue };
                 let turns = &self.turns[&id];
                 let key = (id, turns.len() - 1);
                 if apart {
                     rows.push(Row {
                         key,
+                        conv,
                         kind: Kind::Body,
                         text: Text::Own(Line::from("")),
                     });
                 }
                 rows.push(Row {
                     key,
+                    conv,
                     kind: Kind::Folded,
                     text: Text::Own(folded(id, &chat, &turns[0].prompt, width)),
                 });
@@ -504,13 +525,14 @@ impl App {
             let mut own = |kind, line| {
                 rows.push(Row {
                     key,
+                    conv,
                     kind,
                     text: Text::Own(line),
                 })
             };
             own(Kind::Body, Line::from(""));
             if first {
-                let auto = self.merged(id).is_some_and(|(_, c)| c.auto);
+                let auto = self.merged(conv).is_some_and(|(_, c)| c.auto);
                 own(
                     Kind::Divider,
                     divider(id, &Chat { auto, ..chat.clone() }, width, self.accordion),
@@ -557,12 +579,17 @@ impl App {
             };
             rows.extend((0..lines.len()).map(|i| Row {
                 key,
+                conv,
                 kind: if toggle == Some(i) { Kind::Steps } else { Kind::Body },
                 text: Text::Body(lines.clone(), i),
             }));
-            for asks in chat.asks.iter().filter(|_| k + 1 == turns.len()) {
+            // Above siblings, only in the conversation the chat counts for: an
+            // answer goes there.
+            let here = k + 1 == turns.len() && self.flows.of(id) == conv;
+            for asks in chat.asks.iter().filter(|_| here) {
                 let own = |line| Row {
                     key,
+                    conv,
                     kind: Kind::Asks,
                     text: Text::Own(line),
                 };
@@ -579,6 +606,7 @@ impl App {
             if self.accordion && chat.doing == Doing::Running && k + 1 == turns.len() && key != end {
                 rows.push(Row {
                     key,
+                    conv,
                     kind: Kind::Body,
                     text: Text::Own(Line::from("● still running").yellow()),
                 });
@@ -586,6 +614,7 @@ impl App {
             if live {
                 rows.push(Row {
                     key,
+                    conv,
                     kind: Kind::Live,
                     text: Text::Own(Line::from("● running  click to fold").yellow()),
                 });
@@ -593,8 +622,11 @@ impl App {
         }
         self.rows = rows;
         self.width = width;
-        if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| r.key == k)) {
-            let len = self.rows[at..].iter().take_while(|r| Some(r.key) == anchor).count();
+        if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| place(r) == k)) {
+            let len = self.rows[at..]
+                .iter()
+                .take_while(|r| Some(place(r)) == anchor)
+                .count();
             // Its steps went: the answer, at its end, is what stays in place.
             let into = if same_width && len < into + under {
                 len.saturating_sub(under)
@@ -602,7 +634,7 @@ impl App {
                 into
             };
             self.top = at + into.min(len - 1);
-        } else if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| self.flows.together(r.key.0, k.0))) {
+        } else if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| r.conv == k.0)) {
             // Its conversation folded.
             self.top = at;
         }
@@ -633,7 +665,7 @@ impl App {
             self.to_end = Some(id);
             self.follow = false;
         } else if let Some(k) = self.turns.get(&id).map(|t| (id, t.len() - 1))
-            && let Some(at) = self.rows.iter().position(|r| r.key == k)
+            && let Some(at) = self.rows.iter().position(|r| r.key == k && r.conv == self.flows.of(id))
         {
             self.top = at;
             self.follow = false;
@@ -656,25 +688,22 @@ impl App {
     pub fn click(&mut self, y: u16) -> Option<u32> {
         let at = self.top + usize::from(y);
         let row = self.rows.get(at).filter(|_| usize::from(y) < self.height)?;
-        let (id, kind) = (row.key.0, row.kind);
+        let (id, conv, kind) = (row.key.0, row.conv, row.kind);
         match kind {
             Kind::Divider | Kind::Asks | Kind::Folded => {
                 if kind == Kind::Folded {
-                    self.touch(id);
-                    self.fold_all_but(Some(id));
+                    self.touch(conv);
+                    self.fold_all_but(Some(conv));
                     self.follow = true;
                 } else if self.accordion && self.open.len() > 1 {
-                    let first = |a: &App| a.rows.iter().position(|r| a.flows.together(r.key.0, id)).unwrap_or(0);
+                    let first = |a: &App| a.rows.iter().position(|r| r.conv == conv).unwrap_or(0);
                     let into = at - first(self);
-                    self.fold_all_but(Some(id));
+                    self.fold_all_but(Some(conv));
                     self.top = (first(self) + into).saturating_sub(usize::from(y)).min(self.end());
                     self.follow = self.top >= self.end();
                 }
                 // The heading is the conversation's: where its next line goes.
-                if kind == Kind::Divider {
-                    return self.merged(id).map(|m| m.0);
-                }
-                return Some(id);
+                return Some(if kind == Kind::Asks { id } else { conv });
             }
             Kind::Live => {
                 if !self.unfolded.remove(&id) {
@@ -743,11 +772,18 @@ impl App {
             self.layout(usize::from(text.width));
         }
         if let Some(id) = self.to_end.take()
-            && let Some(at) = self.rows.iter().rposition(|r| r.key.0 == id)
+            && let Some(at) = self
+                .rows
+                .iter()
+                .rposition(|r| r.key.0 == id && r.conv == self.flows.of(id))
         {
             // A turn that fits is shown from its start.
-            let key = self.rows[at].key;
-            let start = self.rows.iter().position(|r| r.key == key).unwrap_or(at);
+            let (conv, key) = (self.rows[at].conv, self.rows[at].key);
+            let start = self
+                .rows
+                .iter()
+                .position(|r| (r.conv, r.key) == (conv, key))
+                .unwrap_or(at);
             self.top = start.max((at + 1).saturating_sub(self.height));
         }
         self.top = if self.follow {
@@ -913,7 +949,7 @@ impl Reader {
                 .all(|(id, t)| app.turns.get(id).is_some_and(|o| Rc::ptr_eq(o, t)));
         if !same {
             app.chats = chats;
-            app.flows = flows;
+            app.set_flows(flows);
             app.turns = turns;
             app.layout(app.width);
         }
@@ -1258,7 +1294,7 @@ mod tests {
                 .collect(),
             &[],
         );
-        let order = |a: &App| a.blocks().iter().map(|b| b[0].0).collect::<Vec<_>>();
+        let order = |a: &App| a.blocks().iter().map(|b| b.0).collect::<Vec<_>>();
         assert_eq!(order(&a), [1, 2, 3, 4], "no saved time: by the last line");
         // As read from the store: opened, or written in before it was opened.
         a.opened = [(1, "1T5".to_string()), (3, "1T3".into())].into();

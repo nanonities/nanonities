@@ -22,6 +22,8 @@ pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
 /// When the user last wrote in the nitty, in milliseconds since the epoch.
 pub const WROTE: &str = "wrote";
+/// When the nitty was created, as [`WROTE`]: `created` is in whole seconds.
+pub const BORN: &str = "born";
 /// When the user last opened the chat, as [`WROTE`].
 pub const OPENED: &str = "opened";
 /// Present once the session's turn ended, until the user writes. Empty when

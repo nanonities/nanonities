@@ -1,10 +1,12 @@
-//! Conversations (The composer, points 18 and 19): the chats whose lines
-//! were typed one after the other, whatever their place in the tree. A chat
-//! knows the one its line was typed in (`from`); chats linked this way are
-//! one conversation, named by its first chat's id, also when the chat left
-//! still waits for an answer.
+//! Conversations ("The tree", c): the path from a top chat down to one end
+//! of the tree, named by the end's id. Siblings share the chats above them,
+//! which are shown in each of their conversations; for all else (its state,
+//! where the next line goes) a chat is in exactly one, [`Flows::of`].
+//!
+//! A chat also knows the one its line was typed in (`from`), which can be
+//! anywhere in the tree and only says what the new chat goes on from.
 
-use crate::domain::nitty::Nitty;
+use crate::domain::nitty::{Nitty, State};
 use std::collections::BTreeMap;
 
 /// How the seed of a chat that came out of another one starts; the id
@@ -32,40 +34,67 @@ pub fn from(n: &Nitty) -> Option<u32> {
     n.meta.from.or_else(told).filter(|f| *f < n.id)
 }
 
-/// Which conversation each chat is in, and which chat of it takes the user's
-/// next line.
+/// The conversations, and which one each chat counts for.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flows {
-    first: BTreeMap<u32, u32>,
-    /// By conversation: the chat the user wrote in last.
-    latest: BTreeMap<u32, u32>,
+    /// By end: the chats from the top one down to it.
+    paths: BTreeMap<u32, Vec<u32>>,
+    /// By chat: itself if it is an end, else the end below it that the user
+    /// wrote in last.
+    of: BTreeMap<u32, u32>,
 }
 
 impl Flows {
+    /// An end is a chat nothing was started under, or one the user wrote in
+    /// after that: it goes on by itself. A proposal has no session yet, so
+    /// it continues nothing.
     pub fn new<'a>(all: impl IntoIterator<Item = &'a Nitty>) -> Flows {
-        let mut all: Vec<&Nitty> = all.into_iter().collect();
-        all.sort_by_key(|n| n.id);
-        let mut out = Flows::default();
-        let mut wrote: BTreeMap<u32, u64> = BTreeMap::new();
-        for n in all {
-            let first = from(n).and_then(|f| out.first.get(&f).copied()).unwrap_or(n.id);
-            out.first.insert(n.id, first);
-            let at = n.last_write();
-            if wrote.get(&first).is_none_or(|w| at >= *w) {
-                wrote.insert(first, at);
-                out.latest.insert(first, n.id);
+        let all: BTreeMap<u32, &Nitty> = all.into_iter().map(|n| (n.id, n)).collect();
+        // By chat: when the last one under it was made.
+        let mut child: BTreeMap<u32, u64> = BTreeMap::new();
+        for n in all.values().filter(|n| n.meta.state != State::Proposed) {
+            if let Some(up) = n.parent() {
+                let last = child.entry(up).or_default();
+                *last = n.born().max(*last);
             }
+        }
+        let mut out = Flows::default();
+        // By chat above an end: the last line in an end under it, and that end.
+        let mut below: BTreeMap<u32, (u64, u32)> = BTreeMap::new();
+        for n in all.values() {
+            let wrote = n.last_write();
+            if child.get(&n.id).is_some_and(|c| wrote <= *c) {
+                continue;
+            }
+            let mut path: Vec<u32> = n.ancestors.iter().copied().filter(|a| all.contains_key(a)).collect();
+            if n.meta.state != State::Proposed {
+                for up in &path {
+                    let last = below.entry(*up).or_default();
+                    *last = (wrote, n.id).max(*last);
+                }
+            }
+            path.push(n.id);
+            out.paths.insert(n.id, path);
+        }
+        for id in all.keys() {
+            let end = if out.paths.contains_key(id) {
+                *id
+            } else {
+                below.get(id).map_or(*id, |b| b.1)
+            };
+            out.of.insert(*id, end);
         }
         out
     }
 
-    /// The conversation of a chat: its first chat's id.
+    /// The conversation a chat counts for: its end, where the next line goes.
     pub fn of(&self, id: u32) -> u32 {
-        self.first.get(&id).copied().unwrap_or(id)
+        self.of.get(&id).copied().unwrap_or(id)
     }
 
-    pub fn latest(&self, id: u32) -> u32 {
-        self.latest.get(&self.of(id)).copied().unwrap_or(id)
+    /// The chats shown in the conversation that ends with `end`, top first.
+    pub fn path(&self, end: u32) -> Vec<u32> {
+        self.paths.get(&end).cloned().unwrap_or_else(|| vec![end])
     }
 
     pub fn together(&self, a: u32, b: u32) -> bool {
@@ -116,38 +145,68 @@ mod tests {
         ] {
             assert_eq!(from(&store.create(None, "t", seed).unwrap()), want, "{seed}");
         }
-        let f = Flows::new(&store.all().unwrap());
-        assert_eq!((1..=7).map(|id| f.of(id)).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 6, 7]);
-        assert_eq!((f.latest(1), f.latest(6)), (5, 6));
+    }
+
+    /// A started chat, a moment after the one before.
+    fn chat(store: &Store, parent: Option<u32>, title: &str) -> u32 {
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        let n = store.create(parent, title, title).unwrap();
+        store.start(n.id, &format!("s{}", n.id), "claude", None).unwrap();
+        n.id
     }
 
     #[test]
-    fn the_place_in_the_tree_does_not_matter() {
+    fn siblings_are_two_conversations_that_share_what_is_above_them() {
         let (_d, store) = store();
-        store.create(None, "one", "").unwrap();
-        store.create(None, "elsewhere", "").unwrap();
-        let two = create::create_from(
-            &store,
-            Some(2),
-            "two",
-            "New subject, from nitty 1 \"one\".\nParent: /p\n\ntwo",
-            Some(1),
-        )
-        .unwrap();
-        let three = create::create_from(&store, None, "three", "three", Some(two.id)).unwrap();
+        let top = chat(&store, None, "top");
+        let (a, b) = (chat(&store, Some(top), "a"), chat(&store, Some(top), "b"));
+        let under = chat(&store, Some(a), "under a");
+        let f = || Flows::new(&store.all().unwrap());
+        assert_eq!([top, a, b, under].map(|id| f().of(id)), [under, under, b, under]);
+        assert_eq!((f().path(under), f().path(b)), (vec![top, a, under], vec![top, b]));
+        assert!(!f().together(a, b));
+        // The next line typed at the top chat goes where the last one went.
+        let again = |id| {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            store.wrote(&store.get(id).unwrap()).unwrap();
+        };
+        again(b);
+        assert_eq!((f().of(top), f().of(a)), (b, under));
+        // Written in again, a chat goes on by itself.
+        again(top);
+        assert_eq!([top, a, b].map(|id| f().of(id)), [top, under, b]);
+        assert_eq!(f().path(top), [top]);
+        // Until something new comes under it.
+        let new = chat(&store, Some(top), "new");
+        assert_eq!(f().of(top), new);
+        // A proposal does not go on from its parent.
+        store.create(Some(new), "later", "later").unwrap();
+        assert_eq!((f().of(new), f().of(new + 1)), (new, new + 1));
+    }
+
+    #[test]
+    fn where_the_line_was_typed_does_not_matter() {
+        let (_d, store) = store();
+        chat(&store, None, "one");
+        chat(&store, None, "elsewhere");
+        let two = create::create_from(&store, Some(2), "two", "two", Some(1)).unwrap();
+        store.start(two.id, "s", "claude", None).unwrap();
         let f = Flows::new(&store.all().unwrap());
-        assert_eq!([1, 2, 3, 4].map(|id| f.of(id)), [1, 2, 1, 1]);
-        assert_eq!((f.latest(1), f.latest(2)), (three.id, 2));
-        // Written in again, an older one takes the next line.
-        std::thread::sleep(std::time::Duration::from_millis(2));
-        store.wrote(&store.get(1).unwrap()).unwrap();
-        assert_eq!(Flows::new(&store.all().unwrap()).latest(three.id), 1);
-        // Stored, and read back.
-        assert_eq!(store.get(4).unwrap().meta.from, Some(3));
+        assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 3, 3]);
+        assert_eq!(from(&store.get(3).unwrap()), Some(1), "stored, and read back");
         assert!(
             !std::fs::read_to_string(store.get(1).unwrap().file(crate::domain::nitty::NITTY))
                 .unwrap()
                 .contains("from")
         );
+    }
+
+    #[test]
+    fn a_chat_of_before_the_time_was_kept_continues_its_parent() {
+        let (_d, store) = store();
+        chat(&store, None, "one");
+        let two = chat(&store, Some(1), "two");
+        std::fs::remove_file(store.get(two).unwrap().file(crate::domain::nitty::BORN)).unwrap();
+        assert_eq!(Flows::new(&store.all().unwrap()).of(1), two);
     }
 }
