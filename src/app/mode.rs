@@ -1,6 +1,6 @@
-//! alt+m: claude's auto mode on or off, for the whole project (The composer,
-//! point 16). It is `permission_mode` in the project's configuration, which
-//! each claude session starts with; the running ones are told to switch.
+//! alt+m: claude's auto mode on or off, for the whole project. It is
+//! `permission_mode` in the project's configuration, which each claude
+//! session starts with; the running ones are told to switch.
 //!
 //! In auto mode claude runs commands without asking n8s, so a session goes
 //! into it only when it was started with the hook that still has `git push`,

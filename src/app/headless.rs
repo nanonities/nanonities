@@ -1,9 +1,8 @@
-//! Chats without a harness's screen (The composer, point 5, step b), when
-//! `headless = true`. The right side is then one pane, the timeline with
-//! n8s's own input (`home.rs`), and each chat's harness runs headless in a
-//! hidden pane (`drive.rs`). Here: which chats that holds for, how such a
-//! process is started, written to and stopped. The change to the harness's
-//! own screen and back: `submit.rs`.
+//! Chats without a harness's screen, when `headless = true`. The right side
+//! is then one pane, the timeline with n8s's own input (`home.rs`), and each
+//! chat's harness runs headless in a hidden pane (`drive.rs`). Here: which
+//! chats that holds for, how such a process is started, written to and
+//! stopped. The change to the harness's own screen and back: `submit.rs`.
 //!
 //! A session is never in two processes. A chat has one pane, a driver holds
 //! the chat's lock while it runs, and a change ends one process before the

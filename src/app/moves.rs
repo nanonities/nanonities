@@ -1,5 +1,5 @@
 //! `n8s move`: a chat placed wrongly goes under another one, or to the top,
-//! with its replies (Subject shift point 14). No session is changed.
+//! with its replies. No session is changed.
 //!
 //! Folders nest as the tree, so a move renames the chat's folder. But a
 //! session was told absolute paths when it started: its return file, in its
@@ -19,7 +19,7 @@ use std::path::Path;
 
 /// Moves chat `id` and its replies under `parent`, or to the top without
 /// one, in the topic it was in. Returns the chat at its new place.
-pub fn to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Nitty> {
+pub fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Nitty> {
     let _lock = store.lock()?;
     let n = store.get(id)?;
     let base = match parent {
@@ -122,7 +122,7 @@ mod tests {
             (2, None),
             (2, Some(3)),
         ] {
-            to(&store, NittyId(id), parent.map(NittyId)).unwrap();
+            move_to(&store, NittyId(id), parent.map(NittyId)).unwrap();
             assert_eq!(tree(&store).len(), 4, "links are not chats: {:?}", tree(&store));
             for old in &olds {
                 fs::write(old.file(RETURN), format!("{id} {}", old.id)).unwrap();
@@ -159,7 +159,10 @@ mod tests {
             (2, Some(1)),
             (4, None),
         ] {
-            assert!(to(&store, NittyId(id), parent.map(NittyId)).is_err(), "{id} {parent:?}");
+            assert!(
+                move_to(&store, NittyId(id), parent.map(NittyId)).is_err(),
+                "{id} {parent:?}"
+            );
         }
         assert_eq!(tree(&store), before);
     }
@@ -177,12 +180,12 @@ mod tests {
         }
         .save(&store)
         .unwrap();
-        to(&store, NittyId(3), None).unwrap();
+        move_to(&store, NittyId(3), None).unwrap();
         assert_eq!(
             Topics::load(&store).unwrap().list,
             [topic(1, vec![NittyId(1), NittyId(3)]), topic(2, vec![NittyId(4)])]
         );
-        to(&store, NittyId(4), Some(NittyId(3))).unwrap();
+        move_to(&store, NittyId(4), Some(NittyId(3))).unwrap();
         assert_eq!(
             Topics::load(&store).unwrap().list,
             [topic(1, vec![NittyId(1), NittyId(3)])]

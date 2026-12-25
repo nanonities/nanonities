@@ -1,14 +1,13 @@
 //! A subject cut: the line waits one second, then opens a child, unless
 //! Alt+Shift+s sends it back into the session that was withheld from.
 //!
-//! The files live in the nitty's folder (`held.rs`). `shift` is the waiting line.
-//! `shift-pass` tells the hook (pi's or claude's) to let the next line
-//! through.
+//! The states of a held line are a [`SubjectShift`], kept in the nitty's folder
+//! by `store/held.rs`.
 //!
 //! The budget cut uses the same wait: a line on the same subject, sent
 //! while the context is over budget, waits one second too; then n8s types
-//! the handoff prompt, keeps the line in `handoff-wait`, and once the
-//! session has written `handoff.md` the line opens a child seeded with it.
+//! the handoff prompt, the line waits on, and once the session has written
+//! its handoff the line opens a child seeded with it.
 //!
 //! A line holding several subjects waits the same way, whole, with its
 //! plan (`split.rs`): then each new part opens a chat, and the parts of the
@@ -22,22 +21,24 @@ use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::classify::{self, Verdict};
+use crate::domain::clock;
 use crate::domain::config::ShiftCfg;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, without_header};
+use crate::domain::relay::Relay;
+use crate::domain::shift::{Accepted, HandingOff, HoldReason, Offer, SubjectShift, WAIT};
 use crate::domain::split::{self, Plan};
 use crate::domain::text::{self, title_of};
 use crate::domain::turn;
 use crate::harness::thread::claude_user_lines;
 use crate::store::Store;
 use crate::store::embedding;
-use crate::store::held::{HANDOFF, HANDOFF_WAIT, PASS, SHIFT, WAIT, through};
+use crate::store::held::{self, through};
 use crate::store::notice;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Whether `message` is still nitty `id`'s subject, given its recent user
 /// lines (oldest first) and the session's last reply. The model is loaded
@@ -146,16 +147,6 @@ pub fn over_budget(ctx: &Ctx, n: &crate::domain::nitty::Nitty, cut: u64) -> bool
     cut > 0 && crate::harness::usage::of(&ctx.store.root, n).is_some_and(|u| u.held() >= cut)
 }
 
-/// Takes the `shift-pass` marker: true once after Alt+Shift+s.
-fn take_pass(store: &Store, id: NittyId) -> Result<bool> {
-    let pass = store.get(id)?.file(PASS);
-    if pass.exists() {
-        fs::remove_file(pass)?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
 /// What claude's `UserPromptSubmit` hook prints for one prompt: a block on a
 /// new subject, after the line is offered; the notice, if a shared file
 /// changed, when the line goes through; nothing otherwise. `input` is the
@@ -181,7 +172,7 @@ pub fn claude_submit(ctx: &Ctx, id: NittyId, input: &str) -> Result<Option<Strin
         return Ok(None);
     }
     // n8s judged the line before it sent it.
-    if std::env::var_os(crate::harness::drive::DRIVEN).is_some() || take_pass(&ctx.store, id)? {
+    if std::env::var_os(crate::harness::drive::DRIVEN).is_some() || held::take_pass(&ctx.store.get(id)?)? {
         through(&ctx.store, id, &s.prompt)?;
         return notice_context(ctx, id);
     }
@@ -260,209 +251,145 @@ fn reply_texts<'a>(entries: &'a [crate::domain::entry::Entry], prompt: &str) -> 
         .collect()
 }
 
-fn now_ms() -> u128 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0)
-}
-
 /// Holds `message` for [`WAIT`]. A second offer replaces the first.
 pub fn offer(store: &Store, id: NittyId, message: &str) -> Result<()> {
-    hold(store, id, message, "")
+    hold(store, id, message, HoldReason::NewSubject)
 }
 
 /// Holds `message` for [`WAIT`], then asks for a handoff.
 pub fn offer_budget(store: &Store, id: NittyId, message: &str) -> Result<()> {
-    hold(store, id, message, " budget")
+    hold(store, id, message, HoldReason::Budget)
 }
 
 /// Holds `message` for [`WAIT`], then sends its parts where `plan` says.
 pub fn offer_split(store: &Store, id: NittyId, message: &str, plan: &Plan) -> Result<()> {
-    hold(store, id, message, &format!(" split {plan}"))
+    hold(store, id, message, HoldReason::Split(plan.clone()))
 }
 
-fn hold(store: &Store, id: NittyId, message: &str, kind: &str) -> Result<()> {
-    let n = store.get(id)?;
-    let text = format!("{}{kind}\n{}", now_ms(), message);
-    let path = n.file(SHIFT);
-    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
-    let pass = n.file(PASS);
-    if pass.exists() {
-        fs::remove_file(pass)?;
-    }
-    Ok(())
-}
-
-struct Pending {
-    id: NittyId,
-    at: u128,
-    message: String,
-    budget: bool,
-}
-
-fn pending(store: &Store) -> Result<Vec<Pending>> {
-    let mut out = Vec::new();
-    for n in store.all()? {
-        let path = n.file(SHIFT);
-        if !path.is_file() {
-            continue;
-        }
-        let text = fs::read_to_string(&path)?;
-        let Some((head, message)) = text.split_once('\n') else {
-            continue;
-        };
-        let mut head = head.split_whitespace();
-        let Some(Ok(at)) = head.next().map(str::parse::<u128>) else {
-            continue;
-        };
-        let budget = head.next() == Some("budget");
-        out.push(Pending {
-            id: n.id,
-            at,
-            message: message.to_string(),
-            budget,
-        });
-    }
-    Ok(out)
+fn hold(store: &Store, id: NittyId, message: &str, reason: HoldReason) -> Result<()> {
+    let offer = Offer {
+        since: clock::millis(),
+        line: message.to_string(),
+        reason,
+    };
+    Ok(held::hold(&store.get(id)?, &offer)?)
 }
 
 /// Nitties with a line still waiting: true for a budget cut.
 pub fn waiting_ids(store: &Store) -> Result<Vec<(NittyId, bool)>> {
-    let mut out: Vec<(NittyId, bool)> = pending(store)?.into_iter().map(|p| (p.id, p.budget)).collect();
-    out.extend(
-        store
-            .all()?
-            .into_iter()
-            .filter(|n| n.file(HANDOFF_WAIT).is_file())
-            .map(|n| (n.id, true)),
-    );
-    Ok(out)
+    let all = store.all()?;
+    let offered = all.iter().filter_map(|n| {
+        let offer = held::offer(n).ok()??;
+        Some((n.id, offer.reason == HoldReason::Budget))
+    });
+    let handing_off = all.iter().filter(|n| held::is_handing_off(&n.dir));
+    Ok(offered.chain(handing_off.map(|n| (n.id, true))).collect())
 }
 
-/// Lines that have waited long enough, and were not refused: the id, the
-/// line, and whether it is a budget cut.
-pub fn due(store: &Store) -> Result<Vec<(NittyId, String, bool)>> {
-    let now = now_ms();
-    Ok(pending(store)?
-        .into_iter()
-        .filter(|p| now.saturating_sub(p.at) >= WAIT.as_millis())
-        .map(|p| (p.id, p.message, p.budget))
-        .collect())
+/// Nitties whose line has waited long enough, and was not refused. One that
+/// cannot be read is among them: [`accept`] says what is wrong with it.
+pub fn due(store: &Store) -> Result<Vec<NittyId>> {
+    let now = clock::millis();
+    let is_due = |n: &Nitty| match held::offer(n) {
+        Ok(offer) => offer.is_some_and(|o| o.is_due(now)),
+        Err(_) => true,
+    };
+    Ok(store.all()?.iter().filter(|n| is_due(n)).map(|n| n.id).collect())
+}
+
+/// What a line that was not refused came to.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Done {
+    /// It opened these chats.
+    Opened(Vec<NittyId>),
+    /// Over budget: its session was asked for a handoff, if it still runs.
+    HandingOff,
+}
+
+/// Makes the cut of a nitty's line on offer.
+pub fn accept(ctx: &Ctx, id: NittyId) -> Result<Done> {
+    let n = ctx.store.get(id)?;
+    let offer = held::offer(&n)?.with_context(|| format!("nitty {id}: no line waits"))?;
+    match offer.accept() {
+        Accepted::NewSubject(line) => {
+            let parent = placement(ctx, &n, &line);
+            Ok(Done::Opened(vec![open_subject(ctx, &n, parent, &line)?]))
+        }
+        Accepted::Split(line, plan) => Ok(Done::Opened(open_split(ctx, &n, &line, plan)?)),
+        Accepted::HandingOff(waits) => {
+            match running(ctx, &n)? {
+                Some(pane) => ask_handoff(ctx, &n, &waits, &pane)?,
+                // Nothing to hand off from: the line opens a child without one.
+                // It goes on with this chat's topic, so nothing is looked for.
+                None => drop(open_subject(ctx, &n, Some(n.id), &waits.line)?),
+            }
+            Ok(Done::HandingOff)
+        }
+    }
 }
 
 /// A budget cut's line has waited: the session is asked for its handoff,
 /// while its context is still cached, and the line waits for it.
-pub fn ask_handoff(ctx: &Ctx, id: NittyId) -> Result<()> {
-    let n = ctx.store.get(id)?;
-    let path = n.file(SHIFT);
-    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let Some((_, message)) = text.split_once('\n') else {
-        anyhow::bail!("nitty {id}: shift file has no message");
-    };
-    let Some(p) = ctx.tmux.pane_of(id)?.filter(|p| p.state == "running" && !p.dead) else {
-        // Nothing to hand off from: the line opens a child without one.
-        commit(ctx, id)?;
-        return Ok(());
-    };
-    let handoff = n.file(HANDOFF);
-    if handoff.exists() {
-        fs::remove_file(&handoff)?;
-    }
-    fs::write(n.file(HANDOFF_WAIT), message)?;
-    fs::remove_file(&path)?;
-    crate::store::held::new_turn(&n)?;
-    if is_claude(&n) {
+fn ask_handoff(ctx: &Ctx, n: &Nitty, waits: &HandingOff, pane: &str) -> Result<()> {
+    let handoff = held::wait_for_handoff(n, waits)?;
+    held::new_turn(n)?;
+    if is_claude(n) {
         // The blocked line is still in claude's input; ctrl+c empties it.
-        ctx.tmux.keys(&p.id, &["C-c"])?;
+        ctx.tmux.keys(pane, &["C-c"])?;
     }
-    type_in(ctx, &n, &p.id, &crate::domain::prompt::handoff_prompt(&handoff))
+    type_in(ctx, n, pane, &crate::domain::prompt::handoff_prompt(&handoff))
 }
 
 /// Nitties whose handoff is written while their line waits for it.
 pub fn handoffs_ready(store: &Store) -> Result<Vec<NittyId>> {
-    Ok(store
-        .all()?
-        .into_iter()
-        .filter(|n| n.file(HANDOFF_WAIT).is_file() && fs::metadata(n.file(HANDOFF)).is_ok_and(|m| m.len() > 0))
-        .map(|n| n.id)
-        .collect())
+    let ready = |n: &Nitty| held::is_handing_off(&n.dir) && held::has_handoff(n);
+    Ok(store.all()?.iter().filter(|n| ready(n)).map(|n| n.id).collect())
 }
 
 /// The budget cut's child: under the same nitty, on the same harness, of the
-/// same kind,
-/// seeded with the handoff and then the user's line. The parent stays open.
+/// same kind, seeded with the handoff and then the user's line. The parent
+/// stays open.
 pub fn commit_handoff(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
-    let message = fs::read_to_string(n.file(HANDOFF_WAIT))?;
-    let handoff = fs::read_to_string(n.file(HANDOFF))?;
-    let seed = format!(
-        "Continues nitty {} \"{}\", whose context went over budget. Its handoff:\n\n{}\n\n{}\n\n{}",
-        n.id,
-        n.title,
-        handoff.trim(),
-        crate::domain::prompt::LINE,
-        message.trim()
-    );
+    let waits = held::handing_off(&n)?.with_context(|| format!("nitty {id}: no line waits for a handoff"))?;
+    let seed = waits.into_seed(&n, &held::handoff(&n)?);
     let child = create::create_kind(&ctx.store, Some(n.id), &n.title, &seed, Some(n.id), n.kind.clone())?;
-    fs::remove_file(n.file(HANDOFF_WAIT))?;
-    let layer = crate::domain::config::Layer {
-        harness: n.harness(),
-        llm: n.llm().map(String::from),
-        ..crate::domain::config::Layer::default()
-    };
-    run::open(ctx, child.id, layer)?;
+    held::drop_handing_off(&n)?;
+    start(ctx, &n, child.id)?;
     run::show(ctx, child.id, true)?;
     Ok(child.id)
 }
 
 /// Sends the waiting line back into its session, typed into its pane. The
 /// hook (pi's or claude's) lets it through once.
-pub fn stay(ctx: &Ctx, id: NittyId) -> Result<bool> {
+pub fn keep_here(ctx: &Ctx, id: NittyId) -> Result<bool> {
     let n = ctx.store.get(id)?;
-    let wait = n.file(HANDOFF_WAIT);
-    if wait.is_file() {
-        // The handoff was already asked for, and claude's input emptied:
-        // the line is typed again, after the handoff turn.
-        let message = fs::read_to_string(&wait)?;
-        crate::store::held::stay(&n)?;
-        if crate::app::headless::takes(ctx, &n)? {
-            fs::remove_file(&wait)?;
-            return crate::app::headless::send(ctx, id, &message).map(|()| true);
-        }
-        let Some(p) = ctx.tmux.pane_of(id)? else {
-            anyhow::bail!("nitty {id} has no pane to stay in");
-        };
-        fs::write(n.file(PASS), "")?;
-        fs::remove_file(&wait)?;
-        ctx.tmux.type_line(&p.id, &message)?;
-        return Ok(true);
-    }
-    let path = n.file(SHIFT);
-    if !path.is_file() {
-        return Ok(false);
-    }
-    let text = fs::read_to_string(&path)?;
-    let Some((head, message)) = text.split_once('\n') else {
+    let Some(shift) = held::shift(&n)? else {
         return Ok(false);
     };
-    if head.ends_with(" budget") {
-        crate::store::held::stay(&n)?;
+    if shift.over_budget() {
+        held::set_relay(&n, &Relay::Kept)?;
     }
-    if crate::app::headless::takes(ctx, &n)? {
-        fs::remove_file(&path)?;
-        return crate::app::headless::send(ctx, id, message).map(|()| true);
-    }
-    let Some(p) = ctx.tmux.pane_of(id)? else {
-        anyhow::bail!("nitty {id} has no pane to stay in");
-    };
-    fs::write(n.file(PASS), "")?;
-    fs::remove_file(&path)?;
-    if is_claude(&n) {
-        // A blocked prompt stays in claude's input: Enter sends it again.
-        ctx.tmux.keys(&p.id, &["Enter"])?;
+    let pane = if crate::app::headless::takes(ctx, &n)? {
+        None
     } else {
-        ctx.tmux.type_line(&p.id, message)?;
+        let pane = ctx.tmux.pane_of(id)?;
+        let pane = pane.with_context(|| format!("nitty {id} has no pane to stay in"))?;
+        held::let_pass(&n)?;
+        Some(pane.id)
+    };
+    // A blocked prompt stays in claude's input, until the handoff is asked for.
+    let in_input = matches!(shift, SubjectShift::Offered(_)) && is_claude(&n);
+    match &shift {
+        SubjectShift::Offered(_) => held::drop_offer(&n)?,
+        SubjectShift::HandingOff(_) => held::drop_handing_off(&n)?,
+    }
+    let line = shift.refuse();
+    match pane {
+        None => crate::app::headless::send(ctx, id, &line)?,
+        // Enter sends it again.
+        Some(pane) if in_input => ctx.tmux.keys(&pane, &["Enter"])?,
+        Some(pane) => ctx.tmux.type_line(&pane, &line)?,
     }
     Ok(true)
 }
@@ -483,46 +410,29 @@ fn type_in(ctx: &Ctx, n: &crate::domain::nitty::Nitty, pane: &str, text: &str) -
 
 /// The waiting line of the shown nitty, if it is still waiting.
 pub fn waiting(store: &Store, id: NittyId) -> bool {
-    store
-        .get(id)
-        .is_ok_and(|n| n.file(SHIFT).is_file() || n.file(HANDOFF_WAIT).is_file())
+    store.get(id).is_ok_and(|n| held::holds_line(&n))
 }
 
-/// Opens the child, or a split line's, and drops the waiting line.
-pub fn commit(ctx: &Ctx, id: NittyId) -> Result<Vec<NittyId>> {
-    let n = ctx.store.get(id)?;
-    let path = n.file(SHIFT);
-    let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-    let Some((head, message)) = text.split_once('\n') else {
-        anyhow::bail!("nitty {id}: shift file has no message");
-    };
-    if let Some((_, plan)) = head.split_once(" split ") {
-        return commit_split(ctx, &n, message, plan.parse()?);
-    }
-    // Over budget, the line goes on with this chat's topic: no placement.
-    let parent = if head.ends_with(" budget") {
-        Some(n.id)
-    } else {
-        placement(ctx, &n, message)
-    };
-    let child = new_subject(ctx, &n, parent, message, "", message.trim())?;
-    fs::remove_file(path)?;
-    if let Some(p) = running(ctx, &n)?
-        && is_claude(&n)
+/// Opens the child under `parent`, and drops the waiting line.
+fn open_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, line: &str) -> Result<NittyId> {
+    let child = new_subject(ctx, n, parent, line, "", line.trim())?;
+    held::drop_offer(n)?;
+    if let Some(p) = running(ctx, n)?
+        && is_claude(n)
     {
         // The blocked line is still in claude's input; ctrl+c empties it.
         ctx.tmux.keys(&p, &["C-c"])?;
     }
-    start(ctx, &n, child)?;
+    start(ctx, n, child)?;
     run::show(ctx, child, true)?;
-    Ok(vec![child])
+    Ok(child)
 }
 
 /// A split line's chats: one per new subject, each seeded with the whole
 /// line and its own part marked. The parts that stay are typed into the
 /// session, which keeps the main area; without any, the first new chat is
 /// shown. When the session has ended, they open a chat too.
-fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<NittyId>> {
+fn open_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<NittyId>> {
     let message = turn::strip(line);
     let parts = split::parts(message, ctx.launch_settings()?.min_words);
     let Plan { here, mut new } = plan;
@@ -550,7 +460,7 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<Nitt
             &seed,
         )?);
     }
-    fs::remove_file(n.file(SHIFT))?;
+    held::drop_offer(n)?;
     if let Some(p) = &pane {
         if is_claude(n) {
             // The blocked line is still in claude's input; ctrl+c empties it.
@@ -559,7 +469,7 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<Nitt
         if !here.is_empty() {
             // No hook judges a driven chat's lines: nothing to let through.
             if !crate::harness::drive::driven(n) {
-                fs::write(n.file(PASS), "")?;
+                held::let_pass(n)?;
             }
             type_in(ctx, n, p, &split::kept(message, &parts, &here))?;
         }
@@ -638,7 +548,11 @@ pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<Harness>, kept: impl Fn
 
 /// Holds a new prompt for [`WAIT`], then opens a chat for each of its subjects.
 pub fn offer_new(store: &Store, text: &str, harness: Option<Harness>, plan: &Plan) -> Result<()> {
-    let held = format!("{} {} {plan}\n{text}", now_ms(), harness.map_or("-", Harness::name));
+    let held = format!(
+        "{} {} {plan}\n{text}",
+        clock::millis(),
+        harness.map_or("-", Harness::name)
+    );
     Ok(crate::store::replace(&store.dir().join(NEW_SPLIT), &held)?)
 }
 
@@ -648,7 +562,7 @@ pub fn new_waits(store: &Store) -> bool {
 }
 
 struct Held {
-    at: u128,
+    at: u64,
     harness: Option<Harness>,
     plan: Result<Plan, split::BadPlan>,
     text: String,
@@ -704,7 +618,7 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<NittyId>>> {
     let Some(h) = held_new(&ctx.store)? else {
         return Ok(None);
     };
-    if now_ms().saturating_sub(h.at) < WAIT.as_millis() {
+    if u128::from(clock::millis().saturating_sub(h.at)) < WAIT.as_millis() {
         return Ok(None);
     }
     let parts = split::parts(&h.text, ctx.launch_settings()?.min_words);
@@ -823,16 +737,13 @@ mod tests {
         assert!(waiting(&store, n.id));
         assert!(due(&store).unwrap().is_empty());
         thread::sleep(StdDuration::from_millis(1100));
-        let due = due(&store).unwrap();
-        assert_eq!(due.len(), 1);
-        assert_eq!(due[0].1, "a different subject entirely");
-        assert!(!due[0].2);
+        assert_eq!(due(&store).unwrap(), [n.id]);
         offer_budget(&store, n.id, "go on with it").unwrap();
         assert_eq!(waiting_ids(&store).unwrap(), [(n.id, true)]);
         // stay needs a pane; the file half is what the hook reads.
-        fs::write(n.file(PASS), "").unwrap();
-        fs::remove_file(n.file(SHIFT)).unwrap();
+        held::let_pass(&n).unwrap();
+        held::drop_offer(&n).unwrap();
         assert!(!waiting(&store, n.id));
-        assert!(n.file(PASS).is_file());
+        assert!(held::may_pass(&n));
     }
 }

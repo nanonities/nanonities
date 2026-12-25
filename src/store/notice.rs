@@ -1,8 +1,8 @@
 //! The notice: a running session learns that a shared file changed.
 //!
 //! A nitty watches the project's `AGENTS.md`, the files of its kind
-//! (`kind.rs`) and its topic's `nanonities/topics/<name>/AGENTS.md`
-//! (Shared knowledge points 3 and 8): never another chat's. `seen.json`, in the nitty's folder, holds the text of each
+//! (`kind.rs`) and its topic's `nanonities/topics/<name>/AGENTS.md`: never
+//! another chat's. `seen.json`, in the nitty's folder, holds the text of each
 //! watched file as the session last saw it. When the user sends the next
 //! line, the hook adds a note after it with the diff since then, and the
 //! seen text moves on. Nothing is sent while the user is not writing, and

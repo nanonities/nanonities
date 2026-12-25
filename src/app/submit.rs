@@ -2,7 +2,7 @@
 
 use crate::app::ctx::Ctx;
 use crate::app::headless::{CONFIRM, PATIENCE, drives, running, send, stop, takes, wait};
-use crate::app::home_pane::{HOME, Told, home, in_main, show, tell};
+use crate::app::home_pane::{self, HOME, Report, home, in_main, show};
 use crate::app::run::{self, closed};
 use crate::app::shift;
 use crate::app::target::Target;
@@ -41,8 +41,8 @@ fn asked(store: &Store, id: NittyId) -> bool {
 /// the left pane, Alt+Shift+x and the `✕`s. In the middle of a turn it asks to
 /// be called again, from wherever. A closed one only folds, and gives a new
 /// prompt. With `headless` off, each chat has its own screen and closes alone.
-pub fn ask_close(ctx: &Ctx, id: NittyId) -> Told {
-    let act = || -> Result<Told> {
+pub fn ask_close(ctx: &Ctx, id: NittyId) -> Report {
+    let act = || -> Result<Report> {
         let all = ctx.store.all()?;
         let state = all
             .iter()
@@ -55,17 +55,17 @@ pub fn ask_close(ctx: &Ctx, id: NittyId) -> Told {
         let open: Vec<&Nitty> = all.iter().filter(goes).collect();
         let timeline = in_main(ctx)?;
         if open.is_empty() && !(state == State::Closed && timeline) {
-            let told = Told::Note(format!("{id} is not open."));
-            tell(ctx, &told)?;
-            return Ok(told);
+            let report = Report::Note(format!("{id} is not open."));
+            home_pane::report(ctx, &report)?;
+            return Ok(report);
         }
         if !asked(&ctx.store, flows.of(id)) {
             for n in &open {
                 if run::busy(ctx, n)? {
                     fs::write(ctx.store.dir().join(ASKED), flows.of(id).to_string())?;
-                    let told = Told::Running(n.id);
-                    tell(ctx, &told)?;
-                    return Ok(told);
+                    let report = Report::Running(n.id);
+                    home_pane::report(ctx, &report)?;
+                    return Ok(report);
                 }
             }
         }
@@ -75,12 +75,12 @@ pub fn ask_close(ctx: &Ctx, id: NittyId) -> Told {
         if timeline {
             closed(ctx, id)?;
         }
-        Ok(Told::Closed(id))
+        Ok(Report::Closed(id))
     };
     act().unwrap_or_else(|e| {
-        let told = Told::Note(format!("{e:#}"));
-        let _ = tell(ctx, &told);
-        told
+        let report = Report::Note(format!("{e:#}"));
+        let _ = home_pane::report(ctx, &report);
+        report
     })
 }
 
@@ -90,7 +90,7 @@ pub enum Sent {
     /// It went to the chat.
     Here,
     /// A new subject, or several: it waits a second, then opens a chat.
-    Cut,
+    NewSubject,
     /// Over budget: the chat writes a handoff first.
     Budget,
     /// A new prompt with several subjects: it waits a second, then opens a
@@ -143,11 +143,11 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
             Verdict::Same => {}
             Verdict::Shift => {
                 shift::offer(&ctx.store, id, text)?;
-                return Ok(Sent::Cut);
+                return Ok(Sent::NewSubject);
             }
             Verdict::Split(plan) => {
                 shift::offer_split(&ctx.store, id, text, &plan)?;
-                return Ok(Sent::Cut);
+                return Ok(Sent::NewSubject);
             }
             Verdict::Budget => {
                 shift::offer_budget(&ctx.store, id, text)?;

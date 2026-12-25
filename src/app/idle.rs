@@ -1,8 +1,8 @@
-//! Ends the harness process of a chat left idle (open point 6): after
-//! `[idle] after` minutes, or sooner, the longest idle first, while more
-//! than `[idle] cap` processes live. Only the process ends: the chat stays
-//! open, its pane keeps the last screen, and writing there resumes the
-//! session. Whatever is unclear keeps the process.
+//! Ends the harness process of a chat left idle: after `[idle] after`
+//! minutes, or sooner, the longest idle first, while more than `[idle] cap`
+//! processes live. Only the process ends: the chat stays open, its pane keeps
+//! the last screen, and writing there resumes the session. Whatever is
+//! unclear keeps the process.
 //!
 //! The harness gets a SIGTERM, on which claude and pi restore the terminal
 //! and exit. One that ignores it is left alone.
@@ -16,7 +16,7 @@ use crate::domain::config::IdleLimits;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{State, WAITING};
 use crate::harness::drive::{self, Live, Request, driven};
-use crate::store::held::{HANDOFF_WAIT, PASS, SHIFT};
+use crate::store::held;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -117,7 +117,7 @@ fn due(secs: u64, live: usize, l: IdleLimits) -> bool {
 /// are up to a second old.
 fn may_end(ctx: &Ctx, id: NittyId) -> Result<Option<u32>> {
     let n = ctx.store.get(id)?;
-    let held = [SHIFT, PASS, HANDOFF_WAIT].iter().any(|f| n.file(f).exists());
+    let held = held::holds_line(&n) || held::may_pass(&n);
     if n.state() != State::Open
         || !n.file(WAITING).exists()
         || held

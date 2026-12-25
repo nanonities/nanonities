@@ -197,7 +197,6 @@ pub struct Nitty {
     pub from: Option<NittyId>,
     pub lifecycle: Lifecycle,
     pub seed: String,
-    /// The nitty's folder.
     pub dir: PathBuf,
 }
 

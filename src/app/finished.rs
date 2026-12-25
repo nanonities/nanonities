@@ -1,8 +1,8 @@
-//! How long a finished chat stays at the end of "Recent chats" (Chats and
-//! topics, point 8): until the user was active elsewhere for `[finished]
-//! after` minutes since it finished or was last on screen, or until `n8s` is
-//! started again. One not on screen since its answer stays. Moving down closes
-//! nothing, and only a new answer brings a chat back up.
+//! How long a finished chat stays at the end of "Recent chats": until the
+//! user was active elsewhere for `[finished] after` minutes since it finished
+//! or was last on screen, or until `n8s` is started again. One not on screen
+//! since its answer stays. Moving down closes nothing, and only a new answer
+//! brings a chat back up.
 //!
 //! The sidebar's loop counts, into a file, so that a sidebar started over
 //! goes on from there.
@@ -34,7 +34,6 @@ pub fn restarted(store: &Store) -> Result<()> {
     Ok(replace(&store.dir().join(RESTARTED), &now)?)
 }
 
-/// A finished conversation.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 struct Kept {
     /// When its last turn ended, in seconds since the epoch.

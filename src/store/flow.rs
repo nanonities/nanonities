@@ -1,7 +1,7 @@
-//! Conversations ("The tree", c): the path from a top chat down to one end
-//! of the tree, named by the end's id. Siblings share the chats above them,
-//! which are shown in each of their conversations; for all else (its state,
-//! where the next line goes) a chat is in exactly one, [`Flows::of`].
+//! Conversations: the path from a top chat down to one end of the tree, named
+//! by the end's id. Siblings share the chats above them, which are shown in
+//! each of their conversations; for all else (its state, where the next line
+//! goes) a chat is in exactly one, [`Flows::of`].
 //!
 //! A chat also knows the one its line was typed in (`from`), which can be
 //! anywhere in the tree and only says what the new chat goes on from.

@@ -283,11 +283,11 @@ impl Tmux {
             .filter(|p| !p.is_empty() && self.inside())
     }
 
-    /// Repairs what an older n8s left (The composer, point 13): restarts a
-    /// sidebar, a timeline or a home of another build, ends timelines in
-    /// hidden windows, and leaves one pane in the main area; the other
-    /// chats there go to hidden windows, still running. The pane that calls
-    /// is left alone: it cannot restart itself.
+    /// Repairs what an older n8s left: restarts a sidebar, a timeline or a
+    /// home of another build, ends timelines in hidden windows, and leaves
+    /// one pane in the main area; the other chats there go to hidden windows,
+    /// still running. The pane that calls is left alone: it cannot restart
+    /// itself.
     fn tidy(&self, cwd: &str, own: &[(&str, &[String])], env: &[(String, String)]) -> Result<()> {
         let panes = self.panes()?;
         let Some(window) = panes.iter().find(|p| p.role == "sidebar").map(|p| p.window.as_str()) else {
@@ -556,7 +556,6 @@ impl Tmux {
         Ok(())
     }
 
-    /// Sets a pane option.
     pub fn set(&self, pane: &str, key: &str, value: &str) -> Result<()> {
         self.run(&["set-option", "-p", "-t", pane, key, value]).map(drop)
     }

@@ -1,10 +1,10 @@
-//! The statistics: how much was sent and read again, in the map's band (UI
-//! points 22 to 24). A bar graph on top, the figures below it by scrolling. A
-//! click on the left pane's foot opens and closes it (`sidebar.rs`).
+//! The statistics: how much was sent and read again, in the map's band. A bar
+//! graph on top, the figures below it by scrolling. A click on the left
+//! pane's foot opens and closes it (`sidebar.rs`).
 
 use crate::domain::clock;
 use crate::domain::nitty::NittyId;
-use crate::domain::text::{cut, wide, wrap};
+use crate::domain::text::{truncate, wide, wrap};
 use crate::harness::usage::{Sent, Usage, tokens};
 use crate::ui::band::{self, HEIGHT};
 use crate::ui::stats;
@@ -329,7 +329,7 @@ impl StatsBox {
                     says(stats::average(&all)),
                     says(stats::median(&all)),
                     tokens(of(&c.usage)),
-                    cut(&c.title, 40)
+                    truncate(&c.title, 40)
                 ),
             };
             say(name, value, why);
@@ -371,7 +371,7 @@ impl StatsBox {
         for c in most.into_iter().take(MOST) {
             let line = vec![
                 format!("   {:>6}  ", tokens(c.usage.cache_read)).cyan(),
-                cut(&c.title, width.saturating_sub(12)).into(),
+                truncate(&c.title, width.saturating_sub(12)).into(),
             ];
             out.push((line.into(), Some(c.id)));
         }

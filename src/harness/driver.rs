@@ -73,7 +73,7 @@ pub enum Event {
     Unasked(String),
     Ended {
         /// The user cut it.
-        cut: bool,
+        interrupted: bool,
         error: Option<String>,
     },
 }

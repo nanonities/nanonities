@@ -1,8 +1,8 @@
-//! The kind of a chat: what it is for (Closing points 14 to 18). It selects
-//! the instructions the chat gets, in layers: rules true in any project are
-//! in the binary, a project's own in `nanonities/kinds/<kind>.md`, which is
-//! optional, and the task in the seed. n8s ships `talk` and `task`; a
-//! project adds a kind by adding its file.
+//! The kind of a chat: what it is for. It selects the instructions the chat
+//! gets, in layers: rules true in any project are in the binary, a project's
+//! own in `nanonities/kinds/<kind>.md`, which is optional, and the task in
+//! the seed. n8s ships `talk` and `task`; a project adds a kind by adding its
+//! file.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;

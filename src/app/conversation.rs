@@ -5,7 +5,7 @@
 
 use crate::domain::entry::Entry;
 use crate::domain::nitty::Nitty;
-use crate::domain::text::cut;
+use crate::domain::text::truncate;
 use crate::domain::turn::{Turn, turns};
 use crate::harness::thread;
 use crate::store::flow::before;
@@ -101,14 +101,14 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
         } else {
             String::new()
         };
-        let mut entry = format!("- {} \"{}\"{place}\n", c.id, cut(&c.title, PROMPT_WIDTH));
+        let mut entry = format!("- {} \"{}\"{place}\n", c.id, truncate(&c.title, PROMPT_WIDTH));
         let turns = turns_of(store, c);
         let left_out = turns.len().saturating_sub(PROMPTS);
         if left_out > 0 {
             entry.push_str(&format!("  ({left_out} earlier prompts are only in the file)\n"));
         }
         for t in &turns[left_out..] {
-            entry.push_str(&format!("  > {}\n", cut(&t.prompt, PROMPT_WIDTH)));
+            entry.push_str(&format!("  > {}\n", truncate(&t.prompt, PROMPT_WIDTH)));
         }
         if i > 0 && out.len() + entry.len() > SUMMARY_MAX {
             out.push_str(&format!(

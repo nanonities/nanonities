@@ -292,7 +292,7 @@ fn a_line_typed_in_one_chat_is_shown_under_another() {
     let transcript = r#"{"type":"user","message":{"role":"user","content":"how does the parser recover"}}"#;
     assert!(hook(&env, here, line, transcript).contains("block"));
     // The left pane opens it when it is due; here, unless it was faster.
-    let _ = shift::commit(ctx, here);
+    let _ = shift::accept(ctx, here);
     wait_for("the new chat", || store.all().unwrap().len() == 3);
     let child = store.get(NittyId(3)).unwrap();
     assert_eq!((child.parent(), child.from), (Some(pasta), Some(here)));

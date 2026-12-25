@@ -1,5 +1,5 @@
 //! A session's numbers, read from its harness's own files: the context it
-//! holds now, its turns, and its cache reads (the cost, see "Why").
+//! holds now, its turns, and its cache reads (the cost).
 //!
 //! claude writes `usage` on each assistant message of its transcript, one
 //! entry per content block, all with the same message id and usage: a

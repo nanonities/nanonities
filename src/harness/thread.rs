@@ -1,6 +1,6 @@
-//! A nitty's conversation, read from its harness's transcript: the first
-//! step of the composer (a read-only thread view). Tool calls fold to one
-//! line each.
+//! A nitty's conversation, read from its harness's transcript: the first line
+//! of the user and all that followed, read-only. Tool calls fold to one line
+//! each.
 
 use crate::domain::clock::Timestamp;
 use crate::domain::entry::{Entry, fold, from_agent, tag};

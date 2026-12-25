@@ -29,7 +29,7 @@ pub struct Pi {
     /// An agent run goes on.
     run: bool,
     /// The user cut the turn.
-    cut: bool,
+    interrupted: bool,
     error: Option<String>,
     /// The text being written.
     text: Option<String>,
@@ -143,10 +143,10 @@ impl Pi {
         }
         self.text = None;
         self.dialogs.clear();
-        let cut = std::mem::take(&mut self.cut);
+        let interrupted = std::mem::take(&mut self.interrupted);
         vec![Event::Ended {
-            cut,
-            error: self.error.take().filter(|_| !cut),
+            interrupted,
+            error: self.error.take().filter(|_| !interrupted),
         }]
     }
 
@@ -176,7 +176,7 @@ impl Pi {
             // Not in the session: no key for the model, for example.
             "prompt" if !ok => {
                 self.open = None;
-                (self.run, self.cut) = (false, false);
+                (self.run, self.interrupted) = (false, false);
                 self.dialogs.clear();
                 return vec![Event::Rejected(error())];
             }
@@ -255,7 +255,7 @@ impl Driver for Pi {
 
     fn line(&mut self, text: &str) -> Vec<String> {
         let text = text.trim();
-        (self.cut, self.error) = (false, None);
+        (self.interrupted, self.error) = (false, None);
         let own = command(text).filter(|c| !self.commands.contains(*c));
         let args = text.split_once(char::is_whitespace).map_or("", |(_, a)| a.trim());
         let r = match own {
@@ -276,7 +276,7 @@ impl Driver for Pi {
     }
 
     fn interrupt(&mut self) -> Vec<String> {
-        self.cut = true;
+        self.interrupted = true;
         // The abort first: a cancelled dialog alone would let the turn go on.
         let abort = self.request(json!({ "type": "abort" })).1;
         std::iter::once(abort)
@@ -325,7 +325,7 @@ impl Driver for Pi {
             }
             "agent_settled" => {
                 self.run = false;
-                self.cut |= v["aborted"] == true;
+                self.interrupted |= v["aborted"] == true;
                 self.done()
             }
             "tool_execution_start" => vec![Event::Started(
@@ -408,7 +408,7 @@ mod tests {
     }
 
     const NONE: Event = Event::Ended {
-        cut: false,
+        interrupted: false,
         error: None,
     };
 
@@ -494,7 +494,7 @@ mod tests {
         assert_eq!(
             e.last(),
             Some(&Event::Ended {
-                cut: false,
+                interrupted: false,
                 error: Some("529".into())
             })
         );
@@ -582,7 +582,7 @@ mod tests {
             [
                 Event::Began,
                 Event::Ended {
-                    cut: false,
+                    interrupted: false,
                     error: Some("Nothing to compact".into())
                 }
             ]
@@ -653,7 +653,13 @@ mod tests {
                 json!({"type":"agent_settled","aborted":true}),
             ],
         );
-        assert_eq!(e, [Event::Ended { cut: true, error: None }]);
+        assert_eq!(
+            e,
+            [Event::Ended {
+                interrupted: true,
+                error: None
+            }]
+        );
     }
 
     #[test]

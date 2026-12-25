@@ -9,7 +9,7 @@
 
 use crate::app::net::{Net, Traffic, Watched};
 use crate::domain::nitty::NittyId;
-use crate::domain::text::{cut, wide};
+use crate::domain::text::{truncate, wide};
 use crate::harness::driver::{Call, Job};
 use crate::store::Store;
 use anyhow::Result;
@@ -204,9 +204,9 @@ impl Named<'_> {
         // `Bash: c…` says less than `cargo te…`.
         let prefix = wide(self.name) - wide(bare);
         if after >= LEAST + prefix {
-            return format!("{}{}{tail}", leads[1], cut(self.name, after));
+            return format!("{}{}{tail}", leads[1], truncate(self.name, after));
         }
-        let name = cut(bare, left);
+        let name = truncate(bare, left);
         if name.is_empty() {
             return format!("{time}{uses}");
         }

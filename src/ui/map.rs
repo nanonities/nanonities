@@ -1,7 +1,7 @@
-//! The map: the tree, by parent ("The tree", c), in a band above the conversation
-//! (UI point 21). A lane runs left to right in time: a chat, then the first
-//! one that came out of it, and so on; what else came out of a chat drops to
-//! a lane of its own below. No ids: a click opens a chat.
+//! The map: the tree, by parent, in a band above the conversation. A lane runs
+//! left to right in time: a chat, then the first one that came out of it, and
+//! so on; what else came out of a chat drops to a lane of its own below. No
+//! ids: a click opens a chat.
 //!
 //! A lane too long for the window keeps its newest end, after `‹ 12 earlier`.
 //! One that would start too far to the right starts anew on the left, after
@@ -9,7 +9,7 @@
 
 use crate::domain::activity::Doing;
 use crate::domain::nitty::NittyId;
-use crate::domain::text::{cut, wide};
+use crate::domain::text::{truncate, wide};
 use crate::ui::band::{self, HEIGHT};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -132,7 +132,7 @@ impl Lanes {
             aside: true,
         };
         let slots = |gone: usize, most: usize| {
-            let title = |id: NittyId| cut(&by_id[&id].title, most);
+            let title = |id: NittyId| truncate(&by_id[&id].title, most);
             let mut out: Vec<Slot> = from.iter().map(|f| back(*f, title(*f), Vec::new())).collect();
             if gone > 0 {
                 out.push(back(chain[gone - 1], format!("{gone} earlier"), chain[..gone].to_vec()));
@@ -166,7 +166,7 @@ impl Lanes {
             .unwrap_or(chain.len() - 1);
         let mut slots = slots(gone, most);
         if let Some(last) = slots.last_mut() {
-            last.text = cut(&last.text, self.width.saturating_sub(last.x + 2));
+            last.text = truncate(&last.text, self.width.saturating_sub(last.x + 2));
         }
         for pair in slots.windows(2) {
             self.lines.push((pair[0].end() + 1, row, "───"));

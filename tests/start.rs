@@ -1,5 +1,5 @@
 //! `n8s` alone, run in real terminals (windows of a second tmux server): it
-//! starts on an empty right side (The composer, point 20).
+//! starts on an empty right side.
 
 mod common;
 
