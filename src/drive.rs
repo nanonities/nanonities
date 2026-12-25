@@ -149,9 +149,15 @@ pub struct Ask {
     #[serde(default)]
     pub personal: bool,
     /// The kinds of command a lasting approval would cover; it is not
-    /// offered without. This and the next are for `Approvals::mark`.
+    /// offered without. This and the next three are for `Approvals::mark`.
     #[serde(default)]
     pub kinds: Vec<String>,
+    /// Those of them that were not approved yet when it came.
+    #[serde(default)]
+    pub new_kinds: Vec<String>,
+    /// The part that cannot be approved for good, and why.
+    #[serde(default)]
+    pub no_kind: Option<String>,
     /// Why it is asked whatever was approved: `git push`.
     #[serde(default)]
     pub always_asked: Option<String>,
