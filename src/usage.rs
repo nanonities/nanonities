@@ -6,14 +6,35 @@
 //! message is counted once. The context is `input + cache_creation +
 //! cache_read` of the last message.
 
+use crate::clock;
 use crate::nitty::Nitty;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
 pub const WINDOW: u64 = 200_000;
 pub const WINDOW_1M: u64 = 1_000_000;
+
+/// What was sent in an hour, or in a longer time.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Sent {
+    pub cache_read: u64,
+    /// The contexts of the requests, summed.
+    pub context: u64,
+    pub requests: u64,
+    /// The user's own lines.
+    pub messages: u64,
+}
+
+impl std::ops::AddAssign for Sent {
+    fn add_assign(&mut self, o: Sent) {
+        self.cache_read += o.cache_read;
+        self.context += o.context;
+        self.requests += o.requests;
+        self.messages += o.messages;
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Usage {
@@ -32,8 +53,9 @@ pub struct Usage {
     pub peak: u64,
     /// The context of each request, in order: the session's curve.
     pub curve: Vec<u64>,
-    /// Cache reads per UTC day, `YYYY-MM-DD`.
-    pub per_day: std::collections::BTreeMap<String, u64>,
+    /// By the start of the local hour, in seconds since the epoch; an hour
+    /// without anything is not there. Only claude's transcripts have it.
+    pub hours: BTreeMap<u64, Sent>,
 }
 
 impl Usage {
@@ -85,6 +107,13 @@ pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
             }
             u.last = Some(t.to_string());
         }
+        let hour = v["timestamp"].as_str().and_then(clock::parse).map(clock::hour);
+        if crate::shift::claude_user_line(&v).is_some() {
+            u.turns += 1;
+            if let Some(h) = hour {
+                u.hours.entry(h).or_default().messages += 1;
+            }
+        }
         if v["type"] != "assistant" {
             continue;
         }
@@ -103,14 +132,18 @@ pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
         u.cache_read += n("cache_read_input_tokens");
         u.peak = u.peak.max(u.context);
         u.curve.push(u.context);
-        if let Some(day) = v["timestamp"].as_str().and_then(|t| t.get(..10)) {
-            *u.per_day.entry(day.to_string()).or_default() += n("cache_read_input_tokens");
+        if let Some(h) = hour {
+            *u.hours.entry(h).or_default() += Sent {
+                cache_read: n("cache_read_input_tokens"),
+                context: u.context,
+                requests: 1,
+                messages: 0,
+            };
         }
         if let Some(model) = m["model"].as_str() {
             u.model = Some(model.to_string());
         }
     }
-    u.turns = crate::shift::claude_user_lines(transcript).len() as u32;
     let big = llm.is_some_and(|l| l.contains("[1m]")) || u.context > WINDOW;
     u.window = if big { WINDOW_1M } else { WINDOW };
     u
@@ -236,7 +269,15 @@ mod tests {
         assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
         assert_eq!(u.first.as_deref(), Some("2026-12-22T17:30:00Z"));
         assert_eq!((u.peak, u.curve.len()), (53_003, 2));
-        assert_eq!(u.per_day.get("2026-12-22"), Some(&101_000));
+        // The second message has no time: a turn, but in no hour.
+        let hour = clock::parse("2026-12-22T17:00:00Z").unwrap();
+        let sent = Sent {
+            cache_read: 101_000,
+            context: 104_005,
+            requests: 2,
+            messages: 1,
+        };
+        assert_eq!(u.hours, [(hour, sent)].into());
         assert_eq!(claude(&t, Some("opus[1m]")).window, WINDOW_1M);
     }
 

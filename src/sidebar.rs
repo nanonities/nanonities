@@ -355,7 +355,7 @@ pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) ->
         sent.1 = line;
     }
     let all: Vec<crate::stats::Row> = rows.iter().map(|r| r.stats.clone()).collect();
-    let global = crate::stats::global_line(&all, &crate::clock::today());
+    let global = crate::stats::global_line(&all, now);
     if global != sent.2 {
         ctx.tmux.set_session(crate::tmux::GLOBAL, &global)?;
         sent.2 = global;
@@ -366,16 +366,29 @@ pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) ->
 /// The sidebar's foot: averages over every nitty, and cache reads per day.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Foot {
-    pub turns: u32,
+    pub turns: f64,
     pub peak: u64,
+    /// The last days, today's last; one without any is 0.
     pub per_day: Vec<u64>,
 }
 
-pub fn foot(rows: &[Item], days: usize) -> Option<Foot> {
-    let all: Vec<crate::stats::Row> = rows.iter().map(|r| r.stats.clone()).collect();
-    let (turns, peak) = crate::stats::averages(&all)?;
-    let per_day = crate::stats::per_day(&all, days).into_iter().map(|(_, n)| n).collect();
-    Some(Foot { turns, peak, per_day })
+pub fn foot(rows: &[Item], days: u32, now: u64) -> Option<Foot> {
+    use crate::stats;
+    let all = || rows.iter().filter_map(|r| r.stats.usage.as_ref());
+    let counted = stats::counted(all());
+    if counted.is_empty() {
+        return None;
+    }
+    let turns: Vec<u64> = counted.iter().map(|u| u64::from(u.turns)).collect();
+    let peak: Vec<u64> = counted.iter().map(|u| u.peak).collect();
+    Some(Foot {
+        turns: stats::average(&turns),
+        peak: stats::average(&peak) as u64,
+        per_day: stats::sent(all(), &stats::days(now, days))
+            .iter()
+            .map(|s| s.cache_read)
+            .collect(),
+    })
 }
 
 /// What a key asks for; `perform` does it.
@@ -408,6 +421,8 @@ pub enum Action {
     },
     /// Shows or hides the map above the timeline.
     Map,
+    /// Opens or closes the statistics, in the map's place.
+    Stats,
     /// Reads the texts and opens the search input.
     Search,
     /// Closes; in the middle of a turn, only when asked twice.
@@ -485,6 +500,8 @@ pub struct App {
     button: Rect,
     /// Averages and cache reads per day, when any nitty has numbers.
     pub foot: Option<Foot>,
+    /// Where it was last drawn.
+    foot_at: Rect,
     /// The tokens of context where a row warns and where the budget cut
     /// falls.
     pub budget: (u64, u64),
@@ -515,6 +532,7 @@ impl Default for App {
             map: false,
             button: Rect::default(),
             foot: None,
+            foot_at: Rect::default(),
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
             moving: BTreeSet::new(),
             frame: 0,
@@ -774,10 +792,12 @@ impl App {
         }
     }
 
-    /// A click anywhere: the map's button, else a row.
+    /// A click anywhere: the map's button, the foot, else a row.
     fn click_at(&mut self, x: u16, y: u16, rows: &[Item]) -> Action {
         if self.button.contains((x, y).into()) {
             Action::Map
+        } else if self.foot_at.contains((x, y).into()) {
+            Action::Stats
         } else {
             self.click(y, rows)
         }
@@ -890,11 +910,16 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         Constraint::Length(help.len() as u16),
     ])
     .areas(area);
+    app.foot_at = foot;
     if let Some(ft) = app.foot.as_ref().filter(|_| foot_height > 0) {
         let [gap, text, spark] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)]).areas(foot);
         let _ = gap;
-        let avg = format!("avg {} turns · peak {}", ft.turns, crate::usage::tokens(ft.peak));
+        let avg = format!(
+            "per chat: {:.1} turns · peak {}",
+            ft.turns,
+            crate::usage::tokens(ft.peak)
+        );
         f.render_widget(Paragraph::new(avg).dark_gray(), text);
         let days = ft
             .per_day
@@ -1288,6 +1313,14 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
                 String::new()
             };
         }
+        Action::Stats => {
+            let open = crate::stats_box::toggle(&ctx.store)?;
+            app.status = if open && !headless::in_main(ctx)? {
+                "The statistics are open; they show above the timeline only.".into()
+            } else {
+                String::new()
+            };
+        }
         Action::Search => app.start_search(ctx.store.docs()?),
         Action::Close(id) => app.status = headless::ask_close(ctx, id).says(),
         Action::Continue(id) => {
@@ -1380,7 +1413,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 Ok(r) => rows = r,
                 Err(e) => app.status = format!("{e:#}"),
             }
-            app.foot = foot(&rows, 30);
+            app.foot = foot(&rows, 30, crate::clock::seconds());
             app.locks = crate::lock::waiting(&ctx.store);
             app.moving = net.moving(&rows.iter().filter_map(|r| Some((r.pid?, r.id))).collect());
             memory.fill(&mut rows);
@@ -1823,6 +1856,49 @@ mod tests {
         assert_ne!(app.click_at(25, 1, &rows), Action::Map);
         // Without chats there is no heading to stand beside.
         assert!(!screen(&mut App::default(), &[], 11).join("").contains("map"));
+    }
+
+    #[test]
+    fn the_foot_has_one_decimal_keeps_empty_days_and_opens_the_statistics() {
+        use crate::usage::{Sent, Usage};
+        let now = crate::clock::parse("2026-12-22T12:00:00Z").unwrap();
+        let mut rows: Vec<Item> = (1..=3).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        assert_eq!(foot(&rows, 30, now), None);
+        for (r, (turns, back)) in rows.iter_mut().zip([(1, 0), (2, 0), (1, 3)]) {
+            let sent = Sent {
+                cache_read: 10,
+                ..Sent::default()
+            };
+            r.stats.usage = Some(Usage {
+                window: 200_000,
+                turns,
+                peak: 80_000,
+                hours: [(now - back * 86_400, sent)].into(),
+                ..Usage::default()
+            });
+        }
+        let ft = foot(&rows, 5, now).unwrap();
+        assert_eq!(ft.per_day, [0, 10, 0, 0, 20]);
+        let mut app = App {
+            foot: Some(ft),
+            ..App::default()
+        };
+        let s = screen(&mut app, &rows, 14);
+        assert_eq!(s[12].trim_end(), "per chat: 1.3 turns · peak 80k");
+        assert_eq!(s[13].trim_end(), " ▄  █");
+        assert_eq!(
+            (app.click_at(0, 12, &rows), app.click_at(29, 13, &rows)),
+            (Action::Stats, Action::Stats)
+        );
+        assert_ne!(app.click_at(0, 10, &rows), Action::Stats);
+        // While something is typed there is no foot.
+        app.input = Some(Input {
+            kind: Kind::Search,
+            label: String::new(),
+            text: String::new(),
+        });
+        screen(&mut app, &rows, 14);
+        assert_ne!(app.click_at(0, 13, &rows), Action::Stats);
     }
 
     #[test]

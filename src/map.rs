@@ -8,6 +8,7 @@
 //! the title of the chat it came out of.
 
 use crate::nitty::Store;
+use crate::stats_box;
 use crate::timeline::{Doing, cut};
 use anyhow::Result;
 use ratatui::Frame;
@@ -21,7 +22,7 @@ use std::fs;
 
 /// The band with its heading and its lower edge: about what four recent chats
 /// take on the left. With fewer lanes it is lower.
-const HEIGHT: u16 = 12;
+pub const HEIGHT: u16 = 12;
 /// What the conversation, the asks and the input keep: in a lower window the
 /// band is not drawn.
 const REST: u16 = 18;
@@ -36,18 +37,20 @@ const LANE: usize = 30;
 /// In `.nanonities/` while the map is on: both panes turn it on and off.
 const ON: &str = "map";
 
+/// Not while the statistics have its band.
 pub fn is_on(store: &Store) -> bool {
-    store.dir().join(ON).exists()
+    store.dir().join(ON).exists() && !stats_box::is_open(store)
 }
 
-/// Shows or hides the map; the next start finds it as it is left. Gives back
-/// whether it is on now.
+/// Shows or hides the map; the next start finds it as it is left. It takes the
+/// band back from the statistics. Gives back whether it is on now.
 pub fn toggle(store: &Store) -> Result<bool> {
     let (file, on) = (store.dir().join(ON), !is_on(store));
     if on {
-        fs::write(file, "")?
+        fs::write(file, "")?;
+        stats_box::close(store)?;
     } else {
-        fs::remove_file(file)?
+        fs::remove_file(file)?;
     }
     Ok(on)
 }

@@ -345,36 +345,36 @@ fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a
         .collect()
 }
 
-/// The user's own lines in a claude transcript (JSONL), oldest first:
-/// not tool results, not meta entries, not slash commands, not subagents.
+/// The user's own lines in a claude transcript (JSONL), oldest first.
 pub fn claude_user_lines(transcript: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for line in transcript.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if v["type"] != "user" || v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
-            continue;
-        }
-        let content = &v["message"]["content"];
-        let text = match content {
-            serde_json::Value::String(s) => s.clone(),
-            serde_json::Value::Array(blocks) => blocks
-                .iter()
-                .filter(|b| b["type"] == "text")
-                .filter_map(|b| b["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => continue,
-        };
-        let t = text.trim();
-        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::thread::from_agent(t)
-        {
-            continue;
-        }
-        out.push(t.to_string());
+    transcript
+        .lines()
+        .filter_map(|line| claude_user_line(&serde_json::from_str(line).ok()?))
+        .collect()
+}
+
+/// The user's own line that an entry of a claude transcript is, if it is one:
+/// not a tool result, not a meta entry, not a slash command, not a subagent's.
+pub fn claude_user_line(v: &serde_json::Value) -> Option<String> {
+    if v["type"] != "user" || v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
+        return None;
     }
-    out
+    let text = match &v["message"]["content"] {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let t = text.trim();
+    let own = !(t.is_empty()
+        || t.starts_with("<command-")
+        || t.starts_with("<local-command")
+        || crate::thread::from_agent(t));
+    own.then(|| t.to_string())
 }
 
 fn now_ms() -> u128 {
