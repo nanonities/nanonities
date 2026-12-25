@@ -91,12 +91,23 @@ impl Verb {
 
     /// What one pane types into the other to ask for this, whatever its key.
     pub fn sign(self) -> char {
-        char::from_u32(SIGNS + self as u32).expect("a private use character")
+        self.sign_of(0)
     }
 
-    pub fn of_sign(c: char) -> Option<Verb> {
-        let i = u32::from(c).checked_sub(SIGNS)?;
-        VERBS.get(i as usize).map(|v| v.0)
+    /// The same for the answer `i`, from 0, when this is [`Verb::Option`].
+    pub fn sign_of(self, i: usize) -> char {
+        let at = if i == 0 { self as usize } else { VERBS.len() + i };
+        char::from_u32(SIGNS + at as u32).expect("a private use character")
+    }
+
+    /// As [`Keys::verb`] says it.
+    pub fn of_sign(c: char) -> Option<(Verb, usize)> {
+        let at = u32::from(c).checked_sub(SIGNS)? as usize;
+        match at.checked_sub(VERBS.len()) {
+            Some(i @ 1..=8) => Some((Verb::Option, i)),
+            Some(_) => None,
+            None => VERBS.get(at).map(|v| (v.0, 0)),
+        }
     }
 }
 
@@ -430,11 +441,13 @@ mod tests {
         let k = Keys::default();
         for (i, (verb, name, default, _)) in VERBS.iter().enumerate() {
             assert_eq!((*verb as usize, verb.name()), (i, *name));
-            assert_eq!(Verb::of_sign(verb.sign()), Some(*verb));
+            assert_eq!(Verb::of_sign(verb.sign()), Some((*verb, 0)));
             assert_eq!(k.own.contains_key(verb), !default.is_empty(), "{name}");
         }
         assert!(k.screen.iter().all(|s| !s.is_empty()));
         assert_eq!(Verb::of_sign('x'), None);
+        assert_eq!(Verb::of_sign(Verb::Option.sign_of(8)), Some((Verb::Option, 8)));
+        assert_eq!(Verb::of_sign(Verb::Option.sign_of(9)), None);
     }
 
     #[test]

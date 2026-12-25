@@ -13,3 +13,4 @@ pub mod search;
 pub mod split;
 pub mod text;
 pub mod turn;
+pub mod visits;

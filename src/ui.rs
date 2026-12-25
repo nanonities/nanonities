@@ -4,6 +4,7 @@ pub mod band;
 pub mod compose;
 pub mod feedback_popup;
 pub mod home;
+pub mod keys;
 pub mod map;
 pub mod pane;
 pub mod sidebar;
