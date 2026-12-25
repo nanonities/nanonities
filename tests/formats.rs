@@ -25,7 +25,7 @@ fn seen(n: &Nitty) -> Seen {
     Seen {
         title: n.title.clone(),
         state: n.state().name(),
-        created: n.created.clone(),
+        created: n.created.to_string(),
         kind: n.kind.to_string(),
         harness: n.harness().map(|h| h.to_string()),
         llm: n.llm().map(String::from),
@@ -256,6 +256,7 @@ fn an_impossible_file_is_refused_by_name() {
         ("session = \"S\"", "session = \"\"", "a session id cannot be empty"),
         ("\"claude\"", "\"vim\"", "unknown harness `vim`"),
         ("\"task\"", "\"../out\"", "`../out` cannot be a kind"),
+        ("2026-12-24T", "2026-02-30T", "`2026-02-30T00:00:00Z` is not a time"),
         ("from = 2", "form = 2", "form"),
     ] {
         let dir = tempfile::tempdir().unwrap();

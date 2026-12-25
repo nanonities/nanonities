@@ -47,7 +47,8 @@ fn markdown(store: &Store, n: &Nitty, before: Option<&Nitty>) -> String {
     }
     let mut said = false;
     for t in turns_of(store, n) {
-        out.push_str(&format!("\n## The user, {}\n\n{}\n", t.at, t.prompt.trim()));
+        let at = t.at.map(|at| format!(", {at}")).unwrap_or_default();
+        out.push_str(&format!("\n## The user{at}\n\n{}\n", t.prompt.trim()));
         let reply: Vec<&str> = t
             .entries
             .iter()

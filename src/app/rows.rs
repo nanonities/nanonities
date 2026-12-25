@@ -5,6 +5,7 @@
 use crate::app::ctx::Ctx;
 use crate::app::monitor::{self, Parts, Reading};
 use crate::domain::activity::{Run, midturn, urgency};
+use crate::domain::clock::Timestamp;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{ASKING, Nitty, RETURN, State, WAITING};
@@ -261,8 +262,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 None => live
                     .as_ref()
                     .filter(|l| l.busy)
-                    .and_then(|l| crate::domain::clock::parse(&l.since))
-                    .unwrap_or(wrote / 1000),
+                    .and_then(|l| l.since)
+                    .map_or(wrote / 1000, Timestamp::seconds),
             };
             let mut item = Item {
                 id: n.id,

@@ -12,6 +12,7 @@ pub mod selected;
 pub mod topics;
 
 use crate::domain::clock;
+use crate::domain::clock::Timestamp;
 use crate::domain::kind::{Kind, file};
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
@@ -95,10 +96,7 @@ impl Store {
 
     /// The user wrote in the nitty: now.
     pub fn wrote(&self, n: &Nitty) -> Result<()> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        fs::write(n.file(WROTE), now.to_string()).with_context(|| format!("writing in {}", n.dir.display()))
+        fs::write(n.file(WROTE), clock::millis().to_string()).with_context(|| format!("writing in {}", n.dir.display()))
     }
 
     /// The user opened the chat, or writes in it: now.
@@ -148,7 +146,7 @@ impl Store {
             id,
             ancestors,
             title: title.trim().to_string(),
-            created: clock::now(),
+            created: Timestamp::now().whole_second(),
             kind,
             from,
             lifecycle: Lifecycle::Proposed(Proposal::default()),
@@ -242,7 +240,7 @@ fn walk(dir: &Path, ancestors: &[NittyId], out: &mut Vec<Nitty>) -> Result<()> {
 pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
     let path = n.file(LOG);
     let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
-    let mut entry = format!("## {} {event}\n\n", clock::now());
+    let mut entry = format!("## {} {event}\n\n", Timestamp::now().whole_second());
     if let Some(body) = body {
         entry.push_str(body.trim());
         entry.push_str("\n\n");
@@ -286,24 +284,18 @@ impl Nitty {
         fs::read_to_string(self.file(WROTE))
             .ok()
             .and_then(|s| s.trim().parse().ok())
-            .unwrap_or_else(|| clock::parse(&self.created).unwrap_or(0) * 1000)
+            .unwrap_or_else(|| self.created.millis())
     }
 
-    /// When the user was last here, opening it or writing in it, as harnesses
-    /// write times. `line` is the time of its last line, for a chat from
-    /// before [`WROTE`]: a line that waited its turn has a later one than when
-    /// it was written.
-    pub fn last_open(&self, line: &str) -> String {
+    /// When the user was last here, opening it or writing in it. `line` is the
+    /// time of its last line, for a chat from before [`WROTE`]: a line that
+    /// waited its turn has a later one than when it was written.
+    pub fn last_open(&self, line: Option<Timestamp>) -> Option<Timestamp> {
         let read = |f| {
-            fs::read_to_string(self.file(f))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()
-                .map(clock::stamp_ms)
+            let ms = fs::read_to_string(self.file(f)).ok()?.trim().parse().ok()?;
+            Some(Timestamp::from_millis(ms))
         };
-        let wrote = read(WROTE).unwrap_or_else(|| line.to_string());
-        read(OPENED).map_or(wrote.clone(), |o| o.max(wrote))
+        read(OPENED).max(read(WROTE).or(line))
     }
 
     /// The return, if any.
@@ -367,18 +359,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "t", "t").unwrap();
-        let ms = |t: u64| clock::stamp_ms(t);
-        assert_eq!(ms(1_766_534_400_007), "2025-12-24T00:00:00.007Z");
+        let ms = |t: u64| Some(Timestamp::from_millis(t));
+        let line = Some(Timestamp::at("2026-01-01T00:00:00Z"));
         assert_eq!(
-            n.last_open("9"),
+            n.last_open(Some(Timestamp::at("2100-01-01T00:00:00Z"))),
             ms(n.last_write()),
             "not when a line that waited was sent"
         );
         fs::remove_file(n.file(WROTE)).unwrap();
-        assert_eq!(n.last_open("2026-01-01T00:00:00Z"), "2026-01-01T00:00:00Z");
+        assert_eq!(n.last_open(line), line);
         fs::write(n.file(WROTE), "2000").unwrap();
         fs::write(n.file(OPENED), "1000").unwrap();
-        assert_eq!(n.last_open(""), ms(2000), "written in after it was opened");
+        assert_eq!(n.last_open(None), ms(2000), "written in after it was opened");
         // A new process finds it.
         store.opened(NittyId(1)).unwrap();
         let n = Store {
@@ -386,7 +378,7 @@ mod tests {
         }
         .get(NittyId(1))
         .unwrap();
-        assert!(n.last_open("") > ms(2000) && n.last_write() == 2000);
+        assert!(n.last_open(None) > ms(2000) && n.last_write() == 2000);
     }
 
     #[test]

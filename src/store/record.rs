@@ -1,5 +1,6 @@
 //! `nitty.md` as text: TOML front matter between `+++` lines, then the seed.
 
+use crate::domain::clock::Timestamp;
 use crate::domain::harness::Harness;
 use crate::domain::kind::Kind;
 use crate::domain::nitty::NittyId;
@@ -29,7 +30,7 @@ pub enum BadRecord {
 struct Front {
     title: String,
     state: State,
-    created: String,
+    created: Timestamp,
     /// Not written for a talk, as before kinds.
     #[serde(default, skip_serializing_if = "Kind::is_talk")]
     kind: Kind,
@@ -50,7 +51,7 @@ pub(super) fn render(n: &Nitty) -> Result<String, toml::ser::Error> {
     let front = toml::to_string(&Front {
         title: n.title.clone(),
         state: n.state(),
-        created: n.created.clone(),
+        created: n.created,
         kind: n.kind.clone(),
         harness: n.harness(),
         llm: n.llm().map(String::from),

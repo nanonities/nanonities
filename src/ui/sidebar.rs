@@ -1338,6 +1338,7 @@ mod tests {
     use super::*;
     use crate::app::rows::tests::item;
     use crate::domain::activity::Run;
+    use crate::domain::clock::Timestamp;
     use crate::domain::text::wide;
     use crate::harness::driver::{Call, Job};
     use ratatui::Terminal;
@@ -1704,7 +1705,7 @@ mod tests {
     #[test]
     fn the_foot_has_one_decimal_keeps_empty_days_and_opens_the_statistics() {
         use crate::harness::usage::{Sent, Usage};
-        let now = crate::domain::clock::parse("2026-12-22T12:00:00Z").unwrap();
+        let now = Timestamp::at("2026-12-22T12:00:00Z").seconds();
         let mut rows: Vec<Item> = (1..=3)
             .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
             .collect();

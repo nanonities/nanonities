@@ -12,6 +12,7 @@
 //!   this one (`conversation.rs`);
 //! - `log.md`: only appended to: the seed, the events, every return.
 
+use crate::domain::clock::Timestamp;
 use crate::domain::harness::Harness;
 use crate::domain::kind::Kind;
 use serde::{Deserialize, Serialize};
@@ -187,7 +188,7 @@ pub struct Nitty {
     /// Ids from the top chat down to the parent; empty for a top chat.
     pub ancestors: Vec<NittyId>,
     pub title: String,
-    pub created: String,
+    pub created: Timestamp,
     /// What the chat is for.
     pub kind: Kind,
     /// The chat its line was typed in, which is often not its parent; none

@@ -33,6 +33,7 @@ use crate::app::run;
 use crate::app::submit::{self, Sent};
 use crate::app::target::{self, Target};
 use crate::domain::activity::Doing;
+use crate::domain::clock::Timestamp;
 use crate::domain::config;
 use crate::domain::entry::Entry;
 use crate::domain::harness::Harness;
@@ -144,10 +145,10 @@ enum Hit {
 }
 
 /// One ask among all chats': the chat, the ask's id, and when it came.
-type Key = (NittyId, String, String);
+type Key = (NittyId, String, Option<Timestamp>);
 
 fn key_of(chat: NittyId, a: &Ask) -> Key {
-    (chat, a.id.clone(), a.at.clone())
+    (chat, a.id.clone(), a.at)
 }
 
 /// One chat as last read: the nitty, its transcript's turns, whether its
@@ -321,15 +322,15 @@ fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
         // No transcript yet: the seed alone stands for the first turn.
         if let [only] = &turns[..]
             && only.entries.is_empty()
-            && only.at == n.created
+            && only.at == Some(n.created)
         {
             turns.clear();
         }
-        match turns.last_mut().filter(|last| last.at >= t.at || t.at.is_empty()) {
+        match turns.last_mut().filter(|last| last.at >= t.at) {
             Some(last) if t.entries.len() >= last.entries.len() => last.entries = t.entries.clone(),
             Some(_) => {}
             None => turns.push(Turn {
-                at: t.at.clone(),
+                at: t.at,
                 prompt: clean(n, &t.prompt),
                 entries: t.entries.clone(),
             }),
@@ -369,7 +370,7 @@ impl Home {
     fn queue(&self) -> Vec<(NittyId, &Ask)> {
         let all = self.known.iter().flat_map(|(id, k)| k.asks().iter().map(|a| (*id, a)));
         let mut all: Vec<_> = all.filter(|(id, a)| !self.answered.contains(&key_of(*id, a))).collect();
-        all.sort_by(|a, b| (&a.1.at, a.0).cmp(&(&b.1.at, b.0)));
+        all.sort_by_key(|(id, a)| (a.at, *id));
         all
     }
 
@@ -550,11 +551,11 @@ impl Home {
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
         // The time of the last line is only for chats of before it was kept.
-        let line = |k: &Known| k.base.last().map(|t| t.at.clone()).unwrap_or_default();
+        let line = |k: &Known| k.base.last().and_then(|t| t.at);
         self.app.opened = self
             .known
             .values()
-            .map(|k| (k.nitty.id, k.nitty.last_open(&line(k))))
+            .filter_map(|k| Some((k.nitty.id, k.nitty.last_open(line(k))?)))
             .collect();
         self.app.visible = target::started(&ctx.store).map(|s| self.since(&s));
         self.remap();
@@ -1354,12 +1355,7 @@ impl Home {
             .filter(|l| l.busy)?;
         let turn = live.turn.as_ref();
         // A driver of an older build does not say since when.
-        let since = if live.since.is_empty() {
-            turn.map_or("", |t| t.at.as_str())
-        } else {
-            &live.since
-        };
-        let since = crate::domain::clock::parse(since);
+        let since = live.since.or(turn.and_then(|t| t.at)).map(Timestamp::seconds);
         let word = WORDS[since.unwrap_or(0) as usize % WORDS.len()];
         let mut note: Vec<String> = since
             .map(|s| crate::domain::clock::lasted(now.saturating_sub(s)))
@@ -1812,7 +1808,7 @@ mod tests {
 
     fn turn(entries: Vec<Entry>) -> Option<drive::LiveTurn> {
         Some(drive::LiveTurn {
-            at: crate::domain::clock::now_ms(),
+            at: Some(Timestamp::now()),
             prompt: "about parsers".into(),
             entries,
         })
@@ -1880,15 +1876,15 @@ mod tests {
 
     #[test]
     fn a_running_turn_has_a_moving_line_above_the_input() {
-        let since = "2026-12-23T10:00:00Z";
+        let since = Timestamp::at("2026-12-23T10:00:00Z");
         let live = Live {
             busy: true,
-            since: since.into(),
+            since: Some(since),
             turn: turn(vec![Entry::Tool("a".into()), Entry::Tool("b".into())]),
             ..Live::default()
         };
         let (mut h, _d) = home(live);
-        let start = u128::from(crate::domain::clock::parse(since).unwrap()) * 1000;
+        let start = u128::from(since.millis());
         let at = |h: &Home, ms: u128| h.working(start + ms, 100).unwrap();
         let line = at(&h, 65_000).to_string();
         assert!(line.ends_with("… 1m 05s · 2 tool calls"), "{line}");
@@ -1951,14 +1947,14 @@ mod tests {
     fn the_transcript_wins_once_it_has_more() {
         let (h, _d) = home(Live::default());
         let n = &h.known[&NittyId(1)].nitty;
-        let t = |at: &str, k: usize| Turn {
-            at: at.into(),
+        let t = |at: u64, k: usize| Turn {
+            at: Some(Timestamp::minute(at)),
             prompt: "p".into(),
             entries: vec![Entry::Tool("t".into()); k],
         };
         let live = |k: usize| Live {
             turn: Some(drive::LiveTurn {
-                at: "T5".into(),
+                at: Some(Timestamp::minute(5)),
                 prompt: "p".into(),
                 entries: vec![Entry::Tool("l".into()); k],
             }),
@@ -1970,13 +1966,13 @@ mod tests {
                 .map(|t| t.entries.len())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shape(vec![t("T1", 2)], 1), [2, 1], "not in the transcript yet");
-        assert_eq!(shape(vec![t("T1", 2), t("T6", 1)], 3), [2, 3]);
-        assert_eq!(shape(vec![t("T1", 2), t("T6", 4)], 3), [2, 4]);
+        assert_eq!(shape(vec![t(1, 2)], 1), [2, 1], "not in the transcript yet");
+        assert_eq!(shape(vec![t(1, 2), t(6, 1)], 3), [2, 3]);
+        assert_eq!(shape(vec![t(1, 2), t(6, 4)], 3), [2, 4]);
         let mut asked = live(3);
         asked.turn.as_mut().unwrap().prompt = crate::domain::prompt::handoff_prompt(std::path::Path::new("/h"));
         assert_eq!(
-            overlay(n, &Rc::new(vec![t("T1", 2)]), &asked).len(),
+            overlay(n, &Rc::new(vec![t(1, 2)]), &asked).len(),
             1,
             "n8s's own prompt is no turn of the user"
         );
@@ -2246,7 +2242,7 @@ mod tests {
                 .start(NittyId(id), Session::on(Harness::Claude, "S".parse().unwrap()))
                 .unwrap();
             let base = Rc::new(vec![Turn {
-                at: format!("9{id}"),
+                at: Some(Timestamp::at(&format!("210{id}-01-01T00:00:00Z"))),
                 prompt: format!("prompt {id}"),
                 entries: vec![Entry::Assistant(format!("reply {id}"))],
             }]);
@@ -2269,7 +2265,7 @@ mod tests {
             );
         }
         // Before any real time: 1, 2, 3.
-        h.app.opened = (1..=3).map(|id| (NittyId(id), format!("1{id}"))).collect();
+        h.app.opened = (1..=3).map(|id| (NittyId(id), Timestamp::minute(id.into()))).collect();
         h.app.open.clear();
         h.poll(true);
         (h, d)
@@ -2485,11 +2481,14 @@ mod tests {
     /// [`three`], where 1 to 3 run and ask, in the order 2, 3, 1.
     fn asking_three(asks: [Ask; 3]) -> (Home, tempfile::TempDir) {
         let (mut h, d) = three(Live::default());
-        for ((id, at), ask) in [(1, "T3"), (2, "T1"), (3, "T2")].into_iter().zip(asks) {
+        for ((id, at), ask) in [(1, 3), (2, 1), (3, 2)].into_iter().zip(asks) {
             let live = Live {
                 busy: true,
                 turn: turn(Vec::new()),
-                asks: vec![Ask { at: at.into(), ..ask }],
+                asks: vec![Ask {
+                    at: Some(Timestamp::minute(at)),
+                    ..ask
+                }],
                 ..Live::default()
             };
             h.known.get_mut(&NittyId(id)).unwrap().live = Some(live);

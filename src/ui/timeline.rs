@@ -21,6 +21,7 @@
 use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::activity::{Doing, midturn, urgency};
+use crate::domain::clock::Timestamp;
 use crate::domain::entry::Entry;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
@@ -311,7 +312,7 @@ pub struct App {
     pub open: BTreeSet<NittyId>,
     /// When the user last opened each chat or wrote in it ([`Nitty::last_open`]);
     /// one that is not here counts from its last line.
-    pub opened: BTreeMap<NittyId, String>,
+    pub opened: BTreeMap<NittyId, Timestamp>,
     pub rows: Vec<Row>,
     bodies: Bodies,
     width: usize,
@@ -367,15 +368,15 @@ impl App {
                 .or_default()
                 .extend((0..turns.len()).map(|k| (*id, k)));
         }
-        let at = |k: &Key| self.turns[&k.0][k.1].at.as_str();
+        let at = |k: &Key| self.turns[&k.0][k.1].at;
         let mut out: Vec<Vec<Key>> = all.into_values().filter(|b| !b.is_empty()).collect();
         for block in &mut out {
-            block.sort_by(|a, b| at(a).cmp(at(b)));
+            block.sort_by_key(at);
         }
         let last = |b: &[Key]| {
             let end = b[b.len() - 1];
-            let time = |k: &Key| self.opened.get(&k.0).map_or(at(k), String::as_str);
-            (b.iter().map(time).max().unwrap_or_default().to_string(), end.0)
+            let time = |k: &Key| self.opened.get(&k.0).copied().or(at(k));
+            (b.iter().map(time).max().flatten(), end.0)
         };
         out.sort_by_cached_key(|b| last(b));
         out
@@ -384,7 +385,7 @@ impl App {
     /// The user opened a chat just now, or writes in it: its conversation
     /// goes to the bottom with the next layout.
     pub(crate) fn touch(&mut self, id: NittyId) {
-        self.opened.insert(id, crate::domain::clock::now_ms());
+        self.opened.insert(id, Timestamp::now());
     }
 
     /// The conversation of `id` as one chat, for its folded line: the chat
@@ -1034,10 +1035,11 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    /// `at` is before any real time, so that opening a chat now is later.
-    fn turn(at: &str, prompt: &str, reply: &str) -> Turn {
+    /// `at` is in minutes and before any real time, so that opening a chat now
+    /// is later.
+    fn turn(at: u64, prompt: &str, reply: &str) -> Turn {
         Turn {
-            at: format!("1{at}"),
+            at: Some(Timestamp::minute(at)),
             prompt: prompt.into(),
             entries: vec![Entry::Assistant(reply.into())],
         }
@@ -1079,8 +1081,8 @@ mod tests {
     fn each_chat_is_one_block_placed_by_its_last_line() {
         let mut a = app(
             vec![
-                (NittyId(1), vec![turn("T1", "a", "A"), turn("T2", "b", "B")]),
-                (NittyId(2), vec![turn("T3", "c", "C")]),
+                (NittyId(1), vec![turn(10, "a", "A"), turn(20, "b", "B")]),
+                (NittyId(2), vec![turn(30, "c", "C")]),
             ],
             &[],
         );
@@ -1099,7 +1101,7 @@ mod tests {
         // Writing in chat 1 moves it, whole, to the bottom.
         a.turns.insert(
             NittyId(1),
-            Rc::new(vec![turn("T1", "a", "A"), turn("T2", "b", "B"), turn("T4", "d", "D")]),
+            Rc::new(vec![turn(10, "a", "A"), turn(20, "b", "B"), turn(40, "d", "D")]),
         );
         a.layout(44);
         let t = text(&a);
@@ -1122,7 +1124,7 @@ mod tests {
 
     #[test]
     fn hidden_conversations_are_reached_from_above_the_latest_first() {
-        let block = |id: NittyId| (id, vec![turn(&format!("T{id}"), &format!("p{id}"), "r")]);
+        let block = |id: NittyId| (id, vec![turn(u64::from(id.0) * 10, &format!("p{id}"), "r")]);
         let mut a = accordion((1..=4).map(NittyId).map(block).collect(), &[]);
         a.visible = Some(BTreeSet::new());
         a.layout(40);
@@ -1188,9 +1190,9 @@ mod tests {
         let long = "many words\nof a prompt that goes on and on";
         let mut a = accordion(
             vec![
-                (NittyId(1), vec![turn("T1", long, "A"), turn("T2", "b", "B")]),
-                (NittyId(2), vec![turn("T3", "c", "C")]),
-                (NittyId(3), vec![turn("T4", "d", "D")]),
+                (NittyId(1), vec![turn(10, long, "A"), turn(20, "b", "B")]),
+                (NittyId(2), vec![turn(30, "c", "C")]),
+                (NittyId(3), vec![turn(40, "d", "D")]),
             ],
             &[NittyId(3)],
         );
@@ -1247,9 +1249,9 @@ mod tests {
         let long = "x\n".repeat(50);
         let mut a = accordion(
             vec![
-                (NittyId(1), vec![turn("T1", "a", &long)]),
-                (NittyId(2), vec![turn("T2", "b", &long)]),
-                (NittyId(3), vec![turn("T3", "c", &long)]),
+                (NittyId(1), vec![turn(10, "a", &long)]),
+                (NittyId(2), vec![turn(20, "b", &long)]),
+                (NittyId(3), vec![turn(30, "c", &long)]),
             ],
             &[NittyId(1), NittyId(2)],
         );
@@ -1272,7 +1274,7 @@ mod tests {
     fn conversations_stand_by_when_they_were_last_opened() {
         let mut a = accordion(
             (1..=4)
-                .map(|id| (NittyId(id), vec![turn(&format!("T{id}"), "p", "r")]))
+                .map(|id| (NittyId(id), vec![turn(u64::from(id) * 10, "p", "r")]))
                 .collect(),
             &[],
         );
@@ -1283,7 +1285,7 @@ mod tests {
             "no saved time: by the last line"
         );
         // As read from the store: opened, or written in before it was opened.
-        a.opened = [(NittyId(1), "1T5".to_string()), (NittyId(3), "1T3".into())].into();
+        a.opened = [(NittyId(1), Timestamp::minute(50)), (NittyId(3), Timestamp::minute(30))].into();
         a.layout(40);
         assert_eq!(
             (order(&a), a.last_chat()),
@@ -1292,10 +1294,8 @@ mod tests {
         // What runs or replies does not move, nor does a line that waited its
         // turn in the background.
         a.chats.get_mut(&NittyId(3)).unwrap().doing = Doing::Asks;
-        a.turns.insert(
-            NittyId(3),
-            Rc::new(vec![turn("T3", "p", "r"), turn("T9", "waited", "r")]),
-        );
+        a.turns
+            .insert(NittyId(3), Rc::new(vec![turn(30, "p", "r"), turn(90, "waited", "r")]));
         a.follow = false;
         a.layout(40);
         assert_eq!(
@@ -1311,7 +1311,7 @@ mod tests {
         assert_eq!(order(&a), [NittyId(9), NittyId(1)]);
         a.touch(NittyId(9));
         assert_eq!(order(&a), [NittyId(1), NittyId(9)]);
-        a.opened.insert(NittyId(2), "9".into());
+        a.opened.insert(NittyId(2), Timestamp::at("2100-01-01T00:00:00Z"));
         assert_eq!(order(&a), [NittyId(9), NittyId(1)]);
     }
 
@@ -1319,8 +1319,8 @@ mod tests {
     fn going_to_a_chat_shows_its_end_with_all_it_asks() {
         let mut a = accordion(
             vec![
-                (NittyId(1), vec![turn("T1", "a", &"x\n".repeat(50))]),
-                (NittyId(2), vec![turn("T2", "b", &"y\n".repeat(50))]),
+                (NittyId(1), vec![turn(10, "a", &"x\n".repeat(50))]),
+                (NittyId(2), vec![turn(20, "b", &"y\n".repeat(50))]),
             ],
             &[NittyId(2)],
         );
@@ -1373,13 +1373,10 @@ mod tests {
             create::create_from(&store, None, "t", "t", from.map(NittyId)).unwrap();
         }
         let turns = vec![
-            (
-                NittyId(1),
-                vec![turn("T1", "one", "ONE"), turn("T3", "one again", "AGAIN")],
-            ),
-            (NittyId(2), vec![turn("T2", "two", "TWO")]),
-            (NittyId(3), vec![turn("T4", "three", "THREE")]),
-            (NittyId(9), vec![turn("T2b", "other", "OTHER")]),
+            (NittyId(1), vec![turn(10, "one", "ONE"), turn(30, "one again", "AGAIN")]),
+            (NittyId(2), vec![turn(20, "two", "TWO")]),
+            (NittyId(3), vec![turn(40, "three", "THREE")]),
+            (NittyId(9), vec![turn(25, "other", "OTHER")]),
         ];
         let flows = Flows::new(&store.all().unwrap());
         App {
@@ -1447,7 +1444,7 @@ mod tests {
     fn a_clicked_conversation_of_several_chats_opens_at_the_bottom() {
         let mut a = one_flow(true, &[NittyId(9)], &[]);
         a.turns
-            .insert(NittyId(9), Rc::new(vec![turn("T0", "other", &"x\n".repeat(50))]));
+            .insert(NittyId(9), Rc::new(vec![turn(0, "other", &"x\n".repeat(50))]));
         a.layout(44);
         a.height = 6;
         // The folded line has the latest chat's id, the heading the first one's.
@@ -1493,7 +1490,7 @@ mod tests {
 
     #[test]
     fn the_scroll_bar_is_there_when_needed_and_moves_the_text() {
-        let mut a = accordion(vec![(NittyId(1), vec![turn("T1", "a", "x")])], &[NittyId(1)]);
+        let mut a = accordion(vec![(NittyId(1), vec![turn(10, "a", "x")])], &[NittyId(1)]);
         a.follow = true;
         let mut term = Terminal::new(TestBackend::new(20, 10)).unwrap();
         let mut draw = |a: &mut App| {
@@ -1504,7 +1501,7 @@ mod tests {
         assert_eq!(draw(&mut a), " ".repeat(10));
         assert!(!a.press(19, 3), "no bar, no hold");
         a.turns
-            .insert(NittyId(1), Rc::new(vec![turn("T1", "a", &"x\n".repeat(195))]));
+            .insert(NittyId(1), Rc::new(vec![turn(10, "a", &"x\n".repeat(195))]));
         a.relayout();
         let rows = a.rows.len();
         assert!(rows > 190);
@@ -1534,8 +1531,8 @@ mod tests {
     fn a_running_chat_above_the_last_folds_to_a_live_line() {
         let mut a = app(
             vec![
-                (NittyId(1), vec![turn("T1", "a", "long\nstory")]),
-                (NittyId(2), vec![turn("T2", "b", "B")]),
+                (NittyId(1), vec![turn(10, "a", "long\nstory")]),
+                (NittyId(2), vec![turn(20, "b", "B")]),
             ],
             &[NittyId(1), NittyId(2)],
         );
@@ -1560,8 +1557,8 @@ mod tests {
         let long = |n: usize| "x\n".repeat(n);
         let mut a = app(
             vec![
-                (NittyId(1), vec![turn("T1", "a", &long(20))]),
-                (NittyId(2), vec![turn("T2", "b", &long(20))]),
+                (NittyId(1), vec![turn(10, "a", &long(20))]),
+                (NittyId(2), vec![turn(20, "b", &long(20))]),
             ],
             &[],
         );
@@ -1580,14 +1577,14 @@ mod tests {
             NittyId(1),
             Rc::new(vec![Turn {
                 entries: vec![Entry::Assistant(long(20)), Entry::Assistant(long(9))],
-                ..turn("T1", "a", "")
+                ..turn(10, "a", "")
             }]),
         );
         a.layout(40);
         assert_eq!((a.rows[a.top].key, a.rows.len() - a.top, a.follow), (key, line, false));
         // The user writes: to the end.
         a.turns
-            .insert(NittyId(1), Rc::new(vec![turn("T1", "a", "A"), turn("T3", "c", "C")]));
+            .insert(NittyId(1), Rc::new(vec![turn(10, "a", "A"), turn(30, "c", "C")]));
         a.layout(40);
         assert!(a.follow);
     }
@@ -1595,7 +1592,7 @@ mod tests {
     #[test]
     fn many_tool_calls_fold_to_a_count() {
         let tools = |n: usize| Turn {
-            at: String::new(),
+            at: None,
             prompt: "p".into(),
             entries: (1..=n).map(|i| Entry::Tool(format!("t{i}"))).collect(),
         };
@@ -1605,7 +1602,7 @@ mod tests {
     }
 
     /// A turn that says and does some things before its answer.
-    fn worked(at: &str, prompt: &str) -> Turn {
+    fn worked(at: u64, prompt: &str) -> Turn {
         let entries = vec![
             Entry::Assistant("I look first.".into()),
             Entry::Tool("Bash: ls".into()),
@@ -1613,7 +1610,7 @@ mod tests {
             Entry::Assistant("The\nanswer.".into()),
         ];
         Turn {
-            at: at.into(),
+            at: Some(Timestamp::minute(at)),
             prompt: prompt.into(),
             entries,
         }
@@ -1622,7 +1619,7 @@ mod tests {
     #[test]
     fn the_steps_hide_once_the_answer_is_there() {
         let mut a = accordion(
-            vec![(NittyId(1), vec![worked("T1", "a"), worked("T2", "b")])],
+            vec![(NittyId(1), vec![worked(10, "a"), worked(20, "b")])],
             &[NittyId(1)],
         );
         a.height = 30;
@@ -1667,7 +1664,7 @@ mod tests {
 
     #[test]
     fn the_answer_being_read_stays_in_place_when_the_steps_hide() {
-        let mut t = worked("T1", "a");
+        let mut t = worked(10, "a");
         t.entries[3] = Entry::Assistant((0..30).map(|i| format!("l{i}\n")).collect());
         let mut a = accordion(vec![(NittyId(1), vec![t])], &[NittyId(1)]);
         a.height = 5;

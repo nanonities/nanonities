@@ -414,6 +414,7 @@ fn part(v: u64, top: u64, row: usize) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::clock::Timestamp;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -434,7 +435,7 @@ mod tests {
                 turns,
                 peak: 40_000 * u64::from(id.0),
                 cache_read: read,
-                hours: [(clock::hour(clock::parse(at).unwrap()), sent)].into(),
+                hours: [(clock::hour(Timestamp::at(at).seconds()), sent)].into(),
                 ..Usage::default()
             },
         }
@@ -456,7 +457,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         term.draw(|f| {
             let area = f.area();
-            b.draw(f, area, clock::parse(NOW).unwrap());
+            b.draw(f, area, Timestamp::at(NOW).seconds());
         })
         .unwrap();
         let buf = term.backend().buffer();
