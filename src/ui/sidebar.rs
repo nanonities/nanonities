@@ -1269,14 +1269,12 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 loaded = None;
             }
             if let Ok(due) = crate::app::shift::due(&ctx.store) {
-                for (id, _, budget) in due {
-                    let done = if budget {
-                        crate::app::shift::ask_handoff(ctx, id)
-                            .map(|()| format!("{id}: over budget; writing its handoff."))
-                    } else {
-                        crate::app::shift::commit(ctx, id)
-                            .map(|new| format!("{id}: new subject opened {}.", ids_of(&new)))
-                    };
+                for id in due {
+                    use crate::app::shift::Done;
+                    let done = crate::app::shift::accept(ctx, id).map(|done| match done {
+                        Done::HandingOff => format!("{id}: over budget; writing its handoff."),
+                        Done::Opened(new) => format!("{id}: new subject opened {}.", ids_of(&new)),
+                    });
                     app.status = done.unwrap_or_else(|e| format!("{e:#}"));
                     loaded = None;
                 }

@@ -1,0 +1,143 @@
+//! A line held back from its session, because it may belong in a chat of its
+//! own: what it waits for, and what becomes of it.
+
+use crate::domain::nitty::Nitty;
+use crate::domain::prompt::LINE;
+use crate::domain::split::Plan;
+use std::time::Duration;
+
+/// How long a line waits for the user to keep it in its session.
+pub const WAIT: Duration = Duration::from_secs(1);
+
+/// The states of a held line. Without one, no line is held.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SubjectShift {
+    Offered(Offer),
+    HandingOff(HandingOff),
+}
+
+impl SubjectShift {
+    /// Whether it is held for the size of the context, not for its subject.
+    pub fn over_budget(&self) -> bool {
+        match self {
+            SubjectShift::Offered(offer) => offer.cut == Cut::Budget,
+            SubjectShift::HandingOff(_) => true,
+        }
+    }
+
+    /// The user keeps the line in its session, which gets it.
+    pub fn refuse(self) -> String {
+        match self {
+            SubjectShift::Offered(Offer { line, .. }) | SubjectShift::HandingOff(HandingOff { line }) => line,
+        }
+    }
+}
+
+/// A line that waits for [`WAIT`]; then its cut is made.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Offer {
+    /// In milliseconds since the epoch.
+    pub since: u64,
+    pub line: String,
+    pub cut: Cut,
+}
+
+/// Why a line is held.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cut {
+    NewSubject,
+    /// The same subject, in a session whose context is over budget.
+    Budget,
+    /// Several subjects.
+    Split(Plan),
+}
+
+/// What a line that was not refused becomes.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Accepted {
+    /// It opens a chat.
+    NewSubject(String),
+    /// Its parts go where the plan says.
+    Split(String, Plan),
+    /// It waits on, for its session's handoff.
+    HandingOff(HandingOff),
+}
+
+impl Offer {
+    pub fn is_due(&self, now: u64) -> bool {
+        u128::from(now.saturating_sub(self.since)) >= WAIT.as_millis()
+    }
+
+    pub fn accept(self) -> Accepted {
+        match self.cut {
+            Cut::NewSubject => Accepted::NewSubject(self.line),
+            Cut::Budget => Accepted::HandingOff(HandingOff { line: self.line }),
+            Cut::Split(plan) => Accepted::Split(self.line, plan),
+        }
+    }
+}
+
+/// A line whose session was asked for a handoff.
+#[derive(Debug, PartialEq, Eq)]
+pub struct HandingOff {
+    pub line: String,
+}
+
+impl HandingOff {
+    /// The session `from` wrote its handoff: the seed of the chat that goes on.
+    pub fn into_seed(self, from: &Nitty, handoff: &str) -> String {
+        format!(
+            "Continues nitty {} \"{}\", whose context went over budget. Its handoff:\n\n{}\n\n{LINE}\n\n{}",
+            from.id,
+            from.title,
+            handoff.trim(),
+            self.line.trim()
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offer(cut: Cut) -> Offer {
+        Offer {
+            since: 5_000,
+            line: "go on".into(),
+            cut,
+        }
+    }
+
+    #[test]
+    fn an_offer_is_due_after_its_wait() {
+        let o = offer(Cut::NewSubject);
+        assert_eq!(
+            [0, 5_000, 5_999, 6_000].map(|now| o.is_due(now)),
+            [false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn only_a_budget_cut_waits_for_a_handoff() {
+        let plan: Plan = "0|1".parse().unwrap();
+        assert_eq!(offer(Cut::NewSubject).accept(), Accepted::NewSubject("go on".into()));
+        assert_eq!(
+            offer(Cut::Split(plan.clone())).accept(),
+            Accepted::Split("go on".into(), plan)
+        );
+        let handing_off = HandingOff { line: "go on".into() };
+        assert_eq!(offer(Cut::Budget).accept(), Accepted::HandingOff(handing_off));
+    }
+
+    #[test]
+    fn a_refused_line_is_given_back_in_every_state() {
+        for (shift, over_budget) in [
+            (SubjectShift::Offered(offer(Cut::NewSubject)), false),
+            (SubjectShift::Offered(offer(Cut::Budget)), true),
+            (SubjectShift::HandingOff(HandingOff { line: "go on".into() }), true),
+        ] {
+            assert_eq!(shift.over_budget(), over_budget);
+            assert_eq!(shift.refuse(), "go on");
+        }
+    }
+}

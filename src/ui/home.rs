@@ -32,13 +32,14 @@ use crate::app::monitor;
 use crate::app::run;
 use crate::app::submit::{self, Sent};
 use crate::app::target::{self, Target};
-use crate::domain::activity::Doing;
+use crate::domain::activity::{self, Doing, Phase, Seen};
 use crate::domain::clock::Timestamp;
 use crate::domain::config;
 use crate::domain::entry::Entry;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{ASKING, Nitty, State, WAITING};
+use crate::domain::shift::WAIT;
 use crate::domain::text::{columns, visible, whole, wide, wrap};
 use crate::domain::turn::{Turn, clean};
 use crate::harness::approve;
@@ -46,7 +47,6 @@ use crate::harness::drive::{self, LIVE, Live, Request};
 use crate::harness::driver::{self, Answer, Ask};
 use crate::store::Store;
 use crate::store::flow::Flows;
-use crate::store::held::WAIT;
 use crate::store::topics::Topics;
 use crate::ui::band;
 use crate::ui::compose::{self, Action, Editor};
@@ -151,18 +151,25 @@ fn key_of(chat: NittyId, a: &Ask) -> Key {
     (chat, a.id.clone(), a.at)
 }
 
-/// One chat as last read: the nitty, its transcript's turns, whether its
-/// harness runs, and, when it is driven, what its driver says.
+/// What runs a chat's harness, as last read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Host {
+    None,
+    /// n8s: its driver says the rest, in [`Live`].
+    Driver {
+        /// The last reply ends with a question.
+        question: bool,
+    },
+    /// Its own screen.
+    Screen(Phase),
+}
+
+/// One chat as last read: the nitty, its transcript's turns, what runs its
+/// harness, and, when it is driven, what its driver says.
 struct Known {
     nitty: Nitty,
     base: Rc<Vec<Turn>>,
-    driven: bool,
-    screen: bool,
-    /// Its harness asks something, in its own screen.
-    asking: bool,
-    waiting: bool,
-    /// Its last reply ends with a question.
-    question: bool,
+    host: Host,
     live: Option<Live>,
     stamp: Option<SystemTime>,
 }
@@ -256,16 +263,41 @@ fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
 
 impl Known {
     fn doing(&self) -> Doing {
-        let live = self.live.as_ref();
-        match self.nitty.state() {
-            State::Closed => Doing::Closed,
-            _ if self.asking || live.is_some_and(|l| !l.asks.is_empty()) => Doing::Asks,
-            _ if live.is_some_and(|l| l.busy) || (self.screen && !self.waiting) => Doing::Running,
-            _ if self.driven && live.is_some_and(|l| !l.jobs.is_empty()) => Doing::Background,
-            _ if (self.driven || self.screen) && self.question => Doing::Waiting,
-            _ if self.driven || self.screen => Doing::Finished,
-            _ => Doing::Ended,
+        activity::doing(self.seen())
+    }
+
+    fn seen(&self) -> Seen {
+        if self.nitty.state() == State::Closed {
+            return Seen::Closed;
         }
+        let jobs = self.live.as_ref().is_some_and(|l| !l.jobs.is_empty());
+        match (&self.live, self.host) {
+            // What the driver says is newer than `host`.
+            (Some(l), _) if !l.asks.is_empty() => Seen::Driven {
+                phase: Phase::Asks,
+                jobs,
+            },
+            (Some(l), _) if l.busy => Seen::Driven {
+                phase: Phase::Runs,
+                jobs,
+            },
+            (_, Host::Driver { question }) => Seen::Driven {
+                phase: Phase::Over { question },
+                jobs,
+            },
+            (_, Host::Screen(phase)) => Seen::OwnScreen(phase),
+            (_, Host::None) => Seen::NoProcess,
+        }
+    }
+
+    /// It is driven, and in the middle of a turn.
+    fn driven_busy(&self) -> bool {
+        matches!(self.host, Host::Driver { .. }) && self.live.as_ref().is_some_and(|l| l.busy)
+    }
+
+    /// Its harness asks something, in its own screen.
+    fn asks_in_its_screen(&self) -> bool {
+        self.host == Host::Screen(Phase::Asks)
     }
 }
 
@@ -281,7 +313,7 @@ impl Known {
     /// What it waits for an answer to, for the end of its block: a question
     /// whole, with its options; a permission in short.
     fn waits_for(&self) -> Vec<String> {
-        if self.asking {
+        if self.asks_in_its_screen() {
             return vec!["! waits for your answer, in its own screen".into()];
         }
         let what = |a: &Ask| {
@@ -521,18 +553,24 @@ impl Home {
             } else {
                 Self::left(n)
             };
-            let asking = screen && n.file(ASKING).exists();
             let waiting = n.file(WAITING).exists();
             let question =
-                waiting && (driven || screen) && crate::harness::thread::question(&ctx.store.root, n).is_some();
+                (driven || screen) && waiting && crate::harness::thread::question(&ctx.store.root, n).is_some();
+            let host = if driven {
+                Host::Driver { question }
+            } else if !screen {
+                Host::None
+            } else if n.file(ASKING).exists() {
+                Host::Screen(Phase::Asks)
+            } else if waiting {
+                Host::Screen(Phase::Over { question })
+            } else {
+                Host::Screen(Phase::Runs)
+            };
             let k = Known {
                 nitty: n.clone(),
                 base: reader.turns(&ctx.store, n),
-                driven,
-                screen,
-                asking,
-                waiting,
-                question,
+                host,
                 live,
                 stamp,
             };
@@ -781,7 +819,7 @@ impl Home {
         let running = self
             .known
             .iter()
-            .filter(|(id, k)| **id == key.0 || (all && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
+            .filter(|(id, k)| **id == key.0 || (all && k.driven_busy()));
         let mut out: Vec<(NittyId, Request)> = running.map(|(id, _)| (*id, Request::Auto(true))).collect();
         out.push((
             key.0,
@@ -1056,7 +1094,7 @@ impl Home {
         let state = match n.state() {
             State::Proposed => " · ↵ starts it",
             State::Closed => " · closed, writing reopens it",
-            State::Open if k.screen => " · in its own screen",
+            State::Open if matches!(k.host, Host::Screen(_)) => " · in its own screen",
             State::Open if k.doing() == Doing::Asks => " · waits for your answer",
             State::Open if self.busy() => " · running, esc interrupts",
             State::Open => "",
@@ -1176,9 +1214,7 @@ impl Home {
             } else {
                 "all"
             },
-            self.known
-                .iter()
-                .any(|(i, k)| *i != id && k.driven && k.live.as_ref().is_some_and(|l| l.busy)),
+            self.known.iter().any(|(i, k)| *i != id && k.driven_busy()),
         );
         offer(
             format!("  alt+a  yes to {what} in {id}, until its turn ends"),
@@ -1299,11 +1335,14 @@ impl Home {
             }
         }
         // Not in the queue: only its own screen takes the answer.
-        let hidden = self.known.values().any(|k| k.asking && self.app.hidden(k.nitty.id));
+        let hidden = self
+            .known
+            .values()
+            .any(|k| k.asks_in_its_screen() && self.app.hidden(k.nitty.id));
         let own: Vec<String> = self
             .known
             .values()
-            .filter(|k| k.asking)
+            .filter(|k| k.asks_in_its_screen())
             .map(|k| k.nitty.id.to_string())
             .collect();
         if !own.is_empty() {
@@ -1772,11 +1811,7 @@ mod tests {
             Known {
                 nitty: n,
                 base,
-                driven: true,
-                screen: false,
-                asking: false,
-                waiting: false,
-                question: false,
+                host: Host::Driver { question: false },
                 live: Some(live),
                 stamp: None,
             },
@@ -1860,7 +1895,7 @@ mod tests {
         assert!(screen(&mut h).contains("In background: Run the tests · "));
         let k = h.known.get_mut(&NittyId(1)).unwrap();
         // The last reply ended with a question: the jobs still come first.
-        (k.waiting, k.question) = (true, true);
+        k.host = Host::Driver { question: true };
         assert_eq!(k.doing(), Doing::Background);
         k.live.as_mut().unwrap().busy = true;
         assert_eq!(k.doing(), Doing::Running);
@@ -1875,7 +1910,7 @@ mod tests {
         assert_eq!(k.doing(), Doing::Waiting);
         // What a process that was killed left behind.
         k.live.as_mut().unwrap().jobs = vec![job("a", 1)];
-        k.driven = false;
+        k.host = Host::None;
         assert_eq!(k.doing(), Doing::Ended);
     }
 
@@ -2259,11 +2294,7 @@ mod tests {
                 Known {
                     nitty: n,
                     base,
-                    driven: true,
-                    screen: false,
-                    asking: false,
-                    waiting: true,
-                    question: id == 2,
+                    host: Host::Driver { question: id == 2 },
                     live: Some(Live::default()),
                     stamp: None,
                 },
