@@ -18,7 +18,7 @@ use crate::headless::{self, CONFIRM, Told};
 use crate::run::{self, Ctx};
 use crate::search::{self, Doc, Field, Hit};
 use crate::timeline::cut;
-use crate::topics::Topics;
+use crate::topics::{Id, Topics};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -86,7 +86,7 @@ pub struct Item {
     /// The numbers for the status bar and the sidebar's foot.
     pub stats: crate::stats::Row,
     /// The topic its top-level nitty is in: its id and title.
-    pub topic: Option<(u32, String)>,
+    pub topic: Option<(Id, String)>,
     /// Its conversation: the id of the first chat of it.
     pub flow: u32,
 }
@@ -230,7 +230,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let flows = crate::flow::Flows::new(&all);
     let topic_of = |n: &crate::nitty::Nitty| {
         let top = n.ancestors.first().copied().unwrap_or(n.id);
-        topics.of(top).map(|c| (c.id, crate::topics::Topics::title(c, &all)))
+        topics.of(top).map(|c| (c.id.clone(), crate::topics::Topics::title(c, &all)))
     };
     Ok(all
         .iter()
@@ -348,7 +348,7 @@ pub enum Action {
     Move { id: u32, to: String },
     /// Moves a chat or a reply under another one; to the top without one.
     MoveUnder { id: u32, parent: Option<u32> },
-    Rename { topic: u32, title: String },
+    Rename { topic: Id, title: String },
     /// Shows or hides the map above the timeline.
     Map,
     /// Reads the texts and opens the search input.
@@ -366,10 +366,10 @@ pub enum Action {
 }
 
 /// What the input being typed is for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
     Move(u32),
-    Rename(u32),
+    Rename(Id),
     Search,
 }
 
@@ -1033,16 +1033,16 @@ fn load_topics(ctx: &Ctx) -> Result<(Vec<crate::nitty::Nitty>, Topics)> {
     crate::topics::load_synced(&ctx.store, above)
 }
 
-/// The topic typed: its number, else the first whose title holds the text,
+/// The topic typed: its number or shared name, else the first whose title holds the text,
 /// ignoring case.
-pub fn find_topic(topics: &Topics, all: &[crate::nitty::Nitty], text: &str) -> Option<u32> {
-    if let Some(c) = text.parse().ok().and_then(|id| topics.get(id)) {
-        return Some(c.id);
+pub fn find_topic(topics: &Topics, all: &[crate::nitty::Nitty], text: &str) -> Option<Id> {
+    if let Some(c) = text.parse().ok().and_then(|id| topics.get(&id)) {
+        return Some(c.id.clone());
     }
     let text = text.to_lowercase();
     let holds = |c: &&crate::topics::Topic| Topics::title(c, all).to_lowercase();
     let exact = topics.list.iter().find(|c| holds(c) == text);
-    exact.or_else(|| topics.list.iter().find(|c| holds(c).contains(&text))).map(|c| c.id)
+    exact.or_else(|| topics.list.iter().find(|c| holds(c).contains(&text))).map(|c| c.id.clone())
 }
 
 /// Does what a key asked for.
@@ -1086,7 +1086,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             };
             let now = topics.move_to(id, named)?;
             topics.save(&ctx.store)?;
-            if let Some(c) = topics.get(now) {
+            if let Some(c) = topics.get(&now) {
                 app.status = went(id, &Topics::title(c, &all));
             }
         }
@@ -1099,8 +1099,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Rename { topic, title } => {
             let (_, mut topics) = load_topics(ctx)?;
-            topics.rename(topic, &title)?;
-            topics.save(&ctx.store)?;
+            topics.rename(&ctx.store, &topic, &title)?;
         }
         Action::Map => {
             app.map = crate::map::toggle(&ctx.store)?;
@@ -1703,7 +1702,7 @@ mod tests {
         assert_eq!(app.key(key('n'), &[], t), Action::Compose { other: false });
         let mut rows = vec![item(1, None, 1, State::Open, 0)];
         rows[0].shown = true;
-        rows[0].topic = Some((1, "rust".into()));
+        rows[0].topic = Some((Id::Local(1), "rust".into()));
         app.settle(&rows);
         assert_eq!((app.cursor, app.status.as_str()), (Some(1), "1 → # rust"));
         assert_eq!(app.key(key('N'), &rows, t), Action::None, "there is no new topic by hand");
@@ -1714,7 +1713,7 @@ mod tests {
     #[test]
     fn m_moves_a_chat_and_t_renames_its_topic() {
         let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
-        rows[0].topic = Some((3, "rust".into()));
+        rows[0].topic = Some((Id::Local(3), "rust".into()));
         let t = Instant::now();
         let mut app = App { cursor: Some(1), ..App::default() };
         app.key(key('m'), &rows, t);
@@ -1724,7 +1723,7 @@ mod tests {
         app.key(key('t'), &rows, t);
         assert_eq!(app.input.as_ref().unwrap().text, "rust");
         app.key(key('y'), &rows, t);
-        assert_eq!(app.key(enter(), &rows, t), Action::Rename { topic: 3, title: "rusty".into() });
+        assert_eq!(app.key(enter(), &rows, t), Action::Rename { topic: Id::Local(3), title: "rusty".into() });
         app.cursor = Some(2);
         app.key(key('m'), &rows, t);
         assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
@@ -1885,7 +1884,7 @@ mod tests {
     #[test]
     fn renders_the_open_chats_then_the_closed_ones() {
         let mut rows = vec![item(1, None, 1, State::Closed, 1), item(2, Some(1), 2, State::Open, 3), item(3, None, 1, State::Proposed, 2)];
-        rows[0].topic = Some((1, "rust".into()));
+        rows[0].topic = Some((Id::Local(1), "rust".into()));
         (rows[1].shown, rows[1].usage) = (true, Some(12));
         let mut app = App { cursor: Some(2), focused: true, ..App::default() };
         let mut term = Terminal::new(TestBackend::new(30, 18)).unwrap();

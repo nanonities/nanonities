@@ -61,7 +61,7 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
         });
         (group, [n.ancestors.as_slice(), &[n.id]].concat())
     });
-    let mut last: Option<u32> = None;
+    let mut last: Option<&crate::topics::Id> = None;
     sorted
         .iter()
         .map(|n| {
@@ -69,8 +69,8 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
             let (mut crumb, heading) = match in_topic {
                 Some((_, c)) => {
                     let title = Topics::title(c, all);
-                    let first = last != Some(c.id);
-                    last = Some(c.id);
+                    let first = last != Some(&c.id);
+                    last = Some(&c.id);
                     let mut crumb = format!("# {title}");
                     for id in n.ancestors.iter().copied().chain([n.id]) {
                         crumb.push_str(&format!(" › {id}"));
@@ -307,8 +307,8 @@ mod tests {
         store.create(Some(1), "errors", "").unwrap();
         let mut ch = Topics::default();
         ch.list = vec![
-            crate::topics::Topic { id: 1, title: None, nitties: vec![1, 3] },
-            crate::topics::Topic { id: 2, title: Some("Food".into()), nitties: vec![2] },
+            crate::topics::Topic { id: crate::topics::Id::Local(1), title: None, nitties: vec![1, 3] },
+            crate::topics::Topic { id: crate::topics::Id::Local(2), title: Some("Food".into()), nitties: vec![2] },
         ];
         let rows = rows(&store.all().unwrap(), Some(&ch));
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 4, 3, 2]);

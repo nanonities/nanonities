@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
+use nanonities::topics::Id;
 use nanonities::classify::Verdict;
 use nanonities::config::Layer;
 use nanonities::nitty::{RETURN, State, Store};
@@ -190,12 +191,16 @@ enum ApprovalsCmd {
 
 #[derive(Subcommand)]
 enum TopicCmd {
-    /// Each topic: its id, its title, its top-level nitties.
+    /// Each topic: its id (a number, or a shared topic's name), its title, its top-level nitties.
     List,
     /// Moves a top-level nitty into another topic, or into a new one.
-    Move { nitty: u32, to: Option<u32> },
-    /// Renames a topic; an empty title goes back to its first nitty's.
-    Rename { topic: u32, title: Vec<String> },
+    Move { nitty: u32, to: Option<Id> },
+    /// Renames a topic; an empty title goes back to its first nitty's, or
+    /// to a shared topic's name. The id stays.
+    Rename { topic: Id, title: Vec<String> },
+    /// Turns a local topic, by its number, into a shared one: a folder in
+    /// git, `nanonities/topics/<name>/`, which every clone sees.
+    Share { topic: u32, name: String },
 }
 
 #[derive(serde::Deserialize)]
@@ -442,8 +447,11 @@ fn main() -> Result<()> {
                     println!("{nitty} is in topic {to}");
                 }
                 TopicCmd::Rename { topic, title } => {
-                    ch.rename(topic, &title.join(" "))?;
-                    ch.save(&ctx.store)?;
+                    ch.rename(&ctx.store, &topic, &title.join(" "))?;
+                }
+                TopicCmd::Share { topic, name } => {
+                    let id = nanonities::topics::share(&ctx.store, topic, &name)?;
+                    println!("topic {topic} is now {id}: {}", nanonities::topics::agents_rel(&id).display());
                 }
             }
         }
