@@ -120,8 +120,8 @@ impl Editor {
                 .position(|c| *c == '\n')
                 .map_or(self.text.len(), |i| start + i);
             let mut rest: Vec<(char, usize)> = Vec::new();
-            for i in start..end {
-                match self.text[i] {
+            for (i, c) in self.text.iter().enumerate().take(end).skip(start) {
+                match *c {
                     '\t' => rest.extend([(' ', i); 4]),
                     c => rest.push((c, i)),
                 }
