@@ -22,7 +22,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 const HOST: &str = "github.com";
-const REPO: &str = "humanetes-com/nanonities";
+const REPO: &str = "nanonities/nanonities";
 
 /// The draft, in the chat's folder, or in `.nanonities/` for a new prompt.
 pub const DRAFT: &str = "feedback.md";
@@ -637,13 +637,13 @@ mod tests {
     fn what_is_sent_is_what_was_shown() {
         let (dir, mut p) = popup(true, "Add a --dark flag\n\nWith $(id) and `x` \"y\"");
         let shown = text_of(&p, 200);
-        assert_eq!(shown[..2], ["A public issue on github.com/humanetes-com/nanonities", "Account: ada, with gh"]);
+        assert_eq!(shown[..2], ["A public issue on github.com/nanonities/nanonities", "Account: ada, with gh"]);
         assert!(!shown.concat().contains("secret-token"));
         p.send().unwrap();
         let (title, body) = (shown[3].clone(), shown[5..].join("\n"));
         assert_eq!(title, "Add a --dark flag");
         assert!(body.contains("With $(id) and `x` \"y\"") && body.ends_with(FOOT), "{body}");
-        let want = ["issue", "create", "--repo", "github.com/humanetes-com/nanonities", "--title", &title, "--body", &body, ""].join("\0");
+        let want = ["issue", "create", "--repo", "github.com/nanonities/nanonities", "--title", &title, "--body", &body, ""].join("\0");
         assert_eq!(has(&dir, "sent").unwrap(), want);
         assert_eq!(p.page, Page::Done("Sent: https://github.com/i/1".into()));
         assert!(has(&dir, DRAFT).is_none() && has(&dir, "opened").is_none());
@@ -695,7 +695,7 @@ mod tests {
         p.send().unwrap();
         let url = has(&dir, "opened").unwrap();
         let d = p.draft.clone().unwrap();
-        assert_eq!(url, format!("https://github.com/humanetes-com/nanonities/issues/new?title={}&body={}", encode(&d.title), encode(&d.body)));
+        assert_eq!(url, format!("https://github.com/nanonities/nanonities/issues/new?title={}&body={}", encode(&d.title), encode(&d.body)));
         assert!(url.contains("title=Gr%C3%B6%C3%9Fe%20%26%20more%3F&body=Gr"));
         assert!(has(&dir, "sent").is_none() && has(&dir, DRAFT).is_none() && has(&dir, OLD).is_some());
         // Without any `gh`, and too long for an address.
