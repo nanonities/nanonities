@@ -73,6 +73,9 @@ pub struct Meta {
     pub title: String,
     pub state: State,
     pub created: String,
+    /// What the chat is for (`kind.rs`); not written for a talk.
+    #[serde(default = "crate::kind::talk", skip_serializing_if = "crate::kind::is_talk")]
+    pub kind: String,
     /// Pinned when the session starts: a session belongs to one harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
@@ -245,6 +248,11 @@ impl Store {
     /// The same, for a chat that came out of chat `from`: it goes on with
     /// that conversation, so what was said there is written down for it.
     pub fn create_from(&self, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>) -> Result<Nitty> {
+        self.create_kind(parent, title, seed, from, crate::kind::TALK)
+    }
+
+    /// The same, of a kind other than a talk.
+    pub fn create_kind(&self, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>, kind: &str) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
         let lock = fs::File::create(self.dir().join("lock"))?;
         lock.lock()?;
@@ -268,6 +276,7 @@ impl Store {
                 title: title.trim().to_string(),
                 state: State::Proposed,
                 created: clock::now(),
+                kind: kind.to_string(),
                 harness: None,
                 llm: None,
                 session: None,
@@ -361,12 +370,28 @@ impl Store {
             n.meta.title,
             n.file(RETURN).display()
         );
+        let kinds: Vec<_> = crate::kind::files(&n.meta.kind).iter().map(|f| self.root.join(f)).filter(|p| p.exists()).collect();
+        if !kinds.is_empty() {
+            out.push_str("Read first, the project's rules for this kind of nitty:\n");
+            for k in kinds {
+                out.push_str(&format!("- {}\n", k.display()));
+            }
+        }
         let mut dir = self.nitties_dir();
         let mut summaries = Vec::new();
+        let mut sections = String::new();
         // The topic's file, then the ancestors' (Shared knowledge point 8).
+        // Only a talk reads the topic's file whole (Closing point 16).
         if let Some(rel) = crate::topics::agents_of(self, n) {
             let path = self.root.join(rel);
-            if path.exists() {
+            let text = if n.meta.kind == crate::kind::TALK { String::new() } else { fs::read_to_string(&path).unwrap_or_default() };
+            let headings = crate::kind::headings(&text);
+            if !headings.is_empty() {
+                sections = format!("The topic's file, {}: read only the sections you need. They start at these lines:\n", path.display());
+                for (line, heading) in headings {
+                    sections.push_str(&format!("- {line}: {heading}\n"));
+                }
+            } else if path.exists() {
                 summaries.push(path);
             }
         }
@@ -383,6 +408,7 @@ impl Store {
                 out.push_str(&format!("- {}\n", s.display()));
             }
         }
+        out.push_str(&sections);
         // Not in the seed, which placement and titles are made from.
         out.push_str(&crate::flow::summary(self, n));
         out.push('\n');
@@ -593,6 +619,55 @@ mod tests {
         let m = store.first_message(&reply);
         let (at_topic, at_parent) = (m.find("topics/7/AGENTS.md\n").unwrap(), m.find("nitties/1/AGENTS.md\n").unwrap());
         assert!(at_topic < at_parent, "the topic's file comes first: {m}");
+    }
+
+    #[test]
+    fn a_chat_is_a_talk_unless_it_says_otherwise() {
+        let (_d, store) = store();
+        let n = store.create(None, "t", "").unwrap();
+        assert_eq!(n.meta.kind, "talk");
+        assert!(!fs::read_to_string(n.file(NITTY)).unwrap().contains("kind"), "as before kinds");
+        assert_eq!(store.get(n.id).unwrap().meta.kind, "talk");
+        let n = store.create_kind(None, "t", "", None, "docs").unwrap();
+        store.start(n.id, "S", "pi", None).unwrap();
+        assert_eq!(store.get(n.id).unwrap().meta.kind, "docs");
+    }
+
+    #[test]
+    fn the_first_message_gives_each_kind_its_files() {
+        let (_d, store) = store();
+        let of = |kind| store.create_kind(None, kind, "Do it.", None, kind).unwrap();
+        let (talk, task, docs) = (of("talk"), of("task"), of("docs"));
+        for n in [&talk, &task, &docs] {
+            assert_eq!(store.first_message(n).lines().count(), 4, "nothing to read");
+        }
+        let mut t = crate::topics::Topics::default();
+        t.list.push(crate::topics::Topic { id: 7, title: None, nitties: vec![1, 2, 3] });
+        t.save(&store).unwrap();
+        let topic = store.root.join("nanonities/topics/7/AGENTS.md");
+        fs::create_dir_all(topic.parent().unwrap()).unwrap();
+        fs::write(&topic, "# All\n\ntext\n\n## Build\n").unwrap();
+        let sections = format!("The topic's file, {}: read only the sections you need. They start at these lines:\n- 1: # All\n- 5: ## Build\n", topic.display());
+        let kinds = store.root.join(crate::kind::DIR);
+        let whole = format!("Read first, the summaries above this nitty:\n- {}\n", topic.display());
+        assert!(store.first_message(&talk).contains(&whole));
+        assert!(store.first_message(&task).contains(&sections), "without kind files");
+        fs::create_dir_all(&kinds).unwrap();
+        for k in ["talk", "task", "docs"] {
+            fs::write(kinds.join(format!("{k}.md")), k).unwrap();
+        }
+        let given = |n: &Nitty| {
+            let m = store.first_message(n);
+            assert_eq!(without_header(&m), "Do it.");
+            let of = |k: &&str| m.contains(&format!("- {}\n", kinds.join(format!("{k}.md")).display()));
+            (["talk", "task", "docs"].into_iter().filter(of).collect::<Vec<_>>(), m.contains(&whole), m.contains(&sections))
+        };
+        assert_eq!(given(&talk), (vec!["talk"], true, false));
+        assert_eq!(given(&task), (vec!["task"], false, true));
+        assert_eq!(given(&docs), (vec!["task", "docs"], false, true));
+        // Without sections there is nothing to choose from.
+        fs::write(&topic, "one line").unwrap();
+        assert_eq!(given(&task), (vec!["task"], true, false));
     }
 
     #[test]

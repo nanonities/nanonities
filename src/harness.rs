@@ -6,7 +6,6 @@ use std::path::Path;
 
 /// The fixed instructions appended to every session's system prompt. The
 /// same text for every nitty, so the prefix can be cached across nitties.
-pub const PROTOCOL: &str = include_str!("protocol.md");
 
 /// How the prompt n8s typed on close used to start, before it collected the
 /// return itself. The timeline still finds it in older transcripts.
@@ -68,7 +67,8 @@ pub struct Launch<'a> {
     /// Resume an existing session rather than start it.
     pub resume: bool,
     pub name: &'a str,
-    /// Fixed text appended to the system prompt, the same for every nitty.
+    /// Fixed text appended to the system prompt, the same for every nitty
+    /// of a kind ([`crate::kind::instructions`]).
     pub protocol: &'a str,
     /// Given to the session as `N8S_NITTY`, for hooks.
     pub nitty: u32,

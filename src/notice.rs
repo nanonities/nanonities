@@ -1,6 +1,7 @@
 //! The notice: a running session learns that a shared file changed.
 //!
-//! A nitty watches the project's `AGENTS.md`, its topic's
+//! A nitty watches the project's `AGENTS.md`, the files of its kind
+//! (`kind.rs`), its topic's
 //! `nanonities/topics/<id>/AGENTS.md` and the `AGENTS.md` of each of its
 //! ancestors (Shared knowledge points 5 and 7): never a sibling's, never
 //! its own. `seen.json`, in the nitty's folder, holds the text of each
@@ -38,6 +39,7 @@ pub const MAX_LINES: usize = 40;
 /// the root first.
 pub fn watched(store: &Store, n: &Nitty) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from(AGENTS)];
+    out.extend(crate::kind::files(&n.meta.kind));
     out.extend(crate::topics::agents_of(store, n));
     let mut dir = store.nitties_dir().strip_prefix(&store.root).map(PathBuf::from).unwrap_or_default();
     for a in &n.ancestors {
@@ -102,14 +104,24 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
         store_seen(n, &now)?;
         return Ok(None);
     };
+    // A chat from before kinds was not given their files: what they hold now
+    // is not news to it, only what changes from here on.
+    let kinds = Path::new(crate::kind::DIR);
+    let not_given = |path: &str| Path::new(path).starts_with(kinds) && !seen.contains_key(path);
     let mut parts = Vec::new();
     for (path, new) in &now {
+        if not_given(path) {
+            continue;
+        }
         let old = seen.get(path).or_else(|| before_move(&seen, path)).map(String::as_str).unwrap_or("");
         if old != new {
             parts.push(file_note(path, old, new));
         }
     }
     if parts.is_empty() {
+        if now.keys().any(|p| not_given(p)) {
+            store_seen(n, &now)?;
+        }
         return Ok(None);
     }
     store_seen(n, &now)?;
@@ -348,6 +360,28 @@ mod tests {
     }
 
     #[test]
+    fn a_chat_watches_the_files_of_its_kind() {
+        let (_d, store) = store();
+        let talk = store.create(None, "t", "").unwrap();
+        let docs = store.create_kind(None, "d", "", None, "docs").unwrap();
+        assert_eq!(watched(&store, &docs)[1..], [PathBuf::from("nanonities/kinds/task.md"), PathBuf::from("nanonities/kinds/docs.md")]);
+        let task = store.root.join("nanonities/kinds/task.md");
+        fs::create_dir_all(task.parent().unwrap()).unwrap();
+        fs::write(&task, "one\n").unwrap();
+        for n in [&talk, &docs] {
+            snapshot(&store, n).unwrap();
+        }
+        fs::write(&task, "one\ntwo\n").unwrap();
+        assert!(take(&store, &docs).unwrap().unwrap().contains("+two"));
+        assert_eq!(take(&store, &talk).unwrap(), None);
+        // Started before kinds: told only of what changes from now on.
+        store_seen(&docs, &Seen::from([(AGENTS.to_string(), String::new())])).unwrap();
+        assert_eq!(take(&store, &docs).unwrap(), None);
+        fs::write(&task, "one\nthree\n").unwrap();
+        assert!(take(&store, &docs).unwrap().unwrap().contains("+three"));
+    }
+
+    #[test]
     fn the_notice_is_given_once_and_only_for_the_files_above() {
         let (_d, store) = store();
         let root = store.root.join(AGENTS);
@@ -360,6 +394,7 @@ mod tests {
             watched(&store, &a2),
             vec![
                 PathBuf::from("AGENTS.md"),
+                PathBuf::from("nanonities/kinds/talk.md"),
                 PathBuf::from(".nanonities/nitties/1/AGENTS.md"),
                 PathBuf::from(".nanonities/nitties/1/2/AGENTS.md"),
             ]
@@ -386,7 +421,7 @@ mod tests {
         let mut ch = crate::topics::Topics::default();
         ch.list.push(crate::topics::Topic { id: 2, title: None, nitties: vec![1] });
         ch.save(&store).unwrap();
-        assert_eq!(watched(&store, &b)[1], PathBuf::from("nanonities/topics/2/AGENTS.md"));
+        assert_eq!(watched(&store, &b)[2], PathBuf::from("nanonities/topics/2/AGENTS.md"));
         let file = store.root.join("nanonities/topics/2/AGENTS.md");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "## n8s\nbuild in worktrees\n").unwrap();

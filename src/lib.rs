@@ -19,6 +19,7 @@ pub mod moves;
 pub mod lock;
 pub mod map;
 pub mod idle;
+pub mod kind;
 pub mod drive;
 pub mod drive_claude;
 pub mod drive_pi;

@@ -64,13 +64,14 @@ pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
 }
 
 /// Closes the nitty and starts the build under it, on the same harness and
-/// model. The build takes the main area only from the chat it came from.
+/// model, as a task or the kind it names. The build takes the main area only from the chat it came from.
 /// Closed first: a build that fails to start is never tried twice, and the
 /// return stays to continue from.
 pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     let n = ctx.store.get(id)?;
     let ret = n.read_return()?.unwrap_or_default();
     let (settled, task) = next(&ret).with_context(|| format!("nitty {id}: no `Next` in its return"))?;
+    let (kind, task) = crate::kind::of_task(&ctx.store.root, task);
     let seed = format!(
         "The user said yes to building what nitty {id} \"{}\" settled. Its return:\n\n{settled}\n\n{}\n\n{task}",
         n.meta.title,
@@ -80,7 +81,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     // Not told: the conversation goes on in the build.
     run::end(ctx, id)?;
     let title = crate::shift::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
-    let child = ctx.store.create_from(Some(id), &title, &seed, Some(id))?;
+    let child = ctx.store.create_kind(Some(id), &title, &seed, Some(id), &kind)?;
     run::open(ctx, child.id, Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..Layer::default() })?;
     if shown {
         run::show(ctx, child.id, true)?;
