@@ -9,6 +9,7 @@
 //! live is read from tmux each time, never stored.
 
 use crate::domain::keys::Verb;
+use crate::domain::nitty::NittyId;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -61,7 +62,7 @@ pub struct Tmux {
 pub struct Pane {
     pub id: String,
     pub window: String,
-    pub nitty: Option<u32>,
+    pub nitty: Option<NittyId>,
     pub role: String,
     pub state: String,
     /// When the pane last printed, in seconds since the epoch; 0 when tmux
@@ -240,7 +241,7 @@ impl Tmux {
     }
 
     /// The nitties whose harness is running: id to pane id.
-    pub fn live(&self) -> Result<BTreeMap<u32, String>> {
+    pub fn live(&self) -> Result<BTreeMap<NittyId, String>> {
         Ok(self
             .panes()?
             .into_iter()
@@ -250,7 +251,7 @@ impl Tmux {
     }
 
     /// The nitty's pane, running or not.
-    pub fn pane_of(&self, nitty: u32) -> Result<Option<Pane>> {
+    pub fn pane_of(&self, nitty: NittyId) -> Result<Option<Pane>> {
         Ok(self
             .panes()?
             .into_iter()
@@ -287,11 +288,11 @@ impl Tmux {
             .filter(|p| !p.is_empty() && self.inside())
     }
 
-    /// Repairs what an older n8s left (The composer, point 13): restarts a
-    /// sidebar, a timeline or a home of another build, ends timelines in
-    /// hidden windows, and leaves one pane in the main area; the other
-    /// chats there go to hidden windows, still running. The pane that calls
-    /// is left alone: it cannot restart itself.
+    /// Repairs what an older n8s left: restarts a sidebar, a timeline or a
+    /// home of another build, ends timelines in hidden windows, and leaves
+    /// one pane in the main area; the other chats there go to hidden windows,
+    /// still running. The pane that calls is left alone: it cannot restart
+    /// itself.
     fn tidy(&self, cwd: &str, own: &[(&str, &[String])], env: &[(String, String)]) -> Result<()> {
         let panes = self.panes()?;
         let Some(window) = panes.iter().find(|p| p.role == "sidebar").map(|p| p.window.as_str()) else {
@@ -560,7 +561,6 @@ impl Tmux {
         Ok(())
     }
 
-    /// Sets a pane option.
     pub fn set(&self, pane: &str, key: &str, value: &str) -> Result<()> {
         self.run(&["set-option", "-p", "-t", pane, key, value]).map(drop)
     }

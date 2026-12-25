@@ -134,7 +134,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     assert!(
         common::args(store, id)
             .iter()
-            .any(|a| a == kind::instructions(kind::TALK, true))
+            .any(|a| a == kind::instructions(&kind::Kind::Talk, true))
     );
     fs::write(&file, "# From an agent\n\nMore colours.\n").unwrap();
     shows("More colours.");
@@ -171,5 +171,9 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     )
     .unwrap();
     let (_, spec) = launch::prepare(&ctx, id, Default::default(), None).unwrap();
-    assert!(spec.argv.iter().any(|a| a == kind::instructions(kind::TALK, false)));
+    assert!(
+        spec.argv
+            .iter()
+            .any(|a| a == kind::instructions(&kind::Kind::Talk, false))
+    );
 }

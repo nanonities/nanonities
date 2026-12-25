@@ -2,7 +2,7 @@
 
 use crate::app::ctx::Ctx;
 use crate::app::headless::{CONFIRM, PATIENCE, drives, running, send, stop, takes, wait};
-use crate::app::home_pane::{HOME, Told, home, in_main, show, tell};
+use crate::app::home_pane::{self, HOME, Report, home, in_main, show};
 use crate::app::run::{self, closed};
 use crate::app::shift;
 use crate::app::target::Target;
@@ -10,6 +10,7 @@ use crate::app::tmux::Pane;
 use crate::domain::classify::Verdict;
 use crate::domain::config::Layer;
 use crate::domain::entry::Entry;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::harness::drive::driven;
 use crate::harness::driver;
@@ -26,7 +27,7 @@ use std::time::Instant;
 const ASKED: &str = "close-asked";
 
 /// Whether this chat's close was asked for just before. It counts once.
-fn asked(store: &Store, id: u32) -> bool {
+fn asked(store: &Store, id: NittyId) -> bool {
     let path = store.dir().join(ASKED);
     let soon = fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -40,33 +41,31 @@ fn asked(store: &Store, id: u32) -> bool {
 /// the left pane, Alt+Shift+x and the `✕`s. In the middle of a turn it asks to
 /// be called again, from wherever. A closed one only folds, and gives a new
 /// prompt. With `headless` off, each chat has its own screen and closes alone.
-pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
-    let act = || -> Result<Told> {
+pub fn ask_close(ctx: &Ctx, id: NittyId) -> Report {
+    let act = || -> Result<Report> {
         let all = ctx.store.all()?;
         let state = all
             .iter()
             .find(|n| n.id == id)
             .with_context(|| format!("no nitty {id}"))?
-            .meta
-            .state;
+            .state();
         let flows = Flows::new(&all);
         let whole = ctx.launch_settings()?.headless;
-        let goes =
-            |n: &&Nitty| n.meta.state == State::Open && if whole { flows.together(n.id, id) } else { n.id == id };
+        let goes = |n: &&Nitty| n.state() == State::Open && if whole { flows.together(n.id, id) } else { n.id == id };
         let open: Vec<&Nitty> = all.iter().filter(goes).collect();
         let timeline = in_main(ctx)?;
         if open.is_empty() && !(state == State::Closed && timeline) {
-            let told = Told::Note(format!("{id} is not open."));
-            tell(ctx, &told)?;
-            return Ok(told);
+            let report = Report::Note(format!("{id} is not open."));
+            home_pane::report(ctx, &report)?;
+            return Ok(report);
         }
         if !asked(&ctx.store, flows.of(id)) {
             for n in &open {
                 if run::busy(ctx, n)? {
                     fs::write(ctx.store.dir().join(ASKED), flows.of(id).to_string())?;
-                    let told = Told::Running(n.id);
-                    tell(ctx, &told)?;
-                    return Ok(told);
+                    let report = Report::Running(n.id);
+                    home_pane::report(ctx, &report)?;
+                    return Ok(report);
                 }
             }
         }
@@ -76,12 +75,12 @@ pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
         if timeline {
             closed(ctx, id)?;
         }
-        Ok(Told::Closed(id))
+        Ok(Report::Closed(id))
     };
     act().unwrap_or_else(|e| {
-        let told = Told::Note(format!("{e:#}"));
-        let _ = tell(ctx, &told);
-        told
+        let report = Report::Note(format!("{e:#}"));
+        let _ = home_pane::report(ctx, &report);
+        report
     })
 }
 
@@ -91,16 +90,16 @@ pub enum Sent {
     /// It went to the chat.
     Here,
     /// A new subject, or several: it waits a second, then opens a chat.
-    Cut,
+    NewSubject,
     /// Over budget: the chat writes a handoff first.
     Budget,
     /// A new prompt with several subjects: it waits a second, then opens a
     /// chat for each.
     Split,
     /// It opened this chat.
-    New(u32),
+    New(NittyId),
     /// The chat's harness has its own screen, with the line typed in it.
-    Screen(u32),
+    Screen(NittyId),
     /// It was `/feedback`: its popup opens.
     Feedback,
 }
@@ -115,10 +114,9 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
     let id = match t {
         Target::Chat(id) => id,
         Target::New { other } => {
-            let harness = match (other, ctx.default_harness()?.as_str()) {
-                (false, _) => None,
-                (true, "claude") => Some("pi".to_string()),
-                (true, _) => Some("claude".to_string()),
+            let harness = match other {
+                true => Some(ctx.default_harness()?.other()),
+                false => None,
             };
             return Ok(shift::new_prompt(ctx, text, harness, || {})?.map_or(Sent::Split, Sent::New));
         }
@@ -129,7 +127,7 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
         ctx.tmux.paste(&pane, text)?;
         return Ok(Sent::Screen(id));
     }
-    if n.meta.state != State::Proposed && driver::command(text).is_none() {
+    if n.state() != State::Proposed && driver::command(text).is_none() {
         if shift::waiting(&ctx.store, id) {
             bail!("the line before this one still waits for its new chat");
         }
@@ -145,11 +143,11 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
             Verdict::Same => {}
             Verdict::Shift => {
                 shift::offer(&ctx.store, id, text)?;
-                return Ok(Sent::Cut);
+                return Ok(Sent::NewSubject);
             }
             Verdict::Split(plan) => {
                 shift::offer_split(&ctx.store, id, text, &plan)?;
-                return Ok(Sent::Cut);
+                return Ok(Sent::NewSubject);
             }
             Verdict::Budget => {
                 shift::offer_budget(&ctx.store, id, text)?;
@@ -175,7 +173,7 @@ pub enum Toggled {
 /// Alt+Shift+r: from the timeline to the harness's own screen of chat `id`,
 /// and back. The session ends in one and resumes in the other; one without a
 /// driver only goes out of view. A turn is cut only if `now`.
-pub fn toggle(ctx: &Ctx, id: Option<u32>, now: bool) -> Result<Toggled> {
+pub fn toggle(ctx: &Ctx, id: Option<NittyId>, now: bool) -> Result<Toggled> {
     let ws = run::workspace(ctx)?;
     if !ctx.launch_settings()?.headless {
         return Ok(Toggled::Off);
@@ -266,12 +264,12 @@ mod tests {
                 .set_modified(std::time::SystemTime::now() - ago)
                 .unwrap();
         };
-        assert!(!asked(&store, 7));
+        assert!(!asked(&store, NittyId(7)));
         ask(Duration::ZERO);
-        assert!(asked(&store, 7) && !asked(&store, 7));
+        assert!(asked(&store, NittyId(7)) && !asked(&store, NittyId(7)));
         ask(Duration::ZERO);
-        assert!(!asked(&store, 8));
+        assert!(!asked(&store, NittyId(8)));
         ask(CONFIRM);
-        assert!(!asked(&store, 7));
+        assert!(!asked(&store, NittyId(7)));
     }
 }

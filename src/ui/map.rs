@@ -1,14 +1,15 @@
-//! The map: which chat came out of which, in a band above the conversation
-//! (UI point 21). A lane runs left to right in time: a chat, then the first
-//! one that came out of it, and so on; what else came out of a chat drops to
-//! a lane of its own below. No ids: a click opens a chat.
+//! The map: which chat came out of which, in a band above the conversation. A
+//! lane runs left to right in time: a chat, then the first one that came out
+//! of it, and so on; what else came out of a chat drops to a lane of its own
+//! below. No ids: a click opens a chat.
 //!
 //! A lane too long for the window keeps its newest end, after `‹ 12 earlier`.
 //! One that would start too far to the right starts anew on the left, after
 //! the title of the chat it came out of.
 
 use crate::domain::activity::Doing;
-use crate::domain::text::{cut, wide};
+use crate::domain::nitty::NittyId;
+use crate::domain::text::{truncate, wide};
 use crate::ui::band::{self, HEIGHT};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
@@ -29,10 +30,10 @@ const LANE: usize = 30;
 /// A chat, as the map needs it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Node {
-    pub id: u32,
+    pub id: NittyId,
     pub title: String,
     /// The chat it came out of: always an older one.
-    pub up: Option<u32>,
+    pub up: Option<NittyId>,
     /// When the user last wrote in it.
     pub wrote: u64,
 }
@@ -44,9 +45,9 @@ struct Slot {
     mark: String,
     text: String,
     /// What a click opens.
-    id: u32,
+    id: NittyId,
     /// The chats it stands for.
-    holds: Vec<u32>,
+    holds: Vec<NittyId>,
     /// Not a chat of this lane.
     aside: bool,
 }
@@ -67,18 +68,18 @@ struct Lanes {
 }
 
 /// A chat, and those that came out of it, oldest first.
-type Kids = BTreeMap<u32, Vec<u32>>;
+type Kids = BTreeMap<NittyId, Vec<NittyId>>;
 
 impl Lanes {
     /// The trees, the one written in last on top.
-    fn new(nodes: &[Node], mark: &dyn Fn(u32) -> &'static str, width: usize) -> Lanes {
+    fn new(nodes: &[Node], mark: &dyn Fn(NittyId) -> &'static str, width: usize) -> Lanes {
         let mut out = Lanes {
             width,
             ..Lanes::default()
         };
-        let by_id: BTreeMap<u32, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
+        let by_id: BTreeMap<NittyId, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
         let (mut kids, mut roots) = (Kids::new(), Vec::new());
-        let mut newest: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut newest: BTreeMap<NittyId, u64> = BTreeMap::new();
         // What came out of a chat has the higher id: it is counted first.
         for n in by_id.values().rev() {
             let at = newest.get(&n.id).copied().unwrap_or(0).max(n.wrote);
@@ -106,19 +107,19 @@ impl Lanes {
     #[allow(clippy::too_many_arguments)]
     fn lane(
         &mut self,
-        by_id: &BTreeMap<u32, &Node>,
+        by_id: &BTreeMap<NittyId, &Node>,
         kids: &Kids,
-        mark: &dyn Fn(u32) -> &'static str,
-        start: u32,
+        mark: &dyn Fn(NittyId) -> &'static str,
+        start: NittyId,
         x: usize,
-        from: Option<u32>,
-        later: &mut VecDeque<(u32, Option<u32>)>,
+        from: Option<NittyId>,
+        later: &mut VecDeque<(NittyId, Option<NittyId>)>,
     ) {
         let row = self.rows;
         self.rows += 1;
-        let of = |id: u32| kids.get(&id).map_or(&[][..], Vec::as_slice);
-        let chain: Vec<u32> = std::iter::successors(Some(start), |id| of(*id).first().copied()).collect();
-        let back = |id: u32, text: String, holds: Vec<u32>| Slot {
+        let of = |id: NittyId| kids.get(&id).map_or(&[][..], Vec::as_slice);
+        let chain: Vec<NittyId> = std::iter::successors(Some(start), |id| of(*id).first().copied()).collect();
+        let back = |id: NittyId, text: String, holds: Vec<NittyId>| Slot {
             x: 0,
             row,
             mark: "‹".into(),
@@ -128,7 +129,7 @@ impl Lanes {
             aside: true,
         };
         let slots = |gone: usize, most: usize| {
-            let title = |id: u32| cut(&by_id[&id].title, most);
+            let title = |id: NittyId| truncate(&by_id[&id].title, most);
             let mut out: Vec<Slot> = from.iter().map(|f| back(*f, title(*f), Vec::new())).collect();
             if gone > 0 {
                 out.push(back(chain[gone - 1], format!("{gone} earlier"), chain[..gone].to_vec()));
@@ -162,13 +163,13 @@ impl Lanes {
             .unwrap_or(chain.len() - 1);
         let mut slots = slots(gone, most);
         if let Some(last) = slots.last_mut() {
-            last.text = cut(&last.text, self.width.saturating_sub(last.x + 2));
+            last.text = truncate(&last.text, self.width.saturating_sub(last.x + 2));
         }
         for pair in slots.windows(2) {
             self.lines.push((pair[0].end() + 1, row, "───"));
             self.lead(&pair[1]);
         }
-        let hanging: Vec<(usize, Vec<(u32, u32)>)> = slots
+        let hanging: Vec<(usize, Vec<(NittyId, NittyId)>)> = slots
             .iter()
             .rev()
             .map(|s| {
@@ -228,9 +229,9 @@ pub struct Map {
     /// The first lane on screen.
     top: usize,
     /// The chat last scrolled to.
-    at: Option<u32>,
+    at: Option<NittyId>,
     area: Rect,
-    hits: Vec<(Rect, u32)>,
+    hits: Vec<(Rect, NittyId)>,
 }
 
 impl Map {
@@ -245,7 +246,7 @@ impl Map {
     }
 
     /// The chat a click there opens.
-    pub fn click(&self, x: u16, y: u16) -> Option<u32> {
+    pub fn click(&self, x: u16, y: u16) -> Option<NittyId> {
         self.hits.iter().find(|(r, _)| r.contains((x, y).into())).map(|h| h.1)
     }
 
@@ -256,7 +257,7 @@ impl Map {
 
     /// Draws the band at the top of `area` and gives back the rest. `open` is
     /// the chat shown below.
-    pub fn draw(&mut self, f: &mut Frame, area: Rect, doing: &dyn Fn(u32) -> Doing, open: Option<u32>) -> Rect {
+    pub fn draw(&mut self, f: &mut Frame, area: Rect, doing: &dyn Fn(NittyId) -> Doing, open: Option<NittyId>) -> Rect {
         self.hits.clear();
         self.area = Rect::default();
         if !self.on || !band::fits(area) {
@@ -359,24 +360,24 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    fn node(id: u32, up: u32, title: &str) -> Node {
+    fn node(id: NittyId, up: NittyId, title: &str) -> Node {
         Node {
             id,
             title: title.into(),
-            up: (up > 0).then_some(up),
-            wrote: u64::from(id),
+            up: (up > NittyId(0)).then_some(up),
+            wrote: u64::from(id.0),
         }
     }
 
-    fn doing(id: u32) -> Doing {
+    fn doing(id: NittyId) -> Doing {
         match id {
-            1 | 2 => Doing::Closed,
-            4 => Doing::Running,
+            NittyId(1) | NittyId(2) => Doing::Closed,
+            NittyId(4) => Doing::Running,
             _ => Doing::Finished,
         }
     }
 
-    fn draw(m: &mut Map, width: u16, height: u16, open: Option<u32>) -> (Vec<String>, Rect) {
+    fn draw(m: &mut Map, width: u16, height: u16, open: Option<NittyId>) -> (Vec<String>, Rect) {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         let mut rest = Rect::default();
         term.draw(|f| rest = m.draw(f, f.area(), &doing, open)).unwrap();
@@ -398,13 +399,13 @@ mod tests {
     #[test]
     fn a_lane_runs_right_and_a_branch_drops() {
         let nodes = vec![
-            node(1, 0, "one"),
-            node(2, 1, "two"),
-            node(3, 1, "three"),
-            node(4, 2, "four"),
-            node(5, 2, "five"),
-            node(6, 1, "six"),
-            node(7, 0, "seven"),
+            node(NittyId(1), NittyId(0), "one"),
+            node(NittyId(2), NittyId(1), "two"),
+            node(NittyId(3), NittyId(1), "three"),
+            node(NittyId(4), NittyId(2), "four"),
+            node(NittyId(5), NittyId(2), "five"),
+            node(NittyId(6), NittyId(1), "six"),
+            node(NittyId(7), NittyId(0), "seven"),
         ];
         let mut m = Map {
             on: true,
@@ -432,7 +433,7 @@ mod tests {
         assert_eq!((rest.y, rest.height), (7, 33));
         assert_eq!(
             (m.click(14, 2), m.click(24, 3), m.click(8, 3), m.click(60, 2)),
-            (Some(2), Some(5), None, None)
+            (Some(NittyId(2)), Some(NittyId(5)), None, None)
         );
         // Too low, or off: the conversation has it all.
         assert_eq!(draw(&mut m, 70, HEIGHT + band::REST - 1, None).1.y, 0);
@@ -444,16 +445,16 @@ mod tests {
     #[test]
     fn a_long_lane_keeps_its_newest_end() {
         let mut nodes: Vec<Node> = (1..=12)
-            .map(|id| node(id, id - 1, &format!("chat number {id}")))
+            .map(|id| node(NittyId(id), NittyId(id - 1), &format!("chat number {id}")))
             .collect();
-        nodes.push(node(13, 2, "a branch"));
-        nodes.push(node(14, 11, "a late one"));
+        nodes.push(node(NittyId(13), NittyId(2), "a branch"));
+        nodes.push(node(NittyId(14), NittyId(11), "a late one"));
         let mut m = Map {
             on: true,
             nodes,
             ..Map::default()
         };
-        let (s, _) = draw(&mut m, 62, 40, Some(3));
+        let (s, _) = draw(&mut m, 62, 40, Some(NittyId(3)));
         let all = s.join("\n");
         assert!(
             s[1].starts_with("‹ 10 earlier ─┬─ ✓ chat number 11 ─") && s[1].ends_with("✓ chat number 12"),
@@ -467,10 +468,10 @@ mod tests {
             s[3].starts_with("‹ chat number 11 ─── ✓ a late one"),
             "no room on the right: {all}"
         );
-        assert_eq!(m.click(3, 1), Some(10), "one step back");
+        assert_eq!(m.click(3, 1), Some(NittyId(10)), "one step back");
         // Never past the edge, whatever the width.
         for width in 1..60 {
-            draw(&mut m, width, 40, Some(12));
+            draw(&mut m, width, 40, Some(NittyId(12)));
         }
     }
 
@@ -479,7 +480,7 @@ mod tests {
         let long = "a title of more than forty-eight columns, which is a lot";
         let mut m = Map {
             on: true,
-            nodes: vec![node(3, 0, long), node(4, 3, long)],
+            nodes: vec![node(NittyId(3), NittyId(0), long), node(NittyId(4), NittyId(3), long)],
             ..Map::default()
         };
         let mut cuts = |width| {
@@ -496,7 +497,9 @@ mod tests {
 
     #[test]
     fn it_scrolls_and_goes_to_the_open_chat() {
-        let nodes = (1..=30).map(|id| node(id, 0, &format!("chat {id}"))).collect();
+        let nodes = (1..=30)
+            .map(|id| node(NittyId(id), NittyId(0), &format!("chat {id}")))
+            .collect();
         let mut m = Map {
             on: true,
             nodes,
@@ -510,10 +513,10 @@ mod tests {
         assert_eq!(rest.y, HEIGHT);
         m.scroll(100);
         assert!(draw(&mut m, 60, 40, None).0[10].contains("chat 1"));
-        assert!(draw(&mut m, 60, 40, Some(25)).0[1].contains("chat 25"));
+        assert!(draw(&mut m, 60, 40, Some(NittyId(25))).0[1].contains("chat 25"));
         m.scroll(3);
         assert!(
-            draw(&mut m, 60, 40, Some(25)).0[1].contains("chat 22"),
+            draw(&mut m, 60, 40, Some(NittyId(25))).0[1].contains("chat 22"),
             "it does not jump back"
         );
     }

@@ -18,13 +18,13 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
     Ok(path)
 }
 
-/// The claude hook's settings, given with `--settings`: `n8s
-/// claude-submit` on every prompt, `n8s claude-stop` at the end of every
-/// turn, `n8s claude-ask` when it asks the user, `n8s claude-gate` before
-/// every shell command, `n8s edited` after every file edit, and the relay's
-/// `n8s claude-before` and `n8s claude-after` around every tool. `connectors` off, the claude.ai
-/// ones are not loaded. Written at each launch, since the path of the
-/// binary may change.
+/// The claude hook's settings, given with `--settings`: `n8s claude-submit`
+/// on every prompt, `n8s claude-stop` at the end of every turn,
+/// `n8s claude-ask` when it asks the user, `n8s claude-gate` before every
+/// shell command, `n8s edited` after every file edit, and the relay's
+/// `n8s claude-before` and `n8s claude-after` around every tool. With
+/// `connectors` off, the claude.ai ones are not loaded. Written at each
+/// launch, since the path of the binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
     let exe = sh_quote(&exe.display().to_string());

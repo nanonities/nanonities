@@ -1,11 +1,12 @@
-//! What an older n8s left in the workspace is repaired when it is opened
-//! (The composer, point 13), on a private tmux server.
+//! What an older n8s left in the workspace is repaired when it is opened, on
+//! a private tmux server.
 
 mod common;
 
 use common::{Env, wait_for};
 use nanonities::app::run;
 use nanonities::app::tmux::{BUILD, Pane, ROLE, build_of};
+use nanonities::domain::nitty::NittyId;
 use std::process::Command;
 
 fn tmux(env: &Env, args: &[&str]) -> String {
@@ -90,10 +91,10 @@ fn panes_of_an_older_build_are_repaired() {
     // them, and a timeline forgotten in a hidden window.
     for (id, title) in [(1, "one"), (2, "two")] {
         ctx.store.create(None, title, title).unwrap();
-        run::open(ctx, id, Default::default()).unwrap();
-        wait_for("the fake", || !common::args(&ctx.store, id).is_empty());
+        run::open(ctx, NittyId(id), Default::default()).unwrap();
+        wait_for("the fake", || !common::args(&ctx.store, NittyId(id)).is_empty());
     }
-    let [one, two] = [1, 2].map(|id| t.pane_of(id).unwrap().unwrap());
+    let [one, two] = [1, 2].map(|id| t.pane_of(NittyId(id)).unwrap().unwrap());
     t.show(&one.id, true).unwrap();
     tmux(
         &env,
@@ -122,7 +123,10 @@ fn panes_of_an_older_build_are_repaired() {
     assert_ne!(moved.window, ws.window);
     // Never a chat's pane: both sessions still run, in the same process.
     assert_eq!((pid(&env, &one.id), moved.pid), (one.pid, two.pid));
-    assert_eq!(t.live().unwrap().keys().copied().collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(
+        t.live().unwrap().keys().copied().collect::<Vec<_>>(),
+        [NittyId(1), NittyId(2)]
+    );
     let here = t.panes().unwrap().into_iter().filter(|p| p.window == ws.window).count();
     assert_eq!(here, 3, "the sidebar, the timeline and one chat");
     assert_eq!(run::workspace(ctx).unwrap(), now, "nothing left to do");

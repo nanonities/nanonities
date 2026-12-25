@@ -1,9 +1,10 @@
-//! The statistics: how much was sent and read again, in the map's band (UI
-//! points 22 to 24). A bar graph on top, the figures below it by scrolling. A
-//! click on the left pane's foot opens and closes it (`sidebar.rs`).
+//! The statistics: how much was sent and read again, in the map's band. A bar
+//! graph on top, the figures below it by scrolling. A click on the left
+//! pane's foot opens and closes it (`sidebar.rs`).
 
 use crate::domain::clock;
-use crate::domain::text::{cut, wide, wrap};
+use crate::domain::nitty::NittyId;
+use crate::domain::text::{truncate, wide, wrap};
 use crate::harness::usage::{Sent, Usage, tokens};
 use crate::ui::band::{self, HEIGHT};
 use crate::ui::stats;
@@ -25,7 +26,7 @@ const MOST: usize = 5;
 /// A chat that has numbers.
 #[derive(Debug, Clone)]
 pub struct Counted {
-    pub id: u32,
+    pub id: NittyId,
     pub title: String,
     pub usage: Usage,
 }
@@ -69,7 +70,7 @@ impl Show {
 }
 
 /// A line of the box, and the chat a click on it opens.
-type Row = (Line<'static>, Option<u32>);
+type Row = (Line<'static>, Option<NittyId>);
 
 #[derive(Default)]
 pub struct StatsBox {
@@ -82,7 +83,7 @@ pub struct StatsBox {
     top: usize,
     area: Rect,
     switches: Vec<(Rect, Switch)>,
-    hits: Vec<(Rect, u32)>,
+    hits: Vec<(Rect, NittyId)>,
 }
 
 impl StatsBox {
@@ -111,7 +112,7 @@ impl StatsBox {
     }
 
     /// Turns a switch, and brings its graph in view; else the chat to open.
-    pub fn click(&mut self, x: u16, y: u16) -> Option<u32> {
+    pub fn click(&mut self, x: u16, y: u16) -> Option<NittyId> {
         let at = (x, y).into();
         if let Some((_, switch)) = self.switches.iter().find(|(r, _)| r.contains(at)) {
             match *switch {
@@ -328,7 +329,7 @@ impl StatsBox {
                     says(stats::average(&all)),
                     says(stats::median(&all)),
                     tokens(of(&c.usage)),
-                    cut(&c.title, 40)
+                    truncate(&c.title, 40)
                 ),
             };
             say(name, value, why);
@@ -370,7 +371,7 @@ impl StatsBox {
         for c in most.into_iter().take(MOST) {
             let line = vec![
                 format!("   {:>6}  ", tokens(c.usage.cache_read)).cyan(),
-                cut(&c.title, width.saturating_sub(12)).into(),
+                truncate(&c.title, width.saturating_sub(12)).into(),
             ];
             out.push((line.into(), Some(c.id)));
         }
@@ -413,12 +414,13 @@ fn part(v: u64, top: u64, row: usize) -> char {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::clock::Timestamp;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
     const NOW: &str = "2026-12-22T09:30:00Z";
 
-    fn chat(id: u32, turns: u32, at: &str, read: u64) -> Counted {
+    fn chat(id: NittyId, turns: u32, at: &str, read: u64) -> Counted {
         let sent = Sent {
             cache_read: read,
             context: 60_000,
@@ -431,9 +433,9 @@ mod tests {
             usage: Usage {
                 window: 200_000,
                 turns,
-                peak: 40_000 * u64::from(id),
+                peak: 40_000 * u64::from(id.0),
                 cache_read: read,
-                hours: [(clock::hour(clock::parse(at).unwrap()), sent)].into(),
+                hours: [(clock::hour(Timestamp::at(at).seconds()), sent)].into(),
                 ..Usage::default()
             },
         }
@@ -443,9 +445,9 @@ mod tests {
         StatsBox {
             open: true,
             chats: vec![
-                chat(1, 1, "2026-12-22T08:10:00Z", 4_000_000),
-                chat(2, 2, "2026-12-21T20:00:00Z", 2_000_000),
-                chat(3, 1, "2026-12-08T20:00:00Z", 900_000),
+                chat(NittyId(1), 1, "2026-12-22T08:10:00Z", 4_000_000),
+                chat(NittyId(2), 2, "2026-12-21T20:00:00Z", 2_000_000),
+                chat(NittyId(3), 1, "2026-12-08T20:00:00Z", 900_000),
             ],
             ..StatsBox::default()
         }
@@ -455,7 +457,7 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(width, height)).unwrap();
         term.draw(|f| {
             let area = f.area();
-            b.draw(f, area, clock::parse(NOW).unwrap());
+            b.draw(f, area, Timestamp::at(NOW).seconds());
         })
         .unwrap();
         let buf = term.backend().buffer();
@@ -536,7 +538,7 @@ mod tests {
         assert_eq!(s[8], "     4.0M  Chat 1", "{s:#?}");
         assert_eq!(
             (b.click(20, 8), b.click(20, 9), b.click(20, 7)),
-            (Some(1), Some(2), None)
+            (Some(NittyId(1)), Some(NittyId(2)), None)
         );
         assert_eq!(b.click(20, 11), None);
         assert!(!s[0].contains("more"));

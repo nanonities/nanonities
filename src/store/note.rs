@@ -6,7 +6,7 @@
 use crate::domain::nitty::Nitty;
 use crate::domain::turn::NOTE_MARK;
 use crate::store;
-use anyhow::{Context, Result};
+use crate::store::error::{Error, OnFile, Result};
 use std::fs;
 use std::io::Write;
 
@@ -16,15 +16,18 @@ pub const NOTES: &str = "notes.jsonl";
 /// Adds a note at the end of nitty `n`'s queue.
 pub fn queue(n: &Nitty, text: &str) -> Result<()> {
     let text = text.trim();
-    anyhow::ensure!(!text.is_empty(), "the note is empty");
+    if text.is_empty() {
+        return Err(Error::EmptyNote);
+    }
     let _lock = store::lock(n)?;
     let path = n.file(NOTES);
     let mut f = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(&path)
-        .with_context(|| format!("writing {}", path.display()))?;
-    f.write_all(format!("{}\n", serde_json::to_string(text)?).as_bytes())?;
+        .on("writing", &path)?;
+    f.write_all(format!("{}\n", serde_json::to_string(text)?).as_bytes())
+        .on("writing", &path)?;
     Ok(())
 }
 
@@ -41,14 +44,14 @@ pub fn take(n: &Nitty) -> Result<Option<String>> {
         Ok(t) => t,
         // Another line took them.
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        Err(e) => return Err(e).on("reading", &path),
     };
     let notes: Vec<String> = text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap_or_else(|_| l.to_string()))
         .map(|t: String| format!("{NOTE_MARK} left for this chat with `n8s note`, not part of the line above:\n{t}"))
         .collect();
-    fs::remove_file(&path)?;
+    fs::remove_file(&path).on("removing", &path)?;
     Ok((!notes.is_empty()).then(|| notes.join("\n\n")))
 }
 

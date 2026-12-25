@@ -1,18 +1,16 @@
 //! Configuration in layers: global, project, nitty, command line.
 //! A later layer overrides an earlier one, key by key.
 
+use crate::domain::harness::Harness;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The harness used when no layer names one.
-pub const DEFAULT_HARNESS: &str = "pi";
 pub const DEFAULT_FOCUS_KEY: &str = "M-s";
 /// Names the global layer's file in place of the default path; n8s sets it
 /// in every pane, so the sidebar and the panes read the same file.
 pub const CONFIG_ENV: &str = "N8S_CONFIG";
 
-/// What `n8s` shows on the right when it starts, with `headless` on (The
-/// composer, point 20).
+/// What `n8s` shows on the right when it starts, with `headless` on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Start {
@@ -28,7 +26,7 @@ pub enum Start {
 #[serde(deny_unknown_fields)]
 pub struct Layer {
     /// The agent CLI: `pi`, `claude`.
-    pub harness: Option<String>,
+    pub harness: Option<Harness>,
     /// The model given to the harness; unset means the harness's own default.
     pub llm: Option<String>,
     /// The tmux key that moves between the sidebar and the main area,
@@ -76,10 +74,10 @@ pub struct Layer {
     pub claude: ClaudeCfg,
 }
 
-/// What every claude session carries in its first request. Measured on
-/// claude 2.1.358 (nitty 130), of about 29.7k tokens: the claude.ai
-/// connectors take 2.2k, the `Skill` tool with its list 7.2k, the
-/// scheduling tools 1.6k. A skill typed as `/name` still loads.
+/// What every claude session carries in its first request. Measured on claude
+/// 2.1.358, of about 29.7k tokens: the claude.ai connectors take 2.2k, the
+/// `Skill` tool with its list 7.2k, the scheduling tools 1.6k. A skill typed
+/// as `/name` still loads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClaudeCfg {
@@ -102,12 +100,11 @@ impl ClaudeCfg {
     ];
 }
 
-/// The context sizes, in tokens, where a nitty's row warns and where the
-/// next line is cut with a handoff. Tokens and not percent: the cost goes
-/// with the size of the context, and past 200k the window is taken as 1M,
-/// so a percent would never be reached. Measured on 442 claude transcripts
-/// (nitty 62): a cut at 100k saves about 44% of the context sent. A cut of
-/// 0 turns the cut off.
+/// The context sizes, in tokens, where a nitty's row warns and where the next
+/// line is cut with a handoff. Tokens and not percent: the cost goes with the
+/// size of the context, and past 200k the window is taken as 1M, so a percent
+/// would never be reached. Measured on 442 claude transcripts: a cut at 100k
+/// saves about 44% of the context sent. A cut of 0 turns the cut off.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BudgetCfg {
@@ -122,7 +119,7 @@ pub struct BudgetCfg {
 impl BudgetCfg {
     pub const WARN: u64 = 70_000;
     pub const CUT: u64 = 100_000;
-    /// Replayed on 37 sessions (nitty 135): a lower relay costs more than it saves.
+    /// Replayed on 37 sessions: a lower relay costs more than it saves.
     pub const RELAY: u64 = 120_000;
     pub const STOP: u64 = 150_000;
 }
@@ -229,19 +226,19 @@ pub struct ShiftCfg {
 
 impl ShiftCfg {
     pub const MIN_WORDS: usize = 4;
-    /// Measured on 94 claude transcripts (nitty 62): it cuts 61% of the
-    /// lines of their own session, real changes of subject included, and
-    /// keeps 12% of the lines of another session of the project.
+    /// Measured on 94 claude transcripts: it cuts 61% of the lines of their
+    /// own session, real changes of subject included, and keeps 12% of the
+    /// lines of another session of the project.
     pub const SAME_ABOVE: f32 = 0.35;
-    /// Decided from one case (nitty 104): a new subject that scored 0.37.
+    /// Decided from one case: a new subject that scored 0.37.
     pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.55;
     pub const WINDOW: usize = 8;
-    /// 7% of the lines of other projects still find a parent (nitty 62).
+    /// 7% of the lines of other projects still find a parent.
     pub const PLACE_ABOVE: f32 = 0.45;
-    /// 4% of the lines of other projects join a topic (nitty 62).
+    /// 4% of the lines of other projects join a topic.
     pub const JOIN_ABOVE: f32 = 0.40;
-    /// Measured on this project's own chats (nitty 54): 2% of the lines
-    /// paired with an unrelated reply reach it.
+    /// Measured on this project's own chats: 2% of the lines paired with an
+    /// unrelated reply reach it.
     pub const ANSWER_ABOVE: f32 = 0.45;
     pub const SPLIT_BELOW: f32 = 0.30;
     /// Starting values: a longer line is taken as a paste, and so is a
@@ -327,7 +324,7 @@ impl Layer {
 /// What a session is launched with, once every layer is applied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub harness: String,
+    pub harness: Harness,
     pub llm: Option<String>,
     /// The program to run, if a layer names one for this harness.
     pub command: Option<String>,
@@ -372,13 +369,13 @@ pub fn is_claude_model(llm: &str) -> bool {
 /// harness without naming a model, the configured Claude model is left out
 /// and that harness uses its own default.
 pub fn resolve_new(layers: impl IntoIterator<Item = Layer>, cli: Layer) -> Settings {
-    let other_asked = cli.llm.is_none() && cli.harness.as_deref().is_some_and(|h| h != "claude");
+    let other_asked = cli.llm.is_none() && cli.harness.is_some_and(|h| h != Harness::Claude);
     let mut merged = layers.into_iter().fold(Layer::default(), Layer::over).over(cli);
     if merged.llm.as_deref().is_some_and(is_claude_model) {
         if other_asked {
             merged.llm = None;
         } else {
-            merged.harness = Some("claude".to_string());
+            merged.harness = Some(Harness::Claude);
         }
     }
     resolve([merged])
@@ -387,8 +384,8 @@ pub fn resolve_new(layers: impl IntoIterator<Item = Layer>, cli: Layer) -> Setti
 /// Merges the layers, first to last, and applies the defaults.
 pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
     let merged = layers.into_iter().fold(Layer::default(), Layer::over);
-    let harness = merged.harness.unwrap_or_else(|| DEFAULT_HARNESS.to_string());
-    let command = merged.commands.get(&harness).cloned();
+    let harness = merged.harness.unwrap_or_default();
+    let command = merged.commands.get(harness.name()).cloned();
     let focus_key = merged.focus_key.unwrap_or_else(|| DEFAULT_FOCUS_KEY.to_string());
     Settings {
         harness,
@@ -436,7 +433,7 @@ mod tests {
     #[test]
     fn defaults_to_pi_and_the_harness_model() {
         let s = resolve([]);
-        assert_eq!(s.harness, "pi");
+        assert_eq!(s.harness, Harness::Pi);
         assert_eq!(s.llm, None);
         assert_eq!(s.command, None);
     }
@@ -446,7 +443,7 @@ mod tests {
         let global = layer("harness = \"claude\"\nllm = \"sonnet\"\n[commands]\nclaude = \"/opt/claude\"");
         let project = layer("llm = \"opus\"");
         let s = resolve([global, project]);
-        assert_eq!(s.harness, "claude");
+        assert_eq!(s.harness, Harness::Claude);
         assert_eq!(s.llm.as_deref(), Some("opus"));
         assert_eq!(s.command.as_deref(), Some("/opt/claude"));
     }
@@ -454,7 +451,7 @@ mod tests {
     #[test]
     fn a_command_applies_only_to_its_harness() {
         let s = resolve([layer("[commands]\nclaude = \"/opt/claude\"")]);
-        assert_eq!(s.harness, "pi");
+        assert_eq!(s.harness, Harness::Pi);
         assert_eq!(s.command, None);
     }
 
@@ -465,13 +462,13 @@ mod tests {
                 "harness = \"pi\"\nllm = \"{llm}\"\n[commands]\nclaude = \"/opt/claude\""
             ));
             let s = resolve_new([config], Layer::default());
-            assert_eq!((s.harness.as_str(), s.llm.as_deref()), ("claude", Some(llm)));
+            assert_eq!((s.harness, s.llm.as_deref()), (Harness::Claude, Some(llm)));
             assert_eq!(s.command.as_deref(), Some("/opt/claude"));
         }
         let s = resolve_new([], layer("harness = \"pi\"\nllm = \"opus\""));
-        assert_eq!(s.harness, "claude");
+        assert_eq!(s.harness, Harness::Claude);
         let s = resolve_new([layer("llm = \"xai/grok-4.7\"")], Layer::default());
-        assert_eq!((s.harness.as_str(), s.llm.as_deref()), ("pi", Some("xai/grok-4.7")));
+        assert_eq!((s.harness, s.llm.as_deref()), (Harness::Pi, Some("xai/grok-4.7")));
     }
 
     #[test]
@@ -480,7 +477,7 @@ mod tests {
             [layer("harness = \"claude\"\nllm = \"anthropic/claude-opus-5-5\"")],
             layer("harness = \"pi\""),
         );
-        assert_eq!((s.harness.as_str(), s.llm), ("pi", None));
+        assert_eq!((s.harness, s.llm), (Harness::Pi, None));
     }
 
     #[test]

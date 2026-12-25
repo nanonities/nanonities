@@ -1,5 +1,5 @@
 //! A session's numbers, read from its harness's own files: the context it
-//! holds now, its turns, and its cache reads (the cost, see "Why").
+//! holds now, its turns, and its cache reads (the cost).
 //!
 //! claude writes `usage` on each assistant message of its transcript, one
 //! entry per content block, all with the same message id and usage: a
@@ -7,6 +7,8 @@
 //! cache_read` of the last message.
 
 use crate::domain::clock;
+use crate::domain::clock::Timestamp;
+use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
 use crate::harness::thread::claude_transcript;
 use std::collections::{BTreeMap, HashMap};
@@ -47,9 +49,9 @@ pub struct Usage {
     /// Summed over every request of the session.
     pub cache_read: u64,
     pub model: Option<String>,
-    /// RFC 3339 times of the first and the last entry.
-    pub first: Option<String>,
-    pub last: Option<String>,
+    /// The times of the first and the last entry.
+    pub first: Option<Timestamp>,
+    pub last: Option<Timestamp>,
     /// The largest context of any request.
     pub peak: u64,
     /// The context of each request, in order: the session's curve.
@@ -87,13 +89,10 @@ pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
         if v["isSidechain"] == true {
             continue;
         }
-        if let Some(t) = v["timestamp"].as_str() {
-            if u.first.is_none() {
-                u.first = Some(t.to_string());
-            }
-            u.last = Some(t.to_string());
-        }
-        let hour = v["timestamp"].as_str().and_then(clock::parse).map(clock::hour);
+        let at = crate::harness::thread::time(&v);
+        u.first = u.first.or(at);
+        u.last = at.or(u.last);
+        let hour = at.map(|t| clock::hour(t.seconds()));
         if crate::harness::thread::claude_user_line(&v).is_some() {
             u.turns += 1;
             if let Some(h) = hour {
@@ -187,14 +186,14 @@ pub fn pi(text: &str) -> Option<Usage> {
 /// A nitty's numbers, if its harness writes them where n8s can read.
 /// A transcript is read again only when its size or time changed.
 pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
-    if n.meta.harness.as_deref() == Some("pi") {
+    if n.harness() == Some(Harness::Pi) {
         return pi(&std::fs::read_to_string(n.file(crate::harness::usage::USAGE)).ok()?);
     }
-    if n.meta.harness.as_deref() != Some("claude") {
+    if n.harness() != Some(Harness::Claude) {
         return None;
     }
     let root = root.canonicalize().ok()?;
-    let path = claude_transcript(&root, n.meta.session.as_deref()?)?;
+    let path = claude_transcript(&root, &n.session()?.id)?;
     let meta = std::fs::metadata(&path).ok()?;
     let key = (meta.len(), meta.modified().ok());
     let mut cache = CACHE.lock().ok()?;
@@ -205,7 +204,7 @@ pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
         return Some(u.clone());
     }
     let text = std::fs::read_to_string(&path).ok()?;
-    let u = claude(&text, n.meta.llm.as_deref());
+    let u = claude(&text, n.llm());
     cache.insert(path, (key.0, key.1, u.clone()));
     Some(u)
 }
@@ -255,10 +254,10 @@ mod tests {
         assert_eq!(u.window, WINDOW);
         assert_eq!(u.percent(), Some(26));
         assert_eq!(u.model.as_deref(), Some("claude-opus-5-5"));
-        assert_eq!(u.first.as_deref(), Some("2026-12-22T17:30:00Z"));
+        assert_eq!(u.first, Some(Timestamp::at("2026-12-22T17:30:00Z")));
         assert_eq!((u.peak, u.curve.len()), (53_003, 2));
         // The second message has no time: a turn, but in no hour.
-        let hour = clock::parse("2026-12-22T17:00:00Z").unwrap();
+        let hour = Timestamp::at("2026-12-22T17:00:00Z").seconds();
         let sent = Sent {
             cache_read: 101_000,
             context: 104_005,

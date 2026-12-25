@@ -1,14 +1,13 @@
 //! The notice: a running session learns that a shared file changed.
 //!
 //! A nitty watches the project's `AGENTS.md`, the files of its kind
-//! (`kind.rs`), its topic's
-//! `nanonities/topics/<name>/AGENTS.md` and the `AGENTS.md` of each of its
-//! ancestors (Shared knowledge points 5 and 7): never a sibling's, never
-//! its own. `seen.json`, in the nitty's folder, holds the text of each
-//! watched file as the session last saw it. When the user sends the next
-//! line, the hook adds a note after it with the diff since then, and the
-//! seen text moves on. Nothing is sent while the user is not writing, and
-//! the note goes at the end of the context, so the cache stays valid.
+//! (`kind.rs`), its topic's `nanonities/topics/<name>/AGENTS.md` and the
+//! `AGENTS.md` of each of its ancestors: never a sibling's, never its own.
+//! `seen.json`, in the nitty's folder, holds the text of each watched file as
+//! the session last saw it. When the user sends the next line, the hook adds
+//! a note after it with the diff since then, and the seen text moves on.
+//! Nothing is sent while the user is not writing, and the note goes at the
+//! end of the context, so the cache stays valid.
 //!
 //! On reopen the same note travels with the resume message: the seen text
 //! is kept while the nitty is closed.
@@ -23,8 +22,8 @@
 
 use crate::domain::nitty::{AGENTS, Nitty};
 use crate::domain::turn::MARK;
+use crate::store::error::{Error, OnFile, Result};
 use crate::store::{Store, lock};
-use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -39,7 +38,7 @@ pub const MAX_LINES: usize = 40;
 /// the root first.
 pub fn watched(store: &Store, n: &Nitty) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from(AGENTS)];
-    out.extend(crate::domain::kind::files(&n.meta.kind));
+    out.extend(crate::domain::kind::files(&n.kind));
     out.extend(crate::store::topics::agents_of(store, n));
     let mut dir = store
         .nitties_dir()
@@ -78,7 +77,7 @@ fn load(n: &Nitty) -> Option<Seen> {
 
 fn store_seen(n: &Nitty, seen: &Seen) -> Result<()> {
     let path = n.file(SEEN);
-    fs::write(&path, serde_json::to_string(seen)?).with_context(|| format!("writing {}", path.display()))
+    fs::write(&path, serde_json::to_string(seen)?).on("writing", &path)
 }
 
 /// Records what the session sees now: at its start, when the files are
@@ -182,7 +181,7 @@ pub enum Edit {
 /// shape from the pi hook, with pi's `edits`. None for a subagent's edit
 /// and for a call that is not an edit.
 pub fn parse_edit(input: &str) -> Result<Option<(PathBuf, Edit)>> {
-    let v: serde_json::Value = serde_json::from_str(input).context("reading the hook's JSON")?;
+    let v: serde_json::Value = serde_json::from_str(input).map_err(Error::HookJson)?;
     let i = &v["tool_input"];
     let text = |v: &serde_json::Value| v.as_str().map(String::from);
     let Some(path) = i["file_path"].as_str().filter(|_| !v["agent_id"].is_string()) else {
@@ -219,7 +218,7 @@ pub fn own_edit(store: &Store, n: &Nitty, path: &Path, edit: &Edit) -> Result<()
     };
     let _lock = lock(n)?;
     let Some(mut seen) = load(n) else { return Ok(()) };
-    let now = fs::read_to_string(&path)?;
+    let now = fs::read_to_string(&path).on("reading", &path)?;
     let key = key.display().to_string();
     // A chat moved, or a topic shared, since its last line still has the text under its old path.
     let shared = before_share(store, &seen, &key).map(|(_, text)| text);
@@ -376,6 +375,7 @@ fn diff(old: &[&str], new: &[&str]) -> Vec<Op> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::nitty::NittyId;
     use crate::domain::turn::MARK;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -411,7 +411,7 @@ mod tests {
     fn a_chat_watches_the_files_of_its_kind() {
         let (_d, store) = store();
         let talk = store.create(None, "t", "").unwrap();
-        let docs = store.create_kind(None, "d", "", None, "docs").unwrap();
+        let docs = store.create_kind(None, "d", "", None, "docs".parse().unwrap()).unwrap();
         assert_eq!(
             watched(&store, &docs)[1..],
             [
@@ -476,7 +476,7 @@ mod tests {
         ch.list.push(crate::store::topics::Topic {
             id: crate::store::topics::Id::Local(2),
             title: None,
-            nitties: vec![1],
+            nitties: vec![NittyId(1)],
         });
         ch.save(&store).unwrap();
         assert_eq!(watched(&store, &b)[2], PathBuf::from("nanonities/topics/2/AGENTS.md"));

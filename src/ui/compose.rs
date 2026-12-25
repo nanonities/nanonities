@@ -7,6 +7,8 @@
 use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::keys::{Keys, Verb};
+use crate::domain::harness::Harness;
+use crate::domain::text;
 use crate::store::Store;
 use crate::store::selected;
 use crate::ui::keys::{Bar, Fresh, asked, pass, tip};
@@ -32,7 +34,7 @@ fn draft_path(store: &Store) -> PathBuf {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Action {
+pub enum EditorAction {
     None,
     /// Starts a chat with the text.
     Send,
@@ -45,7 +47,7 @@ pub struct Editor {
     text: Vec<char>,
     /// Where the next character goes.
     at: usize,
-    default_harness: String,
+    default_harness: Harness,
     /// The other harness was chosen.
     other: bool,
     error: String,
@@ -61,12 +63,12 @@ struct Row {
 }
 
 impl Editor {
-    pub fn new(text: &str, default_harness: &str, other: bool) -> Editor {
+    pub fn new(text: &str, default_harness: Harness, other: bool) -> Editor {
         let text: Vec<char> = text.chars().collect();
         Editor {
             at: text.len(),
             text,
-            default_harness: default_harness.into(),
+            default_harness,
             other,
             ..Editor::default()
         }
@@ -77,9 +79,9 @@ impl Editor {
     }
 
     /// The harness Enter starts, and the one it can switch to.
-    fn harnesses(&self) -> (&str, &str) {
-        let default = self.default_harness.as_str();
-        let second = if default == "claude" { "pi" } else { "claude" };
+    fn harnesses(&self) -> (Harness, Harness) {
+        let default = self.default_harness;
+        let second = default.other();
         if self.other {
             (second, default)
         } else {
@@ -88,8 +90,8 @@ impl Editor {
     }
 
     /// The harness to ask for: none for the configured default.
-    fn chosen(&self) -> Option<String> {
-        self.other.then(|| self.harnesses().0.to_string())
+    fn chosen(&self) -> Option<Harness> {
+        self.other.then(|| self.harnesses().0)
     }
 
     /// The text, taken out of the input.
@@ -220,9 +222,9 @@ impl Editor {
         i
     }
 
-    pub fn key(&mut self, key: KeyEvent) -> Action {
+    pub fn key(&mut self, key: KeyEvent) -> EditorAction {
         if key.kind == KeyEventKind::Release {
-            return Action::None;
+            return EditorAction::None;
         }
         self.error.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -231,8 +233,8 @@ impl Editor {
             KeyCode::Enter if alt || ctrl || key.modifiers.contains(KeyModifiers::SHIFT) => self.insert("\n"),
             KeyCode::Char('j') if ctrl => self.insert("\n"),
             KeyCode::Enter if self.text().trim().is_empty() => {}
-            KeyCode::Enter => return Action::Send,
-            KeyCode::Esc => return Action::Leave,
+            KeyCode::Enter => return EditorAction::Send,
+            KeyCode::Esc => return EditorAction::Leave,
             KeyCode::Left => self.at = self.at.saturating_sub(1),
             KeyCode::Right => self.at = (self.at + 1).min(self.text.len()),
             KeyCode::Home => self.at = 0,
@@ -256,7 +258,7 @@ impl Editor {
             KeyCode::Char(c) if !ctrl && !alt => self.insert(&c.to_string()),
             _ => {}
         }
-        Action::None
+        EditorAction::None
     }
 }
 
@@ -354,8 +356,8 @@ fn act(ctx: &Ctx, ed: &mut Editor, verb: Verb, i: usize) -> Result<()> {
 /// The pane's loop.
 pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
     let draft = fs::read_to_string(draft_path(&ctx.store)).unwrap_or_default();
-    let default = ctx.default_harness().unwrap_or_else(|_| "pi".into());
-    let mut ed = Editor::new(&draft, &default, other);
+    let default = ctx.default_harness().unwrap_or_default();
+    let mut ed = Editor::new(&draft, default, other);
     ed.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableFocusChange, event::EnableBracketedPaste);
@@ -390,43 +392,45 @@ pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
                 if let Err(e) = act(ctx, &mut ed, a.verb, a.i) {
                     ed.error = format!("{e:#}");
                 }
-                Action::None
+                EditorAction::None
             }
             Event::Key(k) if k.code == KeyCode::Up && k.kind != KeyEventKind::Release => {
                 ed.step(-1, width);
-                Action::None
+                EditorAction::None
             }
             Event::Key(k) if k.code == KeyCode::Down && k.kind != KeyEventKind::Release => {
                 ed.step(1, width);
-                Action::None
+                EditorAction::None
             }
             // A prompt that is about to be split stays one chat.
             Event::Key(k) if k.code == KeyCode::Esc && crate::app::shift::new_waits(&ctx.store) => {
                 if let Err(e) = pass(ctx, Verb::Stay, 0) {
                     ed.error = format!("{e:#}");
                 }
-                Action::None
+                EditorAction::None
             }
             Event::Key(k) => ed.key(k),
             Event::Paste(s) => {
                 ed.insert(&s);
-                Action::None
+                EditorAction::None
             }
             Event::FocusGained => {
                 ed.focused = true;
-                Action::None
+                EditorAction::None
             }
             Event::FocusLost => {
                 ed.focused = false;
-                Action::None
+                EditorAction::None
             }
-            _ => Action::None,
+            _ => EditorAction::None,
         };
         let done = match action {
-            Action::None if ed.text() != before => fs::write(draft_path(&ctx.store), ed.text()).map_err(Into::into),
-            Action::None => Ok(()),
-            Action::Send => send(ctx, &mut ed),
-            Action::Leave => leave(ctx),
+            EditorAction::None if ed.text() != before => {
+                fs::write(draft_path(&ctx.store), ed.text()).map_err(Into::into)
+            }
+            EditorAction::None => Ok(()),
+            EditorAction::Send => send(ctx, &mut ed),
+            EditorAction::Leave => leave(ctx),
         };
         if let Err(e) = done {
             ed.error = format!("{e:#}");
@@ -440,16 +444,16 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    fn press(ed: &mut Editor, code: KeyCode, m: KeyModifiers) -> Action {
+    fn press(ed: &mut Editor, code: KeyCode, m: KeyModifiers) -> EditorAction {
         ed.key(KeyEvent::new(code, m))
     }
 
     #[test]
     fn edits_at_the_cursor_and_sends() {
-        let mut ed = Editor::new("", "pi", false);
+        let mut ed = Editor::new("", Harness::Pi, false);
         assert_eq!(
             press(&mut ed, KeyCode::Enter, KeyModifiers::NONE),
-            Action::None,
+            EditorAction::None,
             "nothing to send"
         );
         ed.insert("hello wrld\r\nmore");
@@ -464,25 +468,25 @@ mod tests {
         press(&mut ed, KeyCode::Enter, KeyModifiers::ALT);
         press(&mut ed, KeyCode::Char('x'), KeyModifiers::NONE);
         assert_eq!(ed.text(), "hello world\nx");
-        assert_eq!(press(&mut ed, KeyCode::Enter, KeyModifiers::NONE), Action::Send);
-        assert_eq!(press(&mut ed, KeyCode::Esc, KeyModifiers::NONE), Action::Leave);
+        assert_eq!(press(&mut ed, KeyCode::Enter, KeyModifiers::NONE), EditorAction::Send);
+        assert_eq!(press(&mut ed, KeyCode::Esc, KeyModifiers::NONE), EditorAction::Leave);
         assert_eq!(ed.text(), "hello world\nx", "leaving keeps the text");
     }
 
     #[test]
     fn the_harness_is_the_configured_one_or_the_other() {
-        for (other, chosen) in [(true, Some("claude")), (false, None)] {
-            assert_eq!(Editor::new("", "pi", other).chosen().as_deref(), chosen);
+        for (other, chosen) in [(true, Some(Harness::Claude)), (false, None)] {
+            assert_eq!(Editor::new("", Harness::Pi, other).chosen(), chosen);
         }
-        assert_eq!(Editor::new("", "claude", true).chosen().as_deref(), Some("pi"));
+        assert_eq!(Editor::new("", Harness::Claude, true).chosen(), Some(Harness::Pi));
     }
 
     #[test]
     fn up_and_down_walk_the_lines_and_never_get_stuck() {
-        let mut ed = Editor::new("one line only", "pi", false);
+        let mut ed = Editor::new("one line only", Harness::Pi, false);
         assert!(!ed.step(-1, 20) && !ed.step(1, 20));
         // Broken at a space, in a long word, at a tab, and at newlines.
-        let mut ed = Editor::new("aaa bbb ccc\nabcdefghijklmnop\n\n\tx\nend", "pi", false);
+        let mut ed = Editor::new("aaa bbb ccc\nabcdefghijklmnop\n\n\tx\nend", Harness::Pi, false);
         let mut seen = Vec::new();
         for _ in 0..12 {
             let (lines, row) = ed.lines(8);
@@ -496,7 +500,7 @@ mod tests {
             assert_eq!(ed.lines(8).1, want);
         }
         // The same column, or the end of a shorter line.
-        let mut ed = Editor::new("abcdef\nab\nabcdef", "pi", false);
+        let mut ed = Editor::new("abcdef\nab\nabcdef", Harness::Pi, false);
         ed.step(-1, 20);
         assert_eq!(ed.lines(20).0[1], "ab▏");
         ed.step(-1, 20);
@@ -505,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_long_prompt_keeps_the_cursor_in_view() {
-        let mut ed = Editor::new(&"line\n".repeat(30), "pi", false);
+        let mut ed = Editor::new(&"line\n".repeat(30), Harness::Pi, false);
         ed.insert("the end");
         let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
         let mut shown = |ed: &Editor| {

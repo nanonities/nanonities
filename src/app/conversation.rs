@@ -5,7 +5,7 @@
 
 use crate::domain::entry::Entry;
 use crate::domain::nitty::Nitty;
-use crate::domain::text::cut;
+use crate::domain::text::truncate;
 use crate::domain::turn::{Turn, turns};
 use crate::harness::thread;
 use crate::store::flow::before;
@@ -37,7 +37,7 @@ fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
 
 /// A chat's prompts and replies as Markdown, without tool calls.
 fn markdown(store: &Store, n: &Nitty, before: Option<&Nitty>) -> String {
-    let mut out = format!("# Chat {}: {}\n", n.id, n.meta.title);
+    let mut out = format!("# Chat {}: {}\n", n.id, n.title);
     if let Some(b) = before {
         out.push_str(&format!(
             "\nIt goes on from chat {}: {}\n",
@@ -47,7 +47,8 @@ fn markdown(store: &Store, n: &Nitty, before: Option<&Nitty>) -> String {
     }
     let mut said = false;
     for t in turns_of(store, n) {
-        out.push_str(&format!("\n## The user, {}\n\n{}\n", t.at, t.prompt.trim()));
+        let at = t.at.map(|at| format!(", {at}")).unwrap_or_default();
+        out.push_str(&format!("\n## The user{at}\n\n{}\n", t.prompt.trim()));
         let reply: Vec<&str> = t
             .entries
             .iter()
@@ -100,14 +101,14 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
         } else {
             String::new()
         };
-        let mut entry = format!("- {} \"{}\"{place}\n", c.id, cut(&c.meta.title, PROMPT_WIDTH));
+        let mut entry = format!("- {} \"{}\"{place}\n", c.id, truncate(&c.title, PROMPT_WIDTH));
         let turns = turns_of(store, c);
         let left_out = turns.len().saturating_sub(PROMPTS);
         if left_out > 0 {
             entry.push_str(&format!("  ({left_out} earlier prompts are only in the file)\n"));
         }
         for t in &turns[left_out..] {
-            entry.push_str(&format!("  > {}\n", cut(&t.prompt, PROMPT_WIDTH)));
+            entry.push_str(&format!("  > {}\n", truncate(&t.prompt, PROMPT_WIDTH)));
         }
         if i > 0 && out.len() + entry.len() > SUMMARY_MAX {
             out.push_str(&format!(
@@ -126,7 +127,10 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
 mod tests {
     use super::*;
     use crate::app::create;
+    use crate::domain::nitty::NITTY;
+    use crate::domain::nitty::NittyId;
     use crate::store::flow::Flows;
+    use std::fs;
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -138,16 +142,19 @@ mod tests {
     fn a_chat_an_older_n8s_marked_apart_is_in_the_same_conversation() {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
-        let mut two = create::create_from(&store, None, "two", "two", Some(1)).unwrap();
-        two.meta.apart = true;
-        store.save(&two).unwrap();
-        assert!(store.get(2).unwrap().meta.apart, "the file can still be read");
-        create::create_from(&store, None, "three", "three", Some(2)).unwrap();
+        let two = create::create_from(&store, None, "two", "two", Some(NittyId(1))).unwrap();
+        let file = two.file(NITTY);
+        let marked = fs::read_to_string(&file)
+            .unwrap()
+            .replace("from = 1", "from = 1\napart = true");
+        assert!(marked.contains("apart"));
+        fs::write(&file, marked).unwrap();
+        create::create_from(&store, None, "three", "three", Some(NittyId(2))).unwrap();
         let f = Flows::new(&store.all().unwrap());
-        assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 1, 1]);
+        assert_eq!([1, 2, 3].map(|id| f.of(NittyId(id)).0), [1, 1, 1]);
         assert_eq!(
-            f.latest(1),
-            3,
+            f.latest(NittyId(1)),
+            NittyId(3),
             "the next line goes to the newest chat, not to the old question"
         );
         assert!(summary(&store, &two).contains("single conversation"));
@@ -158,9 +165,16 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "first", "word ".repeat(400).trim()).unwrap();
         for i in 2..=40 {
-            create::create_from(&store, None, &format!("chat {i}"), &"word ".repeat(400), Some(i - 1)).unwrap();
+            create::create_from(
+                &store,
+                None,
+                &format!("chat {i}"),
+                &"word ".repeat(400),
+                Some(NittyId(i - 1)),
+            )
+            .unwrap();
         }
-        let n = store.get(40).unwrap();
+        let n = store.get(NittyId(40)).unwrap();
         let s = summary(&store, &n);
         assert!(s.len() < SUMMARY_MAX + 1000 && !s.contains("\n\n"), "{}", s.len());
         assert!(
@@ -169,7 +183,7 @@ mod tests {
                 && !s.contains("- 1 \""),
             "{s}"
         );
-        let text = std::fs::read_to_string(store.get(2).unwrap().file(CONVERSATION)).unwrap();
+        let text = std::fs::read_to_string(store.get(NittyId(2)).unwrap().file(CONVERSATION)).unwrap();
         assert!(
             text.contains("It goes on from chat 1: ") && text.contains("nitties/1/conversation.md\n"),
             "{text}"

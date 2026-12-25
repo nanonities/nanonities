@@ -1,6 +1,7 @@
 //! What n8s and a harness it drives without a terminal say to each other; each
 //! harness has its own driver (`drive_claude.rs`, `drive_pi.rs`).
 
+use crate::domain::clock::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// One harness, headless: its flags, and its protocol as lines on stdin and
@@ -72,7 +73,7 @@ pub enum Event {
     Unasked(String),
     Ended {
         /// The user cut it.
-        cut: bool,
+        interrupted: bool,
         error: Option<String>,
     },
 }
@@ -122,8 +123,8 @@ pub struct Ask {
     #[serde(default)]
     pub always_asked: Option<String>,
     /// When it came: the oldest is shown first.
-    #[serde(default)]
-    pub at: String,
+    #[serde(default, with = "blank")]
+    pub at: Option<Timestamp>,
     /// The model's questions. Empty for a permission.
     #[serde(default)]
     pub questions: Vec<Question>,
@@ -173,4 +174,22 @@ pub struct Call {
     pub name: String,
     /// When it started, in seconds since the epoch.
     pub since: u64,
+}
+
+/// A time in the driver's state. None is the empty string there, which older
+/// builds, whose processes may still run, write and expect.
+pub(super) mod blank {
+    use super::Timestamp;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(t: &Option<Timestamp>, s: S) -> Result<S::Ok, S::Error> {
+        match t {
+            Some(t) => s.collect_str(t),
+            None => s.serialize_str(""),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Timestamp>, D::Error> {
+        Ok(String::deserialize(d)?.parse().ok())
+    }
 }

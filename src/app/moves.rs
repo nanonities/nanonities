@@ -1,5 +1,5 @@
 //! `n8s move`: a chat placed wrongly goes under another one, or to the top,
-//! with its replies (Subject shift point 14). No session is changed.
+//! with its replies. No session is changed.
 //!
 //! Folders nest as the tree, so a move renames the chat's folder. But a
 //! session was told absolute paths when it started: its return file, in its
@@ -9,6 +9,7 @@
 //! chat that is reopened still knows its first path. The store skips them.
 
 use crate::domain::nitty::Nitty;
+use crate::domain::nitty::NittyId;
 use crate::store::topics::{Topic, Topics};
 use crate::store::{Store, log};
 use anyhow::{Context, Result, bail};
@@ -18,7 +19,7 @@ use std::path::Path;
 
 /// Moves chat `id` and its replies under `parent`, or to the top without
 /// one, in the topic it was in. Returns the chat at its new place.
-pub fn to(store: &Store, id: u32, parent: Option<u32>) -> Result<Nitty> {
+pub fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Nitty> {
     let _lock = store.lock()?;
     let n = store.get(id)?;
     let base = match parent {
@@ -31,7 +32,7 @@ pub fn to(store: &Store, id: u32, parent: Option<u32>) -> Result<Nitty> {
             p.dir
         }
     };
-    let place = |p: Option<u32>| p.map_or("the top level".to_string(), |p| format!("under {p}"));
+    let place = |p: Option<NittyId>| p.map_or("the top level".to_string(), |p| format!("under {p}"));
     if n.parent() == parent {
         bail!(
             "chat {id} is already {}",
@@ -72,7 +73,7 @@ fn relocate(from: &Path, to: &Path) -> Result<()> {
 /// Only top-level chats are listed in a topic: one that became a reply
 /// leaves it, a reply that became one joins the topic of `old_top`, the
 /// chat it was under. Whether anything changed.
-fn regroup(topics: &mut Topics, id: u32, old_top: Option<u32>, is_top: bool) -> bool {
+fn regroup(topics: &mut Topics, id: NittyId, old_top: Option<NittyId>, is_top: bool) -> bool {
     let before = topics.clone();
     if is_top {
         let joins = |t: &&mut Topic| old_top.is_some_and(|top| t.nitties.contains(&top));
@@ -98,12 +99,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         for (parent, title) in [(None, "a"), (Some(1), "b"), (Some(2), "c"), (None, "d")] {
-            store.create(parent, title, "").unwrap();
+            store.create(parent.map(NittyId), title, "").unwrap();
         }
         (dir, store)
     }
 
-    fn tree(store: &Store) -> Vec<(u32, Vec<u32>)> {
+    fn tree(store: &Store) -> Vec<(NittyId, Vec<NittyId>)> {
         store.all().unwrap().into_iter().map(|n| (n.id, n.ancestors)).collect()
     }
 
@@ -121,7 +122,7 @@ mod tests {
             (2, None),
             (2, Some(3)),
         ] {
-            to(&store, id, parent).unwrap();
+            move_to(&store, NittyId(id), parent.map(NittyId)).unwrap();
             assert_eq!(tree(&store).len(), 4, "links are not chats: {:?}", tree(&store));
             for old in &olds {
                 fs::write(old.file(RETURN), format!("{id} {}", old.id)).unwrap();
@@ -131,14 +132,19 @@ mod tests {
         }
         assert_eq!(
             tree(&store),
-            [(1, vec![3, 2, 4]), (2, vec![3]), (3, vec![]), (4, vec![3, 2])]
+            [
+                (NittyId(1), vec![NittyId(3), NittyId(2), NittyId(4)]),
+                (NittyId(2), vec![NittyId(3)]),
+                (NittyId(3), vec![]),
+                (NittyId(4), vec![NittyId(3), NittyId(2)])
+            ]
         );
-        let log = fs::read_to_string(store.get(2).unwrap().file(LOG)).unwrap();
+        let log = fs::read_to_string(store.get(NittyId(2)).unwrap().file(LOG)).unwrap();
         assert!(
             log.contains("moved: from under 1 to under 4") && log.contains("moved: from under 3 to the top level"),
             "{log}"
         );
-        assert_eq!(store.create(Some(2), "new", "").unwrap().id, 5);
+        assert_eq!(store.create(Some(NittyId(2)), "new", "").unwrap().id, NittyId(5));
     }
 
     #[test]
@@ -153,7 +159,10 @@ mod tests {
             (2, Some(1)),
             (4, None),
         ] {
-            assert!(to(&store, id, parent).is_err(), "{id} {parent:?}");
+            assert!(
+                move_to(&store, NittyId(id), parent.map(NittyId)).is_err(),
+                "{id} {parent:?}"
+            );
         }
         assert_eq!(tree(&store), before);
     }
@@ -167,32 +176,35 @@ mod tests {
             nitties,
         };
         Topics {
-            list: vec![topic(1, vec![1]), topic(2, vec![4])],
+            list: vec![topic(1, vec![NittyId(1)]), topic(2, vec![NittyId(4)])],
         }
         .save(&store)
         .unwrap();
-        to(&store, 3, None).unwrap();
+        move_to(&store, NittyId(3), None).unwrap();
         assert_eq!(
             Topics::load(&store).unwrap().list,
-            [topic(1, vec![1, 3]), topic(2, vec![4])]
+            [topic(1, vec![NittyId(1), NittyId(3)]), topic(2, vec![NittyId(4)])]
         );
-        to(&store, 4, Some(3)).unwrap();
-        assert_eq!(Topics::load(&store).unwrap().list, [topic(1, vec![1, 3])]);
+        move_to(&store, NittyId(4), Some(NittyId(3))).unwrap();
+        assert_eq!(
+            Topics::load(&store).unwrap().list,
+            [topic(1, vec![NittyId(1), NittyId(3)])]
+        );
     }
 
     #[test]
     fn a_moved_parents_summary_is_not_news_but_the_new_parents_is() {
         let (_d, store) = store();
-        fs::write(store.get(2).unwrap().file(AGENTS), "known\n").unwrap();
-        fs::write(store.get(4).unwrap().file(AGENTS), "other\n").unwrap();
-        crate::store::notice::snapshot(&store, &store.get(3).unwrap()).unwrap();
-        to(&store, 2, Some(4)).unwrap();
-        let note = crate::store::notice::take(&store, &store.get(3).unwrap())
+        fs::write(store.get(NittyId(2)).unwrap().file(AGENTS), "known\n").unwrap();
+        fs::write(store.get(NittyId(4)).unwrap().file(AGENTS), "other\n").unwrap();
+        crate::store::notice::snapshot(&store, &store.get(NittyId(3)).unwrap()).unwrap();
+        move_to(&store, NittyId(2), Some(NittyId(4))).unwrap();
+        let note = crate::store::notice::take(&store, &store.get(NittyId(3)).unwrap())
             .unwrap()
             .unwrap();
         assert!(note.contains("+other") && !note.contains("known"), "{note}");
         assert_eq!(
-            crate::store::notice::take(&store, &store.get(3).unwrap()).unwrap(),
+            crate::store::notice::take(&store, &store.get(NittyId(3)).unwrap()).unwrap(),
             None
         );
     }
@@ -201,14 +213,14 @@ mod tests {
     fn an_own_edit_right_after_a_move_is_not_noted() {
         let (_d, store) = store();
         let summary = |id| store.get(id).unwrap().file("AGENTS.md");
-        std::fs::write(summary(2), "one\ntwo\n").unwrap();
-        crate::store::notice::snapshot(&store, &store.get(3).unwrap()).unwrap();
-        to(&store, 2, None).unwrap();
-        std::fs::write(summary(2), "1\ntwo\n").unwrap();
+        std::fs::write(summary(NittyId(2)), "one\ntwo\n").unwrap();
+        crate::store::notice::snapshot(&store, &store.get(NittyId(3)).unwrap()).unwrap();
+        move_to(&store, NittyId(2), None).unwrap();
+        std::fs::write(summary(NittyId(2)), "1\ntwo\n").unwrap();
         let edit = crate::store::notice::Edit::Replace(vec![("one".into(), "1".into(), false)]);
-        crate::store::notice::own_edit(&store, &store.get(3).unwrap(), &summary(2), &edit).unwrap();
+        crate::store::notice::own_edit(&store, &store.get(NittyId(3)).unwrap(), &summary(NittyId(2)), &edit).unwrap();
         assert_eq!(
-            crate::store::notice::take(&store, &store.get(3).unwrap()).unwrap(),
+            crate::store::notice::take(&store, &store.get(NittyId(3)).unwrap()).unwrap(),
             None
         );
     }

@@ -8,7 +8,11 @@ use nanonities::app::ctx;
 use nanonities::app::headless;
 use nanonities::app::run;
 use nanonities::domain::entry;
+<<<<<<< HEAD
 use nanonities::domain::keys::Verb;
+=======
+use nanonities::domain::nitty::NittyId;
+>>>>>>> main
 use nanonities::domain::nitty::{State, WAITING};
 use nanonities::harness::drive;
 use nanonities::harness::thread;
@@ -151,16 +155,16 @@ fn pi_chats_run_headless_too() {
     let env = Env { ctx, ..env };
     let ctx = &env.ctx;
     let (store, t) = (&ctx.store, &ctx.tmux);
-    let file = |id: u32, name: &str| store.get(id).unwrap().file(name);
-    let waiting = |id: u32| file(id, WAITING).exists();
+    let file = |id: NittyId, name: &str| store.get(id).unwrap().file(name);
+    let waiting = |id: NittyId| file(id, WAITING).exists();
     let ws = run::workspace(ctx).unwrap();
     let home = ws.main.clone();
 
     // The first line starts pi with its protocol, and is sent through it.
     t.type_line(&home, "First subject").unwrap();
     sees(&env, "→ First subject · pi");
-    wait_for("the turn's end", || waiting(1));
-    let a = args(store, 1);
+    wait_for("the turn's end", || waiting(NittyId(1)));
+    let a = args(store, NittyId(1));
     assert!(
         a.starts_with(&["--mode".into(), "rpc".into()])
             && a.contains(&"--session-id".into())
@@ -168,9 +172,9 @@ fn pi_chats_run_headless_too() {
         "{a:?}"
     );
     assert!(
-        lines(store, 1)[1].contains("[nanonities] nitty 1"),
+        lines(store, NittyId(1))[1].contains("[nanonities] nitty 1"),
         "{:?}",
-        lines(store, 1)
+        lines(store, NittyId(1))
     );
     t.type_line(&home, "go on").unwrap();
     sees(&env, "you said go on");
@@ -184,7 +188,7 @@ fn pi_chats_run_headless_too() {
     // Text while it is written; a line written meanwhile waits; esc cuts.
     t.type_line(&home, "count slowly").unwrap();
     sees(&env, "one two");
-    assert!(!waiting(1));
+    assert!(!waiting(NittyId(1)));
     t.type_line(&home, "then this").unwrap();
     sees(&env, "next, when this turn ends: then this");
     t.keys(&home, &["Escape"]).unwrap();
@@ -193,10 +197,10 @@ fn pi_chats_run_headless_too() {
     // Two agent runs for one line are one turn.
     t.type_line(&home, "try twice").unwrap();
     sees(&env, "try 1 of 3 failed: overloaded");
-    assert!(!waiting(1), "the retry is still to come");
-    fs::write(file(1, "return.md.go"), "").unwrap();
+    assert!(!waiting(NittyId(1)), "the retry is still to come");
+    fs::write(file(NittyId(1), "return.md.go"), "").unwrap();
     sees(&env, "second try");
-    wait_for("the turn's end", || waiting(1));
+    wait_for("the turn's end", || waiting(NittyId(1)));
 
     // An extension's dialogs: a yes or no, and a choice.
     t.type_line(&home, "make a file").unwrap();
@@ -211,7 +215,7 @@ fn pi_chats_run_headless_too() {
     t.keys(&home, &["M-2"]).unwrap();
     sees(&env, "noted your drink");
     assert!(
-        lines(store, 1)
+        lines(store, NittyId(1))
             .iter()
             .any(|l| l.contains(r#""id":"D2""#) && l.contains(r#""value":"Coffee""#))
     );
@@ -219,23 +223,32 @@ fn pi_chats_run_headless_too() {
     // A line pi does not take is kept, and goes with the next one.
     t.type_line(&home, "no key").unwrap();
     sees(&env, "No API key found (not sent yet: no key)");
-    fs::write(file(1, "return.md.key"), "").unwrap();
+    fs::write(file(NittyId(1), "return.md.key"), "").unwrap();
     t.type_line(&home, "now then").unwrap();
     sees(&env, "you said no key");
     sees(&env, "you said now then");
 
     // pi's own screen and back: one process at a time, the same session.
+<<<<<<< HEAD
     let session = store.get(1).unwrap().meta.session.unwrap();
     wait_for("the turn's end", || waiting(1));
     t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     sees(&env, &format!("pi's screen of {session}"));
     assert!(!drive::driven(&store.get(1).unwrap()));
     t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
+=======
+    let session = store.get(NittyId(1)).unwrap().session().unwrap().id.to_string();
+    wait_for("the turn's end", || waiting(NittyId(1)));
+    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+    sees(&env, &format!("pi's screen of {session}"));
+    assert!(!drive::driven(&store.get(NittyId(1)).unwrap()));
+    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+>>>>>>> main
     wait_for("the timeline back", || main_pane(&env) == home);
     t.type_line(&home, "back again").unwrap();
     sees(&env, "you said back again");
-    assert!(args(store, 1).contains(&session));
-    let runs = fs::read_to_string(file(1, "return.md.runs")).unwrap();
+    assert!(args(store, NittyId(1)).contains(&session));
+    let runs = fs::read_to_string(file(NittyId(1), "return.md.runs")).unwrap();
     let kinds: Vec<&str> = runs
         .lines()
         .map(|l| {
@@ -251,41 +264,43 @@ fn pi_chats_run_headless_too() {
     // Over budget, by the usage file: a handoff, then the line's own chat.
     t.type_line(&home, "fill the context").unwrap();
     sees(&env, "pi 95%");
-    wait_for("the turn's end", || waiting(1));
+    wait_for("the turn's end", || waiting(NittyId(1)));
     t.type_line(&home, "next step").unwrap();
     wait_for("the handoff's child", || {
-        store.get(2).is_ok_and(|c| c.meta.state == State::Open)
+        store.get(NittyId(2)).is_ok_and(|c| c.state() == State::Open)
     });
-    let c = store.get(2).unwrap();
+    let c = store.get(NittyId(2)).unwrap();
     assert!(
         c.seed.contains("handoff of 1") && c.seed.ends_with("next step"),
         "{}",
         c.seed
     );
-    sees(&env, &format!("→ {}", c.meta.title));
+    sees(&env, &format!("→ {}", c.title));
 
     // It ends in the middle: said why, not by its first warning, and the line
     // is kept.
-    wait_for("the turn's end", || waiting(2));
+    wait_for("the turn's end", || waiting(NittyId(2)));
     t.type_line(&home, "die early").unwrap();
     sees(&env, "out of memory (not sent yet: die early)");
-    wait_for("no pane", || t.pane_of(2).unwrap().is_none());
-    fs::remove_file(file(2, drive::LIVE)).unwrap();
-    fs::remove_file(file(2, drive::INBOX)).unwrap();
+    wait_for("no pane", || t.pane_of(NittyId(2)).unwrap().is_none());
+    fs::remove_file(file(NittyId(2), drive::LIVE)).unwrap();
+    fs::remove_file(file(NittyId(2), drive::INBOX)).unwrap();
     t.type_line(&home, "are you there").unwrap();
     sees(&env, "you said are you there");
 
     // A yes to a build closes the chat, and the build runs on pi too.
-    wait_for("the turn's end", || waiting(2));
+    wait_for("the turn's end", || waiting(NittyId(2)));
     t.type_line(&home, "yes, build").unwrap();
-    wait_for("the build", || store.get(3).is_ok_and(|n| n.meta.state == State::Open));
-    let closed = store.get(2).unwrap();
-    assert_eq!((closed.meta.state, drive::driven(&closed)), (State::Closed, false));
-    wait_for("the turn's end", || waiting(3));
-    assert!(drive::driven(&store.get(3).unwrap()));
+    wait_for("the build", || {
+        store.get(NittyId(3)).is_ok_and(|n| n.state() == State::Open)
+    });
+    let closed = store.get(NittyId(2)).unwrap();
+    assert_eq!((closed.state(), drive::driven(&closed)), (State::Closed, false));
+    wait_for("the turn's end", || waiting(NittyId(3)));
+    assert!(drive::driven(&store.get(NittyId(3)).unwrap()));
 
     // Left idle, its process ends; the next line resumes it.
-    assert!(!file(1, held::PASS).exists());
+    assert!(!file(NittyId(1), held::PASS).exists());
     let limits = nanonities::domain::config::IdleLimits {
         after: 60.0,
         cap: 0,
@@ -303,18 +318,18 @@ fn pi_chats_run_headless_too() {
         )
         .unwrap()
     };
-    assert_eq!(tick(now), [0u32; 0]);
+    assert_eq!(tick(now), [NittyId(0); 0]);
     std::thread::sleep(std::time::Duration::from_millis(2100));
-    assert_eq!(tick(now + 100), [1], "3 is shown");
-    wait_for("the end", || !drive::driven(&store.get(1).unwrap()));
-    headless::send(ctx, 1, "still here").unwrap();
+    assert_eq!(tick(now + 100), [NittyId(1)], "3 is shown");
+    wait_for("the end", || !drive::driven(&store.get(NittyId(1)).unwrap()));
+    headless::send(ctx, NittyId(1), "still here").unwrap();
     wait_for("the resume", || {
-        lines(store, 1).iter().any(|l| l.contains("still here"))
+        lines(store, NittyId(1)).iter().any(|l| l.contains("still here"))
     });
 
     // Everything the user wrote is in the transcript once.
-    wait_for("the turn's end", || waiting(1));
-    let all = thread::of(&store.root, &store.get(1).unwrap());
+    wait_for("the turn's end", || waiting(NittyId(1)));
+    let all = thread::of(&store.root, &store.get(NittyId(1)).unwrap());
     for line in ["go on", "then this", "no key", "now then", "back again", "still here"] {
         assert_eq!(
             all.iter().filter(|e| **e == entry::Entry::User(line.into())).count(),

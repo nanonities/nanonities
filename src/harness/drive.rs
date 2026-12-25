@@ -13,11 +13,14 @@
 //! It answers an ask itself, without showing it, when the chat's auto-yes or
 //! a lasting approval covers it (`approve.rs`).
 
+use crate::domain::clock::Timestamp;
 use crate::domain::config;
 use crate::domain::entry::Entry;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, RESUMED, WAITING};
 use crate::harness::Harness;
 use crate::harness::approve::Approvals;
+use crate::harness::driver::blank;
 use crate::harness::driver::{Answer, Ask, Call, Driver, Event, Job};
 use crate::store::Store;
 use anyhow::{Context, Result};
@@ -79,7 +82,8 @@ pub enum Request {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveTurn {
     /// When the line was sent; its transcript entry is never older.
-    pub at: String,
+    #[serde(default, with = "blank")]
+    pub at: Option<Timestamp>,
     pub prompt: String,
     pub entries: Vec<Entry>,
 }
@@ -89,8 +93,8 @@ pub struct Live {
     pub busy: bool,
     /// When it became busy. Not the turn's own time: a harness may go on by
     /// itself long after the line that began the turn.
-    #[serde(default)]
-    pub since: String,
+    #[serde(default, with = "blank")]
+    pub since: Option<Timestamp>,
     pub turn: Option<LiveTurn>,
     pub asks: Vec<Ask>,
     /// What runs in the background, during a turn and after it.
@@ -208,7 +212,7 @@ impl Session {
             self.live.note.clear();
             self.begin();
             self.live.turn = Some(LiveTurn {
-                at: crate::domain::clock::now_ms(),
+                at: Some(Timestamp::now()),
                 prompt: line.clone(),
                 entries: Vec::new(),
             });
@@ -252,7 +256,7 @@ impl Session {
     fn begin(&mut self) {
         if !self.live.busy {
             self.live.busy = true;
-            self.live.since = crate::domain::clock::now_ms();
+            self.live.since = Some(Timestamp::now());
         }
     }
 
@@ -322,7 +326,7 @@ impl Session {
             }
             Event::Finished(id) => self.live.calls.retain(|c| c.id != id),
             Event::Ask(mut a) => {
-                a.at = crate::domain::clock::now_ms();
+                a.at = Some(Timestamp::now());
                 self.approvals.refresh();
                 self.approvals.mark(&mut a);
                 self.live.asks.push(a);
@@ -337,14 +341,14 @@ impl Session {
                 self.live.jobs = jobs;
             }
             Event::Unasked(id) => self.live.asks.retain(|a| a.id != id),
-            Event::Ended { cut, error } => {
+            Event::Ended { interrupted, error } => {
                 self.over();
                 self.writing = false;
                 if let Some(e) = error {
                     self.live.note = e;
                 }
                 // A cut turn waits for the user too, but it did not end.
-                self.mark = Some(Some(if cut { RESUMED } else { "" }));
+                self.mark = Some(Some(if interrupted { RESUMED } else { "" }));
             }
         }
         Vec::new()
@@ -490,13 +494,13 @@ fn stop(child: &mut Child, busy: bool) {
 
 pub fn run(
     store: &Store,
-    id: u32,
+    id: NittyId,
     mut argv: Vec<String>,
     permission_mode: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<()> {
     let n = store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
-    let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
+    let harness = n.harness().with_context(|| format!("chat {id} has no harness"))?;
     let mut s = Session::new(
         driver(harness).with_context(|| format!("no headless driver for chat {id}"))?,
         Approvals::new(store),
@@ -674,8 +678,8 @@ mod tests {
                         })
                         .collect(),
                 ),
-                (_, cut) => Event::Ended {
-                    cut: !cut.is_empty(),
+                (_, word) => Event::Ended {
+                    interrupted: !word.is_empty(),
                     error: None,
                 },
             };
@@ -754,6 +758,22 @@ mod tests {
                 ..Live::default()
             }
         );
+    }
+
+    #[test]
+    fn a_time_not_known_is_an_empty_string_as_older_builds_have_it() {
+        let v = serde_json::to_value(LiveTurn::default()).unwrap();
+        assert_eq!(v["at"], "");
+        assert_eq!(serde_json::from_value::<LiveTurn>(v).unwrap(), LiveTurn::default());
+        let live = Live {
+            since: Some(Timestamp::at("2026-12-22T10:00:00.120Z")),
+            ..Live::default()
+        };
+        let mut v = serde_json::to_value(&live).unwrap();
+        assert_eq!(v["since"], "2026-12-22T10:00:00.120Z");
+        assert_eq!(serde_json::from_value::<Live>(v.clone()).unwrap(), live);
+        v.as_object_mut().unwrap().remove("since").unwrap();
+        assert_eq!(serde_json::from_value::<Live>(v).unwrap(), Live::default());
     }
 
     #[test]
@@ -851,7 +871,7 @@ mod tests {
             ] {
                 assert!(s.read(l).is_empty() && s.approved().is_empty());
             }
-            assert!(s.live.asks.iter().all(|a| !a.at.is_empty()));
+            assert!(s.live.asks.iter().all(|a| a.at.is_some()));
         }
         crate::harness::approve::add(&store, &["cargo test".to_string()]).unwrap();
         for s in [&mut a, &mut b] {

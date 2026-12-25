@@ -11,7 +11,13 @@ use nanonities::app::launch;
 use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
+<<<<<<< HEAD
 use nanonities::domain::keys::Verb;
+=======
+use nanonities::domain::harness::Harness;
+use nanonities::domain::nitty::NittyId;
+use nanonities::domain::nitty::Session;
+>>>>>>> main
 use nanonities::domain::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::store::held;
 use std::fs;
@@ -19,13 +25,13 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 
 /// Runs `n8s claude-submit` as claude would, for nitty `id`; its stdout.
-fn hook(env: &Env, id: u32, prompt: &str, transcript: &str) -> String {
+fn hook(env: &Env, id: NittyId, prompt: &str, transcript: &str) -> String {
     let path = env.dir.path().join("transcript.jsonl");
     fs::write(&path, transcript).unwrap();
     hook_at(env, id, prompt, &path)
 }
 
-fn hook_at(env: &Env, id: u32, prompt: &str, path: &std::path::Path) -> String {
+fn hook_at(env: &Env, id: NittyId, prompt: &str, path: &std::path::Path) -> String {
     let store = &env.ctx.store;
     let input = serde_json::json!({ "prompt": prompt, "transcript_path": path, "hook_event_name": "UserPromptSubmit" });
     let mut child = Command::new(env!("CARGO_BIN_EXE_n8s"))
@@ -64,14 +70,14 @@ fn a_claude_nitty_cuts_a_new_subject() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
     .unwrap();
     run::show(ctx, n.id, false).unwrap();
-    wait_for("the fake of 1", || !args(store, 1).is_empty());
-    let a = args(store, 1);
+    wait_for("the fake of 1", || !args(store, NittyId(1)).is_empty());
+    let a = args(store, NittyId(1));
     let at = a.iter().position(|x| x == "--settings").expect("--settings");
     let settings: serde_json::Value = serde_json::from_str(&fs::read_to_string(&a[at + 1]).unwrap()).unwrap();
     let command = settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"]
@@ -90,50 +96,70 @@ fn a_claude_nitty_cuts_a_new_subject() {
     // one line passes and the marker is taken.
     // A session's first line is its seed: never cut, even off-topic.
     let first = "[nanonities] nitty 1: Claude topic\n\nnow plan the holiday trip to the mountains";
-    assert_eq!(hook(&env, 1, first, ""), "");
+    assert_eq!(hook(&env, NittyId(1), first, ""), "");
     let only = serde_json::json!({"type":"user","message":{"role":"user","content":first}}).to_string();
-    assert_eq!(hook(&env, 1, first, &only), "");
-    assert!(!shift::waiting(store, 1));
+    assert_eq!(hook(&env, NittyId(1), first, &only), "");
+    assert!(!shift::waiting(store, NittyId(1)));
     let transcript = r#"{"type":"user","message":{"role":"user","content":"how does the parser handle errors"}}"#;
-    assert_eq!(hook(&env, 1, "ok go on", transcript), "");
-    assert_eq!(hook(&env, 1, "/compact keep the parser notes please", transcript), "");
-    let pass = store.get(1).unwrap().file(held::PASS);
+    assert_eq!(hook(&env, NittyId(1), "ok go on", transcript), "");
+    assert_eq!(
+        hook(&env, NittyId(1), "/compact keep the parser notes please", transcript),
+        ""
+    );
+    let pass = store.get(NittyId(1)).unwrap().file(held::PASS);
     fs::write(&pass, "").unwrap();
     assert_eq!(
-        hook(&env, 1, "now plan the holiday trip to the mountains", transcript),
+        hook(
+            &env,
+            NittyId(1),
+            "now plan the holiday trip to the mountains",
+            transcript
+        ),
         ""
     );
     assert!(!pass.exists());
-    assert!(!shift::waiting(store, 1));
+    assert!(!shift::waiting(store, NittyId(1)));
 
     // Alt+Shift+s, as tmux forwards it to the sidebar: claude still holds
     // the blocked line, so only Enter is pressed, and the hook lets it pass.
     wait_for("the sidebar's row", || {
         t.capture(&ws.sidebar).unwrap().contains("Claude topic")
     });
+<<<<<<< HEAD
     shift::offer(store, 1, "plan the holiday trip").unwrap();
     t.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
+=======
+    shift::offer(store, NittyId(1), "plan the holiday trip").unwrap();
+    t.keys(&ws.sidebar, &["M-S"]).unwrap();
+>>>>>>> main
     wait_for("the pass marker", || pass.exists());
-    wait_for("an Enter in the pane", || lines(store, 1) == [""]);
-    assert!(!shift::waiting(store, 1));
+    wait_for("an Enter in the pane", || lines(store, NittyId(1)) == [""]);
+    assert!(!shift::waiting(store, NittyId(1)));
     fs::remove_file(&pass).unwrap();
 
     // A line left waiting opens a child on claude, and ctrl+c empties the
     // old session's input.
-    shift::offer(store, 1, "plan the holiday trip").unwrap();
+    shift::offer(store, NittyId(1), "plan the holiday trip").unwrap();
     wait_for("the child started", || {
-        store.get(2).is_ok_and(|c| c.meta.harness.is_some())
+        store.get(NittyId(2)).is_ok_and(|c| c.harness().is_some())
     });
-    let child = store.get(2).unwrap();
+    let child = store.get(NittyId(2)).unwrap();
     // Placement follows meaning: a trip is nothing like parsers, so it
     // opens at the top; without the model it stays under the old nitty.
-    assert!(matches!(child.parent(), None | Some(1)), "{:?}", child.parent());
-    assert_eq!(child.meta.harness.as_deref(), Some("claude"));
+    assert!(
+        matches!(child.parent(), None | Some(NittyId(1))),
+        "{:?}",
+        child.parent()
+    );
+    assert_eq!(child.harness(), Some(Harness::Claude));
     assert!(child.seed.ends_with("plan the holiday trip"), "{}", child.seed);
     wait_for("ctrl+c in the old pane", || {
-        lines(store, 1).last().map(String::as_str) == Some("INT")
+        lines(store, NittyId(1)).last().map(String::as_str) == Some("INT")
     });
-    assert!(t.live().unwrap().contains_key(&1), "the old session keeps running");
+    assert!(
+        t.live().unwrap().contains_key(&NittyId(1)),
+        "the old session keeps running"
+    );
 }
 
 /// Needs `minishlab/blink-8M`, downloaded on first use:
@@ -222,10 +248,10 @@ fn a_new_subject_is_placed_by_meaning() {
         )
         .unwrap();
     store
-        .create(Some(1), "Lexer tests for unbalanced braces", "add lexer tests")
+        .create(Some(NittyId(1)), "Lexer tests for unbalanced braces", "add lexer tests")
         .unwrap();
     let here = store
-        .create(Some(2), "Benchmark the lexer on large files", "time the lexer")
+        .create(Some(NittyId(2)), "Benchmark the lexer on large files", "time the lexer")
         .unwrap();
     assert_eq!(
         shift::placement(ctx, &here, "what should I cook for dinner tonight with pasta"),
@@ -236,14 +262,14 @@ fn a_new_subject_is_placed_by_meaning() {
         &here,
         "make the parser recover from a missing semicolon in match arms",
     );
-    assert_eq!(p, Some(1), "the parser topic, not the lexer benchmark");
+    assert_eq!(p, Some(NittyId(1)), "the parser topic, not the lexer benchmark");
     // Off the current path: another topic's child is found too.
     store
         .create(None, "Weekly meal planning", "plan the meals of the week")
         .unwrap();
     let pasta = store
         .create(
-            Some(4),
+            Some(NittyId(4)),
             "Pasta recipes for dinner",
             "cook pasta with tomatoes for dinner",
         )
@@ -265,16 +291,16 @@ fn a_claude_nitty_over_budget_hands_off() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
     .unwrap();
-    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    wait_for("the fake of 1", || !args(store, NittyId(1)).is_empty());
 
     // The transcript claude would write: past 200k the window is taken as
     // 1M, so this is 21% of it and still over the budget.
-    let session = store.get(1).unwrap().meta.session.unwrap();
+    let session = store.get(NittyId(1)).unwrap().session().unwrap().id.clone();
     let path = nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
     let path = env
         .dir
@@ -293,39 +319,46 @@ fn a_claude_nitty_over_budget_hands_off() {
 
     // A subagent's report is not the user's line: never cut.
     for prompt in AGENT_PROMPTS {
-        assert_eq!(hook_at(&env, 1, prompt, &path), "");
-        assert!(!shift::waiting(store, 1));
+        assert_eq!(hook_at(&env, NittyId(1), prompt, &path), "");
+        assert!(!shift::waiting(store, NittyId(1)));
     }
     // A short line on the same subject: blocked for the budget.
-    let out = hook_at(&env, 1, "ok go on", &path);
+    let out = hook_at(&env, NittyId(1), "ok go on", &path);
     assert!(out.contains("over budget"), "{out}");
-    assert!(shift::waiting(store, 1));
+    assert!(shift::waiting(store, NittyId(1)));
     // Asking for the return is never cut, even over budget.
-    assert_eq!(hook_at(&env, 1, "write the return", &path), "");
+    assert_eq!(hook_at(&env, NittyId(1), "write the return", &path), "");
 
     // The sidebar asks for the handoff: ctrl+c, then the prompt.
     wait_for("the handoff prompt", || {
-        lines(store, 1)
+        lines(store, NittyId(1))
             .iter()
             .any(|l| l.starts_with(nanonities::domain::prompt::HANDOFF_PREFIX))
     });
-    assert!(lines(store, 1).contains(&"INT".to_string()));
-    assert!(store.get(1).unwrap().file(held::HANDOFF_WAIT).is_file());
+    assert!(lines(store, NittyId(1)).contains(&"INT".to_string()));
+    assert!(store.get(NittyId(1)).unwrap().file(held::HANDOFF_WAIT).is_file());
 
     // The session writes it; the child opens, seeded with it and the line.
-    fs::write(store.get(1).unwrap().file(held::HANDOFF), "- Next: finish the parser").unwrap();
+    fs::write(
+        store.get(NittyId(1)).unwrap().file(held::HANDOFF),
+        "- Next: finish the parser",
+    )
+    .unwrap();
     wait_for("the child started", || {
-        store.get(2).is_ok_and(|c| c.meta.harness.is_some())
+        store.get(NittyId(2)).is_ok_and(|c| c.harness().is_some())
     });
-    let child = store.get(2).unwrap();
-    assert_eq!(child.parent(), Some(1));
+    let child = store.get(NittyId(2)).unwrap();
+    assert_eq!(child.parent(), Some(NittyId(1)));
     assert!(
         child.seed.contains("- Next: finish the parser") && child.seed.ends_with("ok go on"),
         "{}",
         child.seed
     );
-    assert!(!shift::waiting(store, 1));
-    assert!(ctx.tmux.live().unwrap().contains_key(&1), "the parent stays open");
+    assert!(!shift::waiting(store, NittyId(1)));
+    assert!(
+        ctx.tmux.live().unwrap().contains_key(&NittyId(1)),
+        "the parent stays open"
+    );
 }
 
 /// Runs one of claude's tool hooks for nitty 1, as claude does.
@@ -333,7 +366,7 @@ fn tool_hook(env: &Env, sub: &str, call: serde_json::Value) -> String {
     let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_n8s"))
         .arg(sub)
         .env("N8S_NITTY", "1")
-        .env("N8S_RETURN", env.ctx.store.get(1).unwrap().file("return.md"))
+        .env("N8S_RETURN", env.ctx.store.get(NittyId(1)).unwrap().file("return.md"))
         .env("N8S_CONFIG", env.dir.path().join("config.toml"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -355,19 +388,19 @@ fn a_long_turn_is_handed_over_by_itself() {
     let store = &ctx.store;
     run::workspace(ctx).unwrap();
     let n = store
-        .create_kind(None, "A build", "build the parser", None, "docs")
+        .create_kind(None, "A build", "build the parser", None, "docs".parse().unwrap())
         .unwrap();
     run::open(
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
     .unwrap();
-    wait_for("the fake of 1", || !args(store, 1).is_empty());
-    let n = store.get(1).unwrap();
+    wait_for("the fake of 1", || !args(store, NittyId(1)).is_empty());
+    let n = store.get(NittyId(1)).unwrap();
     let _ = fs::remove_file(n.file("waiting"));
     let path = env.dir.path().join("t.jsonl");
     let mut t = String::new();
@@ -402,29 +435,29 @@ fn a_long_turn_is_handed_over_by_itself() {
     // The turn ends with the handoff: the child opens, with no line typed.
     fs::write(n.file(held::HANDOFF), "The lexer is done.\n\n## Next\n\nThe tests.").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(store.get(2).is_err(), "the turn still runs");
+    assert!(store.get(NittyId(2)).is_err(), "the turn still runs");
     fs::write(n.file("waiting"), "").unwrap();
     wait_for("the child started", || {
-        store.get(2).is_ok_and(|c| c.meta.harness.is_some())
+        store.get(NittyId(2)).is_ok_and(|c| c.harness().is_some())
     });
-    let child = store.get(2).unwrap();
-    assert_eq!((child.parent(), child.meta.from), (Some(1), Some(1)));
-    assert_eq!(child.meta.kind, "docs", "the relay keeps the kind");
+    let child = store.get(NittyId(2)).unwrap();
+    assert_eq!((child.parent(), child.from), (Some(NittyId(1)), Some(NittyId(1))));
+    assert_eq!(child.kind.name(), "docs", "the relay keeps the kind");
     assert!(
         child.seed.contains("The lexer is done.") && child.seed.ends_with("The tests."),
         "{}",
         child.seed
     );
     std::thread::sleep(std::time::Duration::from_millis(1500));
-    assert!(store.get(3).is_err(), "handed over once");
+    assert!(store.get(NittyId(3)).is_err(), "handed over once");
 
     // Resumed, it gets the instructions it started with.
-    let (opened, spec) = launch::prepare(&env.ctx, 1, Layer::default(), None).unwrap();
+    let (opened, spec) = launch::prepare(&env.ctx, NittyId(1), Layer::default(), None).unwrap();
     assert_eq!(opened, launch::Opened::Resumed);
     assert!(
         spec.argv
             .iter()
-            .any(|a| a == nanonities::domain::kind::instructions("docs", false))
+            .any(|a| a == nanonities::domain::kind::instructions(&child.kind, false))
     );
 }
 
@@ -432,10 +465,14 @@ fn a_long_turn_is_handed_over_by_itself() {
 /// user, then `reply`.
 fn transcript_of_1(env: &Env, reply: &str, tokens: u64) -> std::path::PathBuf {
     let store = &env.ctx.store;
-    if store.get(1).unwrap().meta.session.is_none() {
-        store.start(1, "S", "claude", None).unwrap();
+    if store.get(NittyId(1)).unwrap().session().is_none() {
+        store
+            .start(NittyId(1), Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
     }
-    let path = nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
+    let path =
+        nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), &"S".parse().unwrap())
+            .unwrap();
     let path = env
         .dir
         .path()
@@ -464,7 +501,7 @@ fn an_answer_over_budget_is_a_budget_cut() {
         "2 and then look for a pasta recipe",
         "yes, and then look for a pasta recipe",
     ] {
-        let out = hook_at(&env, 1, line, &path);
+        let out = hook_at(&env, NittyId(1), line, &path);
         assert!(out.contains("over budget"), "{line}: {out}");
     }
 }
@@ -485,17 +522,17 @@ fn over_budget_a_doubtful_line_is_a_new_subject() {
     assert!(score > 0.37 && score < 0.53, "{score}");
     let reply = "It skips to the next statement.\n\nShould I remove the old worktrees and commit the channel file?";
     let under = transcript_of_1(&env, reply, 1000);
-    assert_eq!(hook_at(&env, 1, doubtful, &under), "");
+    assert_eq!(hook_at(&env, NittyId(1), doubtful, &under), "");
     let over = transcript_of_1(&env, reply, 210_000);
-    assert!(hook_at(&env, 1, doubtful, &over).contains("new subject"));
+    assert!(hook_at(&env, NittyId(1), doubtful, &over).contains("new subject"));
     for line in [
         "remove the old worktrees and commit the channel file",
         "make the parser recover from a missing semicolon",
     ] {
-        assert!(hook_at(&env, 1, line, &over).contains("over budget"), "{line}");
+        assert!(hook_at(&env, NittyId(1), line, &over).contains("over budget"), "{line}");
     }
     let split = "1. make the parser recover from a missing semicolon in match arms\n2. what should I cook for dinner tonight with pasta and tomatoes";
-    assert!(hook_at(&env, 1, split, &over).contains("several subjects"));
+    assert!(hook_at(&env, NittyId(1), split, &over).contains("several subjects"));
 }
 
 /// A shared file changed since the session's last line: claude's hook adds
@@ -561,7 +598,7 @@ fn an_agents_prompt_is_not_the_users_line() {
 fn own_edits_are_left_out_and_queued_notes_are_added() {
     let Some(env) = common::setup() else { return };
     let store = &env.ctx.store;
-    let n8s = |args: &[&str], id: u32, stdin: &str| {
+    let n8s = |args: &[&str], id: NittyId, stdin: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_n8s"))
             .args(args)
             .current_dir(&store.root)
@@ -608,7 +645,9 @@ fn own_edits_are_left_out_and_queued_notes_are_added() {
 
     // Resumed: with no message everything stays for the next line; the
     // notes stay queued for the hook, the notice goes in the message.
-    store.start(n.id, "S", "claude", None).unwrap();
+    store
+        .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+        .unwrap();
     store.close(n.id).unwrap();
     fs::write(&agents, "changed while closed\n").unwrap();
     n8s(&["note", "1", "while closed"], n.id, "");
@@ -648,60 +687,70 @@ fn a_split_line_opens_its_new_parts() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
     .unwrap();
     run::show(ctx, n.id, false).unwrap();
-    wait_for("the fake of 1", || !args(store, 1).is_empty());
+    wait_for("the fake of 1", || !args(store, NittyId(1)).is_empty());
     wait_for("the sidebar's row", || {
         ctx.tmux.capture(&ws.sidebar).unwrap().contains("Claude topic")
     });
     let line = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. buy a new bicycle";
     let plan: nanonities::domain::split::Plan = "0|1|2".parse().unwrap();
 
+<<<<<<< HEAD
     let pass = store.get(1).unwrap().file(held::PASS);
     shift::offer_split(store, 1, line, &plan).unwrap();
     ctx.tmux.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
     wait_for("an Enter in the pane", || lines(store, 1) == [""]);
     assert!(pass.exists() && !shift::waiting(store, 1) && store.get(2).is_err());
+=======
+    let pass = store.get(NittyId(1)).unwrap().file(held::PASS);
+    shift::offer_split(store, NittyId(1), line, &plan).unwrap();
+    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    wait_for("an Enter in the pane", || lines(store, NittyId(1)) == [""]);
+    assert!(pass.exists() && !shift::waiting(store, NittyId(1)) && store.get(NittyId(2)).is_err());
+>>>>>>> main
 
-    shift::offer_split(store, 1, line, &plan).unwrap();
+    shift::offer_split(store, NittyId(1), line, &plan).unwrap();
     assert!(!pass.exists());
     for (id, title, part) in [
         (2, "plan the holiday trip", "2. plan the holiday trip"),
         (3, "buy a new bicycle", "3. buy a new bicycle"),
     ] {
         wait_for("a new part's chat", || {
-            !(store.get(id).is_err() || args(store, id).is_empty())
+            !(store.get(NittyId(id)).is_err() || args(store, NittyId(id)).is_empty())
         });
-        let child = store.get(id).unwrap();
-        assert_eq!(child.meta.title, title);
-        assert_eq!(child.meta.harness.as_deref(), Some("claude"));
+        let child = store.get(NittyId(id)).unwrap();
+        assert_eq!(child.title, title);
+        assert_eq!(child.harness(), Some(Harness::Claude));
         assert_eq!(nanonities::domain::split::own(&child.seed).as_deref(), Some(part));
         assert!(child.seed.contains("1. make the parser faster"), "{}", child.seed);
     }
     wait_for("the kept part", || {
-        lines(store, 1) == ["", "INT", "Today: 1. make the parser faster"]
+        lines(store, NittyId(1)) == ["", "INT", "Today: 1. make the parser faster"]
     });
     assert!(pass.exists(), "the hook lets the kept part through");
     assert_eq!(
         ctx.tmux.workspace().unwrap().unwrap().main,
-        ctx.tmux.pane_of(1).unwrap().unwrap().id,
+        ctx.tmux.pane_of(NittyId(1)).unwrap().unwrap().id,
         "the session stays shown"
     );
 
     // No part stays: the first new chat is shown.
-    shift::offer_split(store, 1, line, &"|0,1|2".parse().unwrap()).unwrap();
-    wait_for("the chats", || !(store.get(5).is_err() || args(store, 5).is_empty()));
+    shift::offer_split(store, NittyId(1), line, &"|0,1|2".parse().unwrap()).unwrap();
+    wait_for("the chats", || {
+        !(store.get(NittyId(5)).is_err() || args(store, NittyId(5)).is_empty())
+    });
     wait_for("the first one shown", || {
         ctx.tmux
-            .pane_of(4)
+            .pane_of(NittyId(4))
             .unwrap()
             .is_some_and(|p| ctx.tmux.workspace().unwrap().is_some_and(|w| w.main == p.id))
     });
-    let own = nanonities::domain::split::own(&store.get(4).unwrap().seed);
+    let own = nanonities::domain::split::own(&store.get(NittyId(4)).unwrap().seed);
     assert_eq!(
         own.as_deref(),
         Some("1. make the parser faster\n2. plan the holiday trip")
@@ -774,7 +823,7 @@ fn a_new_prompt_opens_a_chat_per_subject() {
     });
     let text = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. make the parser smaller";
     let plan: nanonities::domain::split::Plan = "|0,2|1".parse().unwrap();
-    let main = |id: u32| {
+    let main = |id: NittyId| {
         ctx.tmux
             .pane_of(id)
             .unwrap()
@@ -786,13 +835,23 @@ fn a_new_prompt_opens_a_chat_per_subject() {
         shift::new_prompt(ctx, "another", None, || {}).is_err(),
         "one waits at a time"
     );
+<<<<<<< HEAD
     ctx.tmux.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
     wait_for("the one chat", || !(store.get(1).is_err() || args(store, 1).is_empty()));
     assert_eq!(store.get(1).unwrap().seed, text);
     wait_for("it is shown", || main(1));
     assert!(!shift::new_waits(store) && store.get(2).is_err());
+=======
+    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    wait_for("the one chat", || {
+        !(store.get(NittyId(1)).is_err() || args(store, NittyId(1)).is_empty())
+    });
+    assert_eq!(store.get(NittyId(1)).unwrap().seed, text);
+    wait_for("it is shown", || main(NittyId(1)));
+    assert!(!shift::new_waits(store) && store.get(NittyId(2)).is_err());
+>>>>>>> main
 
-    shift::offer_new(store, text, Some("claude"), &plan).unwrap();
+    shift::offer_new(store, text, Some(Harness::Claude), &plan).unwrap();
     let parts = [
         (
             2,
@@ -803,16 +862,16 @@ fn a_new_prompt_opens_a_chat_per_subject() {
     ];
     for (id, title, part) in parts {
         wait_for("a subject's chat", || {
-            !(store.get(id).is_err() || args(store, id).is_empty())
+            !(store.get(NittyId(id)).is_err() || args(store, NittyId(id)).is_empty())
         });
-        let n = store.get(id).unwrap();
-        assert_eq!((n.meta.title.as_str(), n.parent()), (title, None));
-        assert_eq!(n.meta.harness.as_deref(), Some("claude"));
+        let n = store.get(NittyId(id)).unwrap();
+        assert_eq!((n.title.as_str(), n.parent()), (title, None));
+        assert_eq!(n.harness(), Some(Harness::Claude));
         assert_eq!(nanonities::domain::split::own(&n.seed).as_deref(), Some(part));
         assert!(nanonities::domain::prompt::prompt_of(&n).starts_with("Today:"));
     }
-    wait_for("the first is shown", || main(2));
-    assert!(!shift::new_waits(store) && store.get(4).is_err());
+    wait_for("the first is shown", || main(NittyId(2)));
+    assert!(!shift::new_waits(store) && store.get(NittyId(4)).is_err());
 }
 
 /// Needs `minishlab/blink-8M`.
@@ -827,11 +886,11 @@ fn a_new_prompt_is_split_only_when_its_subjects_differ() {
     let new = |text: &str| shift::new_prompt(ctx, text, None, || {}).unwrap();
     assert_eq!(
         new(&format!("1. {parser}\n2. add parser tests for a missing semicolon")),
-        Some(1)
+        Some(NittyId(1))
     );
-    assert_eq!(new(&format!("{parser}, and {dinner}")), Some(2));
+    assert_eq!(new(&format!("{parser}, and {dinner}")), Some(NittyId(2)));
     assert_eq!(new(&format!("1. {parser}\n2. {dinner}")), None);
-    assert!(shift::new_waits(store) && store.get(3).is_err());
+    assert!(shift::new_waits(store) && store.get(NittyId(3)).is_err());
 }
 
 /// claude's own screen asks something in the middle of a turn: the chat
@@ -846,13 +905,13 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
     .unwrap();
-    wait_for("the fake of 1", || !args(store, 1).is_empty());
-    let n = store.get(1).unwrap();
+    wait_for("the fake of 1", || !args(store, NittyId(1)).is_empty());
+    let n = store.get(NittyId(1)).unwrap();
     let ask = |driven: bool| {
         let mut c = Command::new(env!("CARGO_BIN_EXE_n8s"));
         c.arg("claude-ask")
@@ -877,9 +936,13 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
         row().waiting && !row().stats.waiting,
         "blocked, not its user's turn to write"
     );
-    assert_eq!(run::close(ctx, 1, false).unwrap(), run::Closed::Busy, "the turn runs");
+    assert_eq!(
+        run::close(ctx, NittyId(1), false).unwrap(),
+        run::Closed::Busy,
+        "the turn runs"
+    );
 
-    let pane = ctx.tmux.pane_of(1).unwrap().unwrap().id;
+    let pane = ctx.tmux.pane_of(NittyId(1)).unwrap().unwrap().id;
     for l in ["────────", "❯ x", "────────"] {
         ctx.tmux.type_line(&pane, l).unwrap();
     }
@@ -897,7 +960,7 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
     assert!(!n.file(ASKING).exists());
 
     ask(false);
-    held::through(store, 1, "go on").unwrap();
+    held::through(store, NittyId(1), "go on").unwrap();
     assert!(!n.file(ASKING).exists());
 }
 
@@ -911,7 +974,7 @@ fn the_summary_of_earlier_chats_is_not_the_subject() {
     let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
     store.create(None, "Pasta recipes for dinner", dinner).unwrap();
     let seed = "New subject, from nitty 1 \"Pasta recipes for dinner\".\nParent: /p\n\nhow does the parser recover from a missing semicolon";
-    let n = create::create_from(store, None, "Rust parser error recovery", seed, Some(1)).unwrap();
+    let n = create::create_from(store, None, "Rust parser error recovery", seed, Some(NittyId(1))).unwrap();
     let first = create::first_message(store, &n);
     assert!(first.contains(dinner), "{first}");
     let judge = |line: &str| {

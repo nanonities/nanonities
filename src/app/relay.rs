@@ -1,26 +1,26 @@
-//! The relay (The slice, point 8): a budget cut inside a turn. A build is
-//! one long turn, so the cut between the user's lines never sees it.
+//! The relay: a budget cut inside a turn. A build is one long turn, so the
+//! cut between the user's lines never sees it.
 //!
 //! After every tool call n8s reads the context. At `[budget] relay` the
 //! session is asked, once a turn, to commit and write `handoff.md`; at
 //! `[budget] stop` every tool but those two steps is refused. When that turn
 //! ends with work left in the handoff, a child goes on by itself.
 //!
-//! The file `relay` in the nitty's folder holds how far the turn is. A line
-//! of the user's starts a new turn and removes it.
+//! How far the turn is: [`Relay`]. A line of the user's starts a new turn.
 
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::config::{Layer, Settings};
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{NITTY, Nitty, State, WAITING};
+use crate::domain::relay::{Relay, Step};
 use crate::harness::usage::Usage;
 use crate::store::Store;
-use crate::store::held::{ASKED, HANDOFF, HANDOFF_WAIT, RELAY, SHIFT, STOPPED, state};
+use crate::store::held::{self, HANDOFF};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +38,6 @@ impl From<&Settings> for Limits {
             stop: s.budget_stop,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Go,
-    Ask,
-    Stop,
 }
 
 impl Limits {
@@ -85,16 +78,16 @@ fn request(handoff: &Path, context: u64) -> String {
 
 /// The answer to claude's `PostToolUse` hook, given its JSON: the request,
 /// once a turn, or nothing.
-pub fn after_tool(ctx: &Ctx, id: u32, raw: &str) -> Result<Option<String>> {
+pub fn after_tool(ctx: &Ctx, id: NittyId, raw: &str) -> Result<Option<String>> {
     let call: Value = serde_json::from_str(raw).context("reading the hook's JSON")?;
     // A subagent has a context of its own.
     if call["agent_id"].is_string() {
         return Ok(None);
     }
     let n = ctx.store.get(id)?;
-    let at = state(&n);
+    let relay = held::relay(&n.dir);
     // Or the budget cut is already asking for a handoff.
-    if at.as_deref().is_some_and(|s| s != ASKED) || n.file(HANDOFF_WAIT).exists() {
+    if !relay.is_open() || held::is_handing_off(&n.dir) {
         return Ok(None);
     }
     let limits = Limits::from(&ctx.launch_settings()?);
@@ -104,24 +97,19 @@ pub fn after_tool(ctx: &Ctx, id: u32, raw: &str) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let u = crate::harness::usage::claude(&fs::read_to_string(path)?, n.meta.llm.as_deref());
-    match (limits.step(&u), at) {
-        (Step::Stop, Some(_)) => {
-            fs::write(n.file(RELAY), STOPPED)?;
-            Ok(None)
-        }
-        (Step::Ask | Step::Stop, None) => {
-            // Tools that ran together end together: one of them asks.
-            let Ok(mut f) = fs::File::create_new(n.file(RELAY)) else {
-                return Ok(None);
-            };
-            f.write_all(ASKED.as_bytes())?;
-            let handoff = n.file(HANDOFF);
-            if handoff.exists() {
-                fs::remove_file(&handoff)?;
-            }
+    let u = crate::harness::usage::claude(&fs::read_to_string(path)?, n.llm());
+    match relay.after_tool(limits.step(&u)) {
+        // Tools that ran together end together: one of them asks.
+        Some(Relay::Asked) if held::begin_relay(&n)? => {
             let event = call["hook_event_name"].as_str().unwrap_or("PostToolUse");
-            Ok(Some(json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": request(&handoff, u.context) } }).to_string()))
+            let asks = request(&n.file(HANDOFF), u.context);
+            Ok(Some(
+                json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": asks } }).to_string(),
+            ))
+        }
+        Some(Relay::Stopped) => {
+            held::set_relay(&n, &Relay::Stopped)?;
+            Ok(None)
         }
         _ => Ok(None),
     }
@@ -131,7 +119,7 @@ pub fn after_tool(ctx: &Ctx, id: u32, raw: &str) -> Result<Option<String>> {
 /// refusal of all but the commit and the handoff; else nothing. `dir` is the
 /// nitty's folder. It runs before every tool, so it reads one small file.
 pub fn before_tool(dir: &Path, raw: &str) -> Option<String> {
-    if fs::read_to_string(dir.join(RELAY)).ok()? != STOPPED || dir.join(HANDOFF_WAIT).exists() {
+    if held::relay(dir) != Relay::Stopped || held::is_handing_off(dir) {
         return None;
     }
     let call: Value = serde_json::from_str(raw).ok()?;
@@ -176,16 +164,16 @@ fn left(handoff: &str) -> Option<(&str, &str)> {
 /// Whether this chat's turn has ended with a handoff that n8s asked for and
 /// that leaves work, and nothing runs in the background any more.
 pub fn is_ready(n: &Nitty) -> bool {
-    n.meta.state == State::Open
-        && state(n).is_some_and(|s| s == ASKED || s == STOPPED)
-        && ![SHIFT, HANDOFF_WAIT].iter().any(|f| n.file(f).exists())
+    n.state() == State::Open
+        && held::relay(&n.dir).wants_handoff()
+        && !held::holds_line(n)
         // Empty: the turn ended, and was not cut short.
         && fs::metadata(n.file(WAITING)).is_ok_and(|m| m.len() == 0)
-        && fs::read_to_string(n.file(HANDOFF)).is_ok_and(|h| left(&h).is_some())
+        && held::handoff(n).is_ok_and(|h| left(&h).is_some())
         && !crate::harness::drive::has_jobs(n)
 }
 
-pub fn ready(store: &Store) -> Result<Vec<u32>> {
+pub fn ready(store: &Store) -> Result<Vec<NittyId>> {
     Ok(store.all()?.iter().filter(|n| is_ready(n)).map(|n| n.id).collect())
 }
 
@@ -214,28 +202,28 @@ fn seed(store: &Store, n: &Nitty, handoff: &str) -> Result<String> {
     Ok(format!(
         "Continues nitty {} \"{}\", whose context went over budget in the middle of its work. Its handoff:\n\n{done}\n\n{place}What it was asked, if the handoff leaves something unclear: {}\n\n{}\n\n{task}",
         n.id,
-        n.meta.title,
+        n.title,
         n.file(NITTY).display(),
         crate::domain::prompt::REST,
     ))
 }
 
 /// Opens the child that goes on with the work: in the same conversation, on
-/// the same harness and model, of the same kind. It takes the main area only from its parent,
-/// which stays open.
-pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
+/// the same harness and model, of the same kind. It takes the main area only
+/// from its parent, which stays open.
+pub fn start(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
-    let seed = seed(&ctx.store, &n, &fs::read_to_string(n.file(HANDOFF))?)?;
+    let seed = seed(&ctx.store, &n, &held::handoff(&n)?)?;
     let shown = run::is_shown(ctx, id)?;
     // First: a child that fails to start is not tried again and again.
-    fs::remove_file(n.file(RELAY))?;
-    let child = create::create_kind(&ctx.store, Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
+    held::set_relay(&n, &held::relay(&n.dir).new_turn())?;
+    let child = create::create_kind(&ctx.store, Some(id), &n.title, &seed, Some(id), n.kind.clone())?;
     run::open(
         ctx,
         child.id,
         Layer {
-            harness: n.meta.harness.clone(),
-            llm: n.meta.llm.clone(),
+            harness: n.harness(),
+            llm: n.llm().map(String::from),
             ..Layer::default()
         },
     )?;
@@ -248,6 +236,8 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
 
     const L: Limits = Limits {
         ask: 120_000,
@@ -295,7 +285,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "a build", "build it").unwrap();
-        let n = store.start(n.id, "S", "claude", None).unwrap();
+        let n = store
+            .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
         (dir, store, n)
     }
 
@@ -307,9 +299,9 @@ mod tests {
             before_tool(&n.dir, &json!({ "tool_name": tool, "tool_input": input }).to_string())
         };
         assert_eq!(denied("Read", json!({ "file_path": "/x" })), None);
-        fs::write(n.file(RELAY), ASKED).unwrap();
+        held::set_relay(&n, &Relay::Asked).unwrap();
         assert_eq!(denied("Read", json!({ "file_path": "/x" })), None);
-        fs::write(n.file(RELAY), STOPPED).unwrap();
+        held::set_relay(&n, &Relay::Stopped).unwrap();
         for (tool, input) in [
             ("Read", json!({ "file_path": "/x" })),
             ("Write", json!({ "file_path": "/x/handoff.md" })),
@@ -338,7 +330,7 @@ mod tests {
     #[test]
     fn only_an_ended_turn_with_work_left_goes_on() {
         let (_d, _s, n) = open();
-        fs::write(n.file(RELAY), ASKED).unwrap();
+        held::set_relay(&n, &Relay::Asked).unwrap();
         fs::write(n.file(WAITING), "").unwrap();
         assert!(!is_ready(&n), "the task was finished: no handoff");
         for done in [
@@ -368,10 +360,10 @@ mod tests {
         fs::remove_file(n.file(WAITING)).unwrap();
         assert!(!is_ready(&n), "still running");
         fs::write(n.file(WAITING), "").unwrap();
-        fs::write(n.file(HANDOFF_WAIT), "a line").unwrap();
+        fs::write(n.file(held::HANDOFF_WAIT), "a line").unwrap();
         assert!(!is_ready(&n), "the budget cut has it");
-        fs::remove_file(n.file(HANDOFF_WAIT)).unwrap();
-        fs::remove_file(n.file(RELAY)).unwrap();
+        fs::remove_file(n.file(held::HANDOFF_WAIT)).unwrap();
+        held::set_relay(&n, &Relay::Watching).unwrap();
         assert!(!is_ready(&n), "an old handoff");
     }
 
@@ -394,7 +386,7 @@ mod tests {
             s.contains(&format!("Its worktree is {}: go on there", tree.display())),
             "{s}"
         );
-        let child = create::create_from(&store, Some(1), "a build", &s, Some(1)).unwrap();
+        let child = create::create_from(&store, Some(NittyId(1)), "a build", &s, Some(NittyId(1))).unwrap();
         assert_eq!(crate::domain::prompt::prompt_of(&child), "The tests.");
         // Not named, or not there: the one with the chat's id, if any.
         assert_eq!(worktree(&store, &n, "Worktree: /not/there"), None);

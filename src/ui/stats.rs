@@ -1,5 +1,5 @@
 //! The numbers on the status bar and at the foot of the sidebar: the shown
-//! nitty's, and the global ones over every nitty (UI points 15–19).
+//! nitty's, and the global ones over every nitty.
 //!
 //! The bar is tmux's pane border (`pane-border-status bottom`). The shown
 //! nitty's line is the pane option `@n8s_stats`, so it moves with the pane
@@ -17,7 +17,7 @@ pub fn nitty_line(r: &Row, now: u64) -> String {
     let model = r.usage.as_ref().and_then(|u| u.model.clone()).or_else(|| r.llm.clone());
     match (&r.harness, model) {
         (Some(h), Some(m)) => parts.push(format!("{h} {m}")),
-        (Some(h), None) => parts.push(h.clone()),
+        (Some(h), None) => parts.push(h.to_string()),
         _ => {}
     }
     if let Some(u) = &r.usage {
@@ -37,9 +37,8 @@ pub fn nitty_line(r: &Row, now: u64) -> String {
         if u.cache_read > 0 {
             parts.push(format!("{} cache", tokens(u.cache_read)));
         }
-        let first = u.first.as_deref().and_then(clock::parse);
-        let last = u.last.as_deref().and_then(clock::parse);
-        if let (Some(f), Some(l)) = (first, last) {
+        if let (Some(f), Some(l)) = (u.first, u.last) {
+            let (f, l) = (f.seconds(), l.seconds());
             let idle = now.saturating_sub(l);
             if idle >= 60 {
                 parts.push(format!("idle {}", clock::span(idle)));
@@ -135,6 +134,8 @@ pub fn read_since<'a>(all: impl IntoIterator<Item = &'a Usage>, now: u64, back: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::clock::Timestamp;
+    use crate::domain::harness::Harness;
 
     fn usage(context: u64, turns: u32, peak: u64, (at, read): (&str, u64)) -> Usage {
         Usage {
@@ -143,11 +144,11 @@ mod tests {
             turns,
             cache_read: read,
             model: Some("claude-opus-5-5".into()),
-            first: Some("2026-12-22T10:00:00Z".into()),
-            last: Some("2026-12-22T10:14:30Z".into()),
+            first: Some(Timestamp::at("2026-12-22T10:00:00Z")),
+            last: Some(Timestamp::at("2026-12-22T10:14:30Z")),
             peak,
             hours: [(
-                clock::parse(at).unwrap(),
+                Timestamp::at(at).seconds(),
                 Sent {
                     cache_read: read,
                     ..Sent::default()
@@ -163,21 +164,21 @@ mod tests {
         let r = Row {
             live: true,
             open: true,
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             llm: None,
             usage: Some(usage(53_003, 12, 60_000, ("2026-12-22T10:00:00Z", 1_200_000))),
             memory: 0,
             ..Row::default()
         };
-        let t = clock::parse("2026-12-22T10:15:00Z").unwrap();
+        let t = Timestamp::at("2026-12-22T10:15:00Z").seconds();
         assert_eq!(
             nitty_line(&r, t),
             "claude claude-opus-5-5 · 53k / 200k (26%) · 12 turns · 1.2M cache · up 15m"
         );
-        let t = clock::parse("2026-12-22T10:20:00Z").unwrap();
+        let t = Timestamp::at("2026-12-22T10:20:00Z").seconds();
         assert!(nitty_line(&r, t).ends_with("idle 5m"));
         let pi = Row {
-            harness: Some("pi".into()),
+            harness: Some(Harness::Pi),
             usage: Some(Usage {
                 context: 40,
                 window: 100,
@@ -192,7 +193,7 @@ mod tests {
     #[test]
     fn the_global_line() {
         // Local midnight is between the two hours of cache reads.
-        let now = clock::parse("2026-12-22T09:00:00Z").unwrap();
+        let now = Timestamp::at("2026-12-22T09:00:00Z").seconds();
         let mut rows = [
             Row {
                 live: true,
@@ -230,7 +231,7 @@ mod tests {
 
     #[test]
     fn hours_and_days_keep_the_empty_ones() {
-        let at = |t: &str| clock::parse(t).unwrap();
+        let at = |t: &str| Timestamp::at(t).seconds();
         let now = at("2026-12-22T09:30:00Z");
         let all = [
             usage(1, 1, 1, ("2026-12-21T23:00:00Z", 100)),

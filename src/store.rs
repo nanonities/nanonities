@@ -3,17 +3,22 @@
 
 pub mod config_file;
 pub mod embedding;
+mod error;
 pub mod flow;
 pub mod held;
 pub mod note;
 pub mod notice;
+pub mod record;
 pub mod selected;
 pub mod topics;
 
 use crate::domain::clock;
-use crate::domain::kind::{TALK, TASK, file, is_plain};
-use crate::domain::nitty::{DIR, LOG, Meta, NITTY, Nitty, OPENED, RETURN, State, WROTE};
-use anyhow::{Context, Result, bail};
+use crate::domain::clock::Timestamp;
+use crate::domain::kind::{Kind, file};
+use crate::domain::nitty::NittyId;
+use crate::domain::nitty::{DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
+use crate::store::error::OnFile;
+pub use crate::store::error::{Error, Result};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -33,7 +38,7 @@ impl Store {
                 });
             }
         }
-        bail!("no {DIR}/ here or above; run `n8s init` at the project's root")
+        Err(Error::NoProject)
     }
 
     /// Creates `.nanonities/` at `root`; it ignores itself in git.
@@ -41,7 +46,8 @@ impl Store {
         let store = Store {
             root: root.to_path_buf(),
         };
-        fs::create_dir_all(store.nitties_dir())?;
+        let dir = store.nitties_dir();
+        fs::create_dir_all(&dir).on("creating", &dir)?;
         write_if_missing(&store.dir().join(".gitignore"), "*\n")?;
         write_if_missing(&store.config_path(), PROJECT_CONFIG)?;
         Ok(store)
@@ -53,8 +59,9 @@ impl Store {
 
     /// Held while ids are given or the groups are read and changed.
     pub(crate) fn lock(&self) -> Result<fs::File> {
-        let lock = fs::File::create(self.dir().join("lock"))?;
-        lock.lock()?;
+        let path = self.dir().join("lock");
+        let lock = fs::File::create(&path).on("writing", &path)?;
+        lock.lock().on("locking", &path)?;
         Ok(lock)
     }
 
@@ -79,53 +86,46 @@ impl Store {
         let doc = |n: Nitty| {
             // A return that cannot be read hides only itself.
             let ret = n.read_return().ok().flatten().unwrap_or_default();
-            crate::domain::search::Doc::new(n.id, &n.meta.title, &n.seed, &ret)
+            crate::domain::search::Doc::new(n.id, &n.title, &n.seed, &ret)
         };
         Ok(self.all()?.into_iter().map(doc).collect())
     }
 
-    pub fn get(&self, id: u32) -> Result<Nitty> {
-        self.all()?
-            .into_iter()
-            .find(|n| n.id == id)
-            .with_context(|| format!("no nitty {id}"))
+    pub fn get(&self, id: NittyId) -> Result<Nitty> {
+        self.all()?.into_iter().find(|n| n.id == id).ok_or(Error::NoNitty(id))
     }
 
     /// The user wrote in the nitty: now.
     pub fn wrote(&self, n: &Nitty) -> Result<()> {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis());
-        fs::write(n.file(WROTE), now.to_string()).with_context(|| format!("writing in {}", n.dir.display()))
+        fs::write(n.file(WROTE), clock::millis().to_string()).on("writing in", &n.dir)
     }
 
     /// The user opened the chat, or writes in it: now.
-    pub fn opened(&self, id: u32) -> Result<()> {
+    pub fn opened(&self, id: NittyId) -> Result<()> {
         let n = self.get(id)?;
-        fs::write(n.file(OPENED), clock::millis().to_string())
-            .with_context(|| format!("writing in {}", n.dir.display()))
+        fs::write(n.file(OPENED), clock::millis().to_string()).on("writing in", &n.dir)
     }
 
     pub fn save(&self, n: &Nitty) -> Result<()> {
         let path = n.file(NITTY);
-        replace(&path, &n.render()?)
+        replace(&path, &record::render(n)?)
     }
 
     /// A new nitty in state `proposed`: a top chat without a parent, else a
     /// child of `parent`, at any depth.
-    pub fn create(&self, parent: Option<u32>, title: &str, seed: &str) -> Result<Nitty> {
-        self.create_kind(parent, title, seed, None, TALK)
+    pub fn create(&self, parent: Option<NittyId>, title: &str, seed: &str) -> Result<Nitty> {
+        self.create_kind(parent, title, seed, None, Kind::Talk)
     }
 
     /// The same, of any kind, and of a chat that came out of chat `from`.
     /// `create.rs` writes down what was said in that one.
     pub fn create_kind(
         &self,
-        parent: Option<u32>,
+        parent: Option<NittyId>,
         title: &str,
         seed: &str,
-        from: Option<u32>,
-        kind: &str,
+        from: Option<NittyId>,
+        kind: Kind,
     ) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
         let lock = self.lock()?;
@@ -138,24 +138,18 @@ impl Store {
                 (a, p.dir)
             }
         };
-        let id = self.all()?.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let id = NittyId(self.all()?.iter().map(|n| n.id.0).max().unwrap_or(0) + 1);
         let dir = base.join(id.to_string());
-        fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        fs::create_dir(&dir).on("creating", &dir)?;
         let seed = if seed.trim().is_empty() { title } else { seed };
         let n = Nitty {
             id,
             ancestors,
-            meta: Meta {
-                title: title.trim().to_string(),
-                state: State::Proposed,
-                created: clock::now(),
-                kind: kind.to_string(),
-                harness: None,
-                llm: None,
-                session: None,
-                from,
-                apart: false,
-            },
+            title: title.trim().to_string(),
+            created: Timestamp::now().whole_second(),
+            kind,
+            from,
+            lifecycle: Lifecycle::Proposed(Proposal::default()),
             seed: seed.trim().to_string(),
             dir,
         };
@@ -168,28 +162,18 @@ impl Store {
     }
 
     /// A proposal gets its session: `proposed` becomes `open`.
-    pub fn start(&self, id: u32, session: &str, harness: &str, llm: Option<&str>) -> Result<Nitty> {
-        let mut n = self.get(id)?;
-        if n.meta.state != State::Proposed {
-            bail!("nitty {id} already has a session");
-        }
-        n.meta.state = State::Open;
-        n.meta.session = Some(session.to_string());
-        n.meta.harness = Some(harness.to_string());
-        n.meta.llm = llm.map(str::to_string);
+    pub fn start(&self, id: NittyId, session: Session) -> Result<Nitty> {
+        let event = format!("opened: {}, session {}", session.harness, session.id);
+        let n = self.get(id)?.start(session)?;
         self.save(&n)?;
-        log(&n, &format!("opened: {harness}, session {session}"), None)?;
+        log(&n, &event, None)?;
         Ok(n)
     }
 
     /// Closes a nitty, with its return if there is one.
     /// The return is copied into the log; `return.md` stays while closed.
-    pub fn close(&self, id: u32) -> Result<Nitty> {
-        let mut n = self.get(id)?;
-        if n.meta.state != State::Open {
-            bail!("nitty {id} is not open");
-        }
-        n.meta.state = State::Closed;
+    pub fn close(&self, id: NittyId) -> Result<Nitty> {
+        let n = self.get(id)?.close()?;
         self.save(&n)?;
         match n.read_return()? {
             Some(ret) => log(&n, "closed", Some(&ret))?,
@@ -201,16 +185,12 @@ impl Store {
     /// Writing in a closed nitty reopens it: the same session resumes. The
     /// last return is already in the log, so `return.md` is removed: while
     /// open, its presence means the session has written a new one.
-    pub fn reopen(&self, id: u32) -> Result<Nitty> {
-        let mut n = self.get(id)?;
-        if n.meta.state != State::Closed || n.meta.session.is_none() {
-            bail!("nitty {id} is not a closed nitty with a session");
-        }
-        n.meta.state = State::Open;
+    pub fn reopen(&self, id: NittyId) -> Result<Nitty> {
+        let n = self.get(id)?.reopen()?;
         self.save(&n)?;
         let ret = n.file(RETURN);
         if ret.exists() {
-            fs::remove_file(&ret)?;
+            fs::remove_file(&ret).on("removing", &ret)?;
         }
         log(&n, "reopened", None)?;
         Ok(n)
@@ -223,21 +203,21 @@ pub(crate) fn replace(path: &Path, text: &str) -> Result<()> {
     let new = path.with_extension(format!("new-{}", std::process::id()));
     fs::write(&new, text)
         .and_then(|()| fs::rename(&new, path))
-        .with_context(|| format!("writing {}", path.display()))
+        .on("writing", path)
 }
 
 /// Collects the nitties in `dir` and below; `ancestors` are the ids above it.
-fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
+fn walk(dir: &Path, ancestors: &[NittyId], out: &mut Vec<Nitty>) -> Result<()> {
     if !dir.is_dir() {
         return Ok(());
     }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+    for entry in fs::read_dir(dir).on("reading", dir)? {
+        let entry = entry.on("reading", dir)?;
+        let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<NittyId>().ok()) else {
             continue;
         };
         // A link is where a moved chat was (`moves.rs`).
-        if entry.file_type()?.is_symlink() {
+        if entry.file_type().on("reading", &entry.path())?.is_symlink() {
             continue;
         }
         let sub = entry.path();
@@ -245,8 +225,12 @@ fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
         if !file.is_file() {
             continue;
         }
-        let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-        out.push(Nitty::parse(&text, id, ancestors.to_vec(), sub.clone())?);
+        let text = fs::read_to_string(&file).on("reading", &file)?;
+        let nitty = record::parse(&text, id, ancestors.to_vec(), sub.clone()).map_err(|why| Error::Record {
+            path: file,
+            why: why.into(),
+        })?;
+        out.push(nitty);
         let mut below = ancestors.to_vec();
         below.push(id);
         walk(&sub, &below, out)?;
@@ -257,14 +241,17 @@ fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
 /// Appends one event to the nitty's `log.md`.
 pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
     let path = n.file(LOG);
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
-    let mut entry = format!("## {} {event}\n\n", clock::now());
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .on("writing", &path)?;
+    let mut entry = format!("## {} {event}\n\n", Timestamp::now().whole_second());
     if let Some(body) = body {
         entry.push_str(body.trim());
         entry.push_str("\n\n");
     }
-    f.write_all(entry.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))
+    f.write_all(entry.as_bytes()).on("writing", &path)
 }
 
 const PROJECT_CONFIG: &str = "\
@@ -287,7 +274,7 @@ const PROJECT_CONFIG: &str = "\
 
 fn write_if_missing(path: &Path, text: &str) -> Result<()> {
     if !path.exists() {
-        fs::write(path, text)?;
+        fs::write(path, text).on("writing", path)?;
     }
     Ok(())
 }
@@ -296,8 +283,8 @@ fn write_if_missing(path: &Path, text: &str) -> Result<()> {
 /// of the same session may run at the same time.
 pub(crate) fn lock(n: &Nitty) -> Result<fs::File> {
     let path = n.file("seen.lock");
-    let f = fs::File::create(&path).with_context(|| format!("writing {}", path.display()))?;
-    f.lock()?;
+    let f = fs::File::create(&path).on("writing", &path)?;
+    f.lock().on("locking", &path)?;
     Ok(f)
 }
 
@@ -308,24 +295,18 @@ impl Nitty {
         fs::read_to_string(self.file(WROTE))
             .ok()
             .and_then(|s| s.trim().parse().ok())
-            .unwrap_or_else(|| clock::parse(&self.meta.created).unwrap_or(0) * 1000)
+            .unwrap_or_else(|| self.created.millis())
     }
 
-    /// When the user was last here, opening it or writing in it, as harnesses
-    /// write times. `line` is the time of its last line, for a chat from
-    /// before [`WROTE`]: a line that waited its turn has a later one than when
-    /// it was written.
-    pub fn last_open(&self, line: &str) -> String {
+    /// When the user was last here, opening it or writing in it. `line` is the
+    /// time of its last line, for a chat from before [`WROTE`]: a line that
+    /// waited its turn has a later one than when it was written.
+    pub fn last_open(&self, line: Option<Timestamp>) -> Option<Timestamp> {
         let read = |f| {
-            fs::read_to_string(self.file(f))
-                .ok()?
-                .trim()
-                .parse()
-                .ok()
-                .map(clock::stamp_ms)
+            let ms = fs::read_to_string(self.file(f)).ok()?.trim().parse().ok()?;
+            Some(Timestamp::from_millis(ms))
         };
-        let wrote = read(WROTE).unwrap_or_else(|| line.to_string());
-        read(OPENED).map_or(wrote.clone(), |o| o.max(wrote))
+        read(OPENED).max(read(WROTE).or(line))
     }
 
     /// The return, if any.
@@ -334,37 +315,14 @@ impl Nitty {
         if !path.exists() {
             return Ok(None);
         }
-        let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text = fs::read_to_string(&path).on("reading", &path)?;
         Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
-    }
-
-    fn render(&self) -> Result<String> {
-        let front = toml::to_string(&self.meta)?;
-        Ok(format!("+++\n{front}+++\n\n{}\n", self.seed.trim()))
-    }
-
-    fn parse(text: &str, id: u32, ancestors: Vec<u32>, dir: PathBuf) -> Result<Nitty> {
-        let ctx = || dir.join(NITTY).display().to_string();
-        let rest = text
-            .strip_prefix("+++\n")
-            .with_context(|| format!("{}: no front matter", ctx()))?;
-        let (front, seed) = rest
-            .split_once("\n+++\n")
-            .with_context(|| format!("{}: front matter not closed", ctx()))?;
-        let meta: Meta = toml::from_str(front).with_context(ctx)?;
-        Ok(Nitty {
-            id,
-            ancestors,
-            meta,
-            seed: seed.trim().to_string(),
-            dir,
-        })
     }
 }
 
 /// The kind a line `Kind: <name>` of a task asks for, and the task without
 /// that line. Without one, or when the project has no such kind, `task`.
-pub fn of_task(root: &Path, task: &str) -> (String, String) {
+pub fn of_task(root: &Path, task: &str) -> (Kind, String) {
     let mut asked = None;
     let mut fenced = false;
     let mut rest = Vec::new();
@@ -378,23 +336,27 @@ pub fn of_task(root: &Path, task: &str) -> (String, String) {
         }
         rest.push(line);
     }
-    let known = |k: &&str| *k == TALK || root.join(file(k)).is_file();
+    let known = |k: &Kind| k.is_talk() || root.join(file(k)).is_file();
     (
-        asked.filter(known).unwrap_or(TASK).to_string(),
+        asked.filter(known).unwrap_or(Kind::Task),
         rest.join("\n").trim().to_string(),
     )
 }
 
 /// The name in a line `Kind: <name>`, which may be marked up.
-fn named(line: &str) -> Option<&str> {
+fn named(line: &str) -> Option<Kind> {
     let line = line.trim_start_matches(['-', '*', '`', ' ']);
-    let name = line.strip_prefix("Kind:")?.trim_matches(['*', '`', ' ', '.']);
-    is_plain(name).then_some(name)
+    line.strip_prefix("Kind:")?
+        .trim_matches(['*', '`', ' ', '.'])
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
+    use crate::domain::nitty::State;
     use std::fs;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -408,35 +370,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "t", "t").unwrap();
-        let ms = |t: u64| clock::stamp_ms(t);
-        assert_eq!(ms(1_766_534_400_007), "2025-12-24T00:00:00.007Z");
+        let ms = |t: u64| Some(Timestamp::from_millis(t));
+        let line = Some(Timestamp::at("2026-01-01T00:00:00Z"));
         assert_eq!(
-            n.last_open("9"),
+            n.last_open(Some(Timestamp::at("2100-01-01T00:00:00Z"))),
             ms(n.last_write()),
             "not when a line that waited was sent"
         );
         fs::remove_file(n.file(WROTE)).unwrap();
-        assert_eq!(n.last_open("2026-01-01T00:00:00Z"), "2026-01-01T00:00:00Z");
+        assert_eq!(n.last_open(line), line);
         fs::write(n.file(WROTE), "2000").unwrap();
         fs::write(n.file(OPENED), "1000").unwrap();
-        assert_eq!(n.last_open(""), ms(2000), "written in after it was opened");
+        assert_eq!(n.last_open(None), ms(2000), "written in after it was opened");
         // A new process finds it.
-        store.opened(1).unwrap();
+        store.opened(NittyId(1)).unwrap();
         let n = Store {
             root: dir.path().to_path_buf(),
         }
-        .get(1)
+        .get(NittyId(1))
         .unwrap();
-        assert!(n.last_open("") > ms(2000) && n.last_write() == 2000);
+        assert!(n.last_open(None) > ms(2000) && n.last_write() == 2000);
     }
 
     #[test]
     fn a_nitty_round_trips() {
         let (_d, store) = store();
         let n = store.create(None, "Root topic", "Start here.\n\nTwo lines.").unwrap();
-        assert_eq!((n.id, n.level(), n.meta.state), (1, 1, State::Proposed));
+        assert_eq!((n.id, n.level(), n.state()), (NittyId(1), 1, State::Proposed));
         assert!(n.dir.ends_with("nitties/1"));
-        assert_eq!(store.get(1).unwrap(), n);
+        assert_eq!(store.get(NittyId(1)).unwrap(), n);
         let log = fs::read_to_string(n.file(LOG)).unwrap();
         assert!(log.contains("created\n\nStart here."));
     }
@@ -446,35 +408,44 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "topic", "").unwrap();
         store.create(None, "other topic", "").unwrap();
-        let msg = store.create(Some(1), "message", "").unwrap();
-        let reply = store.create(Some(3), "reply", "").unwrap();
-        assert_eq!((msg.id, msg.level()), (3, 2));
-        assert_eq!((reply.id, reply.ancestors.clone()), (4, vec![1, 3]));
+        let msg = store.create(Some(NittyId(1)), "message", "").unwrap();
+        let reply = store.create(Some(NittyId(3)), "reply", "").unwrap();
+        assert_eq!((msg.id, msg.level()), (NittyId(3), 2));
+        assert_eq!(
+            (reply.id, reply.ancestors.clone()),
+            (NittyId(4), vec![NittyId(1), NittyId(3)])
+        );
         assert!(reply.dir.ends_with("nitties/1/3/4"));
         assert_eq!(reply.seed, "reply");
-        assert!(store.create(Some(9), "no parent", "").is_err());
-        let ids: Vec<u32> = store.all().unwrap().iter().map(|n| n.id).collect();
-        assert_eq!(ids, [1, 2, 3, 4]);
+        assert!(store.create(Some(NittyId(9)), "no parent", "").is_err());
+        let ids: Vec<NittyId> = store.all().unwrap().iter().map(|n| n.id).collect();
+        assert_eq!(ids, [NittyId(1), NittyId(2), NittyId(3), NittyId(4)]);
     }
 
     #[test]
     fn start_close_reopen() {
         let (_d, store) = store();
         store.create(None, "t", "").unwrap();
-        assert!(store.close(1).is_err());
-        let n = store.start(1, "S", "pi", None).unwrap();
-        assert_eq!((n.meta.state, n.meta.session.as_deref()), (State::Open, Some("S")));
-        assert!(store.start(1, "T", "pi", None).is_err());
+        assert!(store.close(NittyId(1)).is_err());
+        let n = store
+            .start(NittyId(1), Session::on(Harness::Pi, "S".parse().unwrap()))
+            .unwrap();
+        assert_eq!((n.state(), n.session().unwrap().id.as_str()), (State::Open, "S"));
+        assert!(
+            store
+                .start(NittyId(1), Session::on(Harness::Pi, "T".parse().unwrap()))
+                .is_err()
+        );
 
         fs::write(n.file(RETURN), "- Decided: x\n").unwrap();
-        let n = store.close(1).unwrap();
-        assert_eq!(n.meta.state, State::Closed);
+        let n = store.close(NittyId(1)).unwrap();
+        assert_eq!(n.state(), State::Closed);
         assert_eq!(n.read_return().unwrap().as_deref(), Some("- Decided: x"));
 
-        let n = store.reopen(1).unwrap();
-        assert_eq!(n.meta.state, State::Open);
+        let n = store.reopen(NittyId(1)).unwrap();
+        assert_eq!(n.state(), State::Open);
         assert_eq!(n.read_return().unwrap(), None);
-        store.close(1).unwrap();
+        store.close(NittyId(1)).unwrap();
         let log = fs::read_to_string(n.file(LOG)).unwrap();
         assert!(log.contains("closed\n\n- Decided: x"));
         assert!(log.contains("reopened"));
@@ -485,15 +456,17 @@ mod tests {
     fn a_chat_is_a_talk_unless_it_says_otherwise() {
         let (_d, store) = store();
         let n = store.create(None, "t", "").unwrap();
-        assert_eq!(n.meta.kind, "talk");
+        assert_eq!(n.kind, Kind::Talk);
         assert!(
             !fs::read_to_string(n.file(NITTY)).unwrap().contains("kind"),
             "as before kinds"
         );
-        assert_eq!(store.get(n.id).unwrap().meta.kind, "talk");
-        let n = store.create_kind(None, "t", "", None, "docs").unwrap();
-        store.start(n.id, "S", "pi", None).unwrap();
-        assert_eq!(store.get(n.id).unwrap().meta.kind, "docs");
+        assert_eq!(store.get(n.id).unwrap().kind, Kind::Talk);
+        let n = store.create_kind(None, "t", "", None, "docs".parse().unwrap()).unwrap();
+        store
+            .start(n.id, Session::on(Harness::Pi, "S".parse().unwrap()))
+            .unwrap();
+        assert_eq!(store.get(n.id).unwrap().kind.name(), "docs");
     }
 
     #[test]
@@ -512,18 +485,18 @@ mod tests {
         fs::write(kinds.join("docs.md"), "x").unwrap();
         fs::write(dir.path().join("nanonities/out.md"), "x").unwrap();
         let of = |t: &str| of_task(dir.path(), t);
-        let is = |k: &str, t: &str| (k.to_string(), t.to_string());
-        assert_eq!(of("Build x\n\nAll."), is(TASK, "Build x\n\nAll."));
+        let is = |k: &str, t: &str| (k.parse::<Kind>().unwrap(), t.to_string());
+        assert_eq!(of("Build x\n\nAll."), is("task", "Build x\n\nAll."));
         assert_eq!(of("Build x\nKind: docs\n\nAll."), is("docs", "Build x\n\nAll."));
         assert_eq!(of("- **Kind:** `docs`\nBuild x"), is("docs", "Build x"));
-        assert_eq!(of("Build x\nKind: talk"), is(TALK, "Build x"));
-        assert_eq!(of("Build x\nKind: other"), is(TASK, "Build x"), "no such file");
+        assert_eq!(of("Build x\nKind: talk"), is("talk", "Build x"));
+        assert_eq!(of("Build x\nKind: other"), is("task", "Build x"), "no such file");
         // Not a plain name: no kind, and the line is part of the task.
-        assert_eq!(of("Build x\nKind: ../out"), is(TASK, "Build x\nKind: ../out"));
-        assert_eq!(of("Build x\nKind: docs or so"), is(TASK, "Build x\nKind: docs or so"));
+        assert_eq!(of("Build x\nKind: ../out"), is("task", "Build x\nKind: ../out"));
+        assert_eq!(of("Build x\nKind: docs or so"), is("task", "Build x\nKind: docs or so"));
         assert_eq!(
             of("Build x\n```\nKind: docs\n```"),
-            is(TASK, "Build x\n```\nKind: docs\n```")
+            is("task", "Build x\n```\nKind: docs\n```")
         );
     }
 }

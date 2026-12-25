@@ -8,7 +8,8 @@
 //! lines and marks say what they said without them.
 
 use crate::app::net::{Net, Traffic, Watched};
-use crate::domain::text::{cut, wide};
+use crate::domain::nitty::NittyId;
+use crate::domain::text::{truncate, wide};
 use crate::harness::driver::{Call, Job};
 use crate::store::Store;
 use anyhow::Result;
@@ -203,9 +204,9 @@ impl Named<'_> {
         // `Bash: c…` says less than `cargo te…`.
         let prefix = wide(self.name) - wide(bare);
         if after >= LEAST + prefix {
-            return format!("{}{}{tail}", leads[1], cut(self.name, after));
+            return format!("{}{}{tail}", leads[1], truncate(self.name, after));
         }
-        let name = cut(bare, left);
+        let name = truncate(bare, left);
         if name.is_empty() {
             return format!("{time}{uses}");
         }
@@ -359,15 +360,15 @@ impl Chat {
 /// Takes the samples. In the sidebar only.
 pub struct Sampler {
     net: Net,
-    chats: BTreeMap<u32, Chat>,
+    chats: BTreeMap<NittyId, Chat>,
     sampled: Option<Instant>,
     /// Clock ticks in a second.
     ticks: u64,
     /// The file has readings of chats at work.
     wrote: bool,
-    pub readings: BTreeMap<u32, Reading>,
+    pub readings: BTreeMap<NittyId, Reading>,
     /// The chats outside a turn with traffic now.
-    pub traffic: BTreeSet<u32>,
+    pub traffic: BTreeSet<NittyId>,
 }
 
 impl Default for Sampler {
@@ -430,8 +431,8 @@ impl Sampler {
     fn update(
         &mut self,
         chats: &[Watched],
-        traffic: Option<BTreeMap<u32, Traffic>>,
-        used: &BTreeMap<u32, Used>,
+        traffic: Option<BTreeMap<NittyId, Traffic>>,
+        used: &BTreeMap<NittyId, Used>,
         now: Instant,
     ) {
         let blind = traffic.is_none();
@@ -453,14 +454,14 @@ impl Sampler {
     }
 }
 
-fn save(store: &Store, readings: &BTreeMap<u32, Reading>) -> Result<()> {
+fn save(store: &Store, readings: &BTreeMap<NittyId, Reading>) -> Result<()> {
     let (tmp, to) = (store.dir().join("activity.json.new"), store.dir().join(FILE));
     fs::write(&tmp, serde_json::to_string(readings)?)?;
     Ok(fs::rename(tmp, to)?)
 }
 
 /// The sidebar's last readings; none when it does not run.
-pub fn load(store: &Store) -> BTreeMap<u32, Reading> {
+pub fn load(store: &Store) -> BTreeMap<NittyId, Reading> {
     let path = store.dir().join(FILE);
     let fresh = fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -552,7 +553,7 @@ mod tests {
     use super::*;
 
     const W: Watched = Watched {
-        id: 1,
+        id: NittyId(1),
         pane: 10,
         harness: 11,
         works: true,
@@ -572,8 +573,8 @@ mod tests {
             let (t, u) = each(ms);
             s.update(
                 &[w],
-                Some(BTreeMap::from([(1, t)])),
-                &BTreeMap::from([(1, u)]),
+                Some(BTreeMap::from([(NittyId(1), t)])),
+                &BTreeMap::from([(NittyId(1), u)]),
                 t0 + Duration::from_millis(ms),
             );
         }
@@ -591,7 +592,7 @@ mod tests {
     fn a_thinking_model_moves_at_40_bytes_a_second_then_is_quiet() {
         let (mut s, t0) = (Sampler::default(), Instant::now());
         feed(&mut s, W, t0, (0, 6000), |ms| got(if ms % 1000 == 0 { 40 } else { 0 }));
-        let r = &s.readings[&1];
+        let r = &s.readings[&NittyId(1)];
         assert!(r.moves(&[], &[]), "{r:?}");
         assert_eq!(
             plain(&turn_says(&[], Some(r), 0, 27).unwrap()),
@@ -599,7 +600,7 @@ mod tests {
         );
         // The last byte came at 5 s.
         feed(&mut s, W, t0, (6000, 19_250), |_| got(0));
-        let r = &s.readings[&1];
+        let r = &s.readings[&NittyId(1)];
         assert!(!r.moves(&[], &[]));
         assert_eq!(plain(&turn_says(&[], Some(r), 0, 27).unwrap()), "model  quiet 14 s");
         // Outside a turn that is a keep-alive.
@@ -610,7 +611,7 @@ mod tests {
         });
         assert!(s.traffic.is_empty() && s.readings.is_empty());
         feed(&mut s, rests, t0, (6000, 6250), |_| got(200));
-        assert_eq!(s.traffic, BTreeSet::from([1]));
+        assert_eq!(s.traffic, BTreeSet::from([NittyId(1)]));
     }
 
     #[test]
@@ -618,7 +619,7 @@ mod tests {
         let (mut s, t0) = (Sampler::default(), Instant::now());
         feed(&mut s, Watched { works: false, ..W }, t0, (0, 60_000), |_| got(0));
         feed(&mut s, W, t0, (60_000, 62_000), |_| got(0));
-        assert!(s.readings[&1].still < 2000);
+        assert!(s.readings[&NittyId(1)].still < 2000);
     }
 
     #[test]
@@ -632,14 +633,14 @@ mod tests {
             (t, Used::default())
         };
         feed(&mut s, W, t0, (0, 1000), |_| up(10_250));
-        let parts = turn_says(&[], Some(&s.readings[&1]), 0, 27).unwrap();
+        let parts = turn_says(&[], Some(&s.readings[&NittyId(1)]), 0, 27).unwrap();
         assert_eq!(plain(&parts), "model  ↑ 41 KB  ↓ 0 B/s");
         assert_eq!(
             parts.iter().map(|p| p.1).collect::<Vec<_>>(),
             [false, true, false, false]
         );
         feed(&mut s, W, t0, (1000, 4000), |_| got(210));
-        let parts = turn_says(&[], Some(&s.readings[&1]), 0, 27).unwrap();
+        let parts = turn_says(&[], Some(&s.readings[&NittyId(1)]), 0, 27).unwrap();
         assert_eq!(plain(&parts), "model  ↑ 41 KB  ↓ 840 B/s");
         assert_eq!(
             parts.iter().map(|p| p.1).collect::<Vec<_>>(),
@@ -647,7 +648,7 @@ mod tests {
         );
         // The next request starts from nothing.
         feed(&mut s, W, t0, (4000, 4250), |_| up(5000));
-        assert_eq!(s.readings[&1].sent, 5000);
+        assert_eq!(s.readings[&NittyId(1)].sent, 5000);
         // Never wider than the room.
         let r = Reading {
             sent: 999_999,
@@ -672,14 +673,14 @@ mod tests {
         };
         // 3.4 cores; what was used before the first sample does not count.
         feed(&mut s, W, t0, (0, 4000), |ms| cpu(70_000 + ms * 34 / 100, 0));
-        let r = &s.readings[&1];
+        let r = &s.readings[&NittyId(1)];
         let says = |r: &Reading, room| plain(&turn_says(&bash, Some(r), 100, room).unwrap());
         assert_eq!(says(r, 60), "Bash: cargo test · 1m 20s · cpu 340%");
         assert!(r.moves(&bash, &[]));
         // It sleeps, and the harness's own traffic goes on.
         feed(&mut s, W, t0, (4000, 8000), |_| cpu(80_000, 500));
         feed(&mut s, W, t0, (8000, 11_000), |_| cpu(80_000, 500));
-        let r = &s.readings[&1];
+        let r = &s.readings[&NittyId(1)];
         assert_eq!(says(r, 60), "Bash: cargo test · 1m 20s · idle");
         assert!(!r.moves(&bash, &[]));
         // For a subagent that traffic is the work.
@@ -741,7 +742,7 @@ mod tests {
     fn without_ss_a_turn_says_nothing_new_and_a_command_still_does() {
         let (mut s, t0) = (Sampler::default(), Instant::now());
         s.update(&[W], None, &BTreeMap::new(), t0);
-        let r = &s.readings[&1];
+        let r = &s.readings[&NittyId(1)];
         assert_eq!(turn_says(&[], Some(r), 0, 27), None);
         assert_eq!(
             plain(&turn_says(&[call("Bash: a", 1)], Some(r), 2, 27).unwrap()),

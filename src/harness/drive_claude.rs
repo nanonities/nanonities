@@ -20,7 +20,7 @@ pub struct Claude {
     /// Those that act on a terminal of its own.
     terminal: BTreeSet<String>,
     /// The user cut the turn.
-    cut: bool,
+    interrupted: bool,
     requests: u32,
     /// The mode changes it has not answered yet, by request id.
     modes: BTreeSet<String>,
@@ -213,12 +213,12 @@ impl Driver for Claude {
     }
 
     fn line(&mut self, text: &str) -> Vec<String> {
-        self.cut = false;
+        self.interrupted = false;
         vec![json!({ "type": "user", "message": { "role": "user", "content": text } }).to_string()]
     }
 
     fn interrupt(&mut self) -> Vec<String> {
-        self.cut = true;
+        self.interrupted = true;
         self.control(json!({ "subtype": "interrupt" }))
     }
 
@@ -332,8 +332,8 @@ impl Driver for Claude {
                 .filter_map(|b| Some(Event::Finished(b["tool_use_id"].as_str()?.into())))
                 .collect(),
             "result" => {
-                let cut = std::mem::take(&mut self.cut);
-                let error = (v["is_error"] == true && !cut).then(|| {
+                let interrupted = std::mem::take(&mut self.interrupted);
+                let error = (v["is_error"] == true && !interrupted).then(|| {
                     let all: Vec<String> = names(&v["errors"]).collect();
                     let text = v["result"].as_str().map(String::from).unwrap_or(all.join("; "));
                     if text.is_empty() {
@@ -342,7 +342,7 @@ impl Driver for Claude {
                         text
                     }
                 });
-                vec![Event::Ended { cut, error }]
+                vec![Event::Ended { interrupted, error }]
             }
             _ => Vec::new(),
         };
@@ -441,7 +441,7 @@ mod tests {
                 json!({"type":"result","subtype":"success","is_error":false,"result":"Hello"})
             ),
             Event::Ended {
-                cut: false,
+                interrupted: false,
                 error: None
             }
         );
@@ -451,7 +451,7 @@ mod tests {
                 json!({"type":"result","subtype":"success","is_error":true,"result":"no credit"})
             ),
             Event::Ended {
-                cut: false,
+                interrupted: false,
                 error: Some("no credit".into())
             }
         );
@@ -461,7 +461,10 @@ mod tests {
                 &mut c,
                 json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic]"]})
             ),
-            Event::Ended { cut: true, error: None }
+            Event::Ended {
+                interrupted: true,
+                error: None
+            }
         );
 
         assert_eq!(c.refuse("/cost"), None);

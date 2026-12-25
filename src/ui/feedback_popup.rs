@@ -5,6 +5,7 @@ use crate::app::ctx::{Ctx, enabled};
 use crate::app::feedback::{
     Account, DRAFT, Draft, HOST, KEY, OLD, Programs, QUIET, REPO, enable, finish, folder, footer, lock, read, seen,
 };
+use crate::domain::nitty::NittyId;
 use crate::domain::text::whole;
 use anyhow::{Context, Result, bail, ensure};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -28,7 +29,7 @@ enum Page {
 }
 
 #[derive(Debug, PartialEq)]
-enum Act {
+enum Action {
     None,
     Enable,
     Send,
@@ -82,9 +83,9 @@ impl Popup {
         Ok(())
     }
 
-    fn key(&mut self, k: KeyEvent, now: Instant) -> Act {
+    fn key(&mut self, k: KeyEvent, now: Instant) -> Action {
         if k.kind == KeyEventKind::Release {
-            return Act::None;
+            return Action::None;
         }
         let quiet = now.saturating_duration_since(self.last) >= QUIET;
         let page = self.size.1.saturating_sub(1).max(1);
@@ -101,22 +102,22 @@ impl Popup {
         };
         if let Some(to) = to {
             self.scroll = to.min(most);
-            return Act::None;
+            return Action::None;
         }
         self.last = now;
         if !quiet {
-            return Act::None;
+            return Action::None;
         }
         let alt = k.modifiers.contains(KeyModifiers::ALT);
         match (&self.page, k.code) {
-            (_, KeyCode::Esc) => Act::Leave,
-            (Page::Done(_), KeyCode::Enter) => Act::Leave,
-            (Page::Notice | Page::Preview, KeyCode::Char('n')) if alt => Act::Leave,
+            (_, KeyCode::Esc) => Action::Leave,
+            (Page::Done(_), KeyCode::Enter) => Action::Leave,
+            (Page::Notice | Page::Preview, KeyCode::Char('n')) if alt => Action::Leave,
             // Not the key that sends: pressed twice, it would.
-            (Page::Notice, KeyCode::Char('o')) if alt => Act::Enable,
-            (Page::Preview, KeyCode::Char('y')) if alt => Act::Send,
-            (Page::Preview, KeyCode::Char('e')) if alt => Act::Edit,
-            _ => Act::None,
+            (Page::Notice, KeyCode::Char('o')) if alt => Action::Enable,
+            (Page::Preview, KeyCode::Char('y')) if alt => Action::Send,
+            (Page::Preview, KeyCode::Char('e')) if alt => Action::Edit,
+            _ => Action::None,
         }
     }
 
@@ -274,7 +275,7 @@ fn edit(path: &Path) -> Result<()> {
 }
 
 /// What the popup runs, for the draft of a chat or of a new prompt.
-pub fn run(ctx: &Ctx, id: Option<u32>) -> Result<()> {
+pub fn run(ctx: &Ctx, id: Option<NittyId>) -> Result<()> {
     let Some(_held) = lock(&ctx.store)? else { return Ok(()) };
     let mut p = Popup::new(
         folder(ctx, id)?,
@@ -309,16 +310,16 @@ fn event_loop(p: &mut Popup, terminal: &mut DefaultTerminal) -> Result<()> {
         }
         let Event::Key(k) = event::read()? else { continue };
         let done = match p.key(k, Instant::now()) {
-            Act::None => continue,
-            Act::Leave => return Ok(()),
-            Act::Enable => p.enable(),
-            Act::Send => {
+            Action::None => continue,
+            Action::Leave => return Ok(()),
+            Action::Enable => p.enable(),
+            Action::Send => {
                 p.status = "sending…".into();
                 terminal.draw(|f| p.draw(f))?;
                 p.status.clear();
                 p.send()
             }
-            Act::Edit => {
+            Action::Edit => {
                 p.status.clear();
                 ratatui::restore();
                 let done = edit(&p.dir.join(DRAFT));
@@ -407,7 +408,7 @@ mod tests {
         p.lines(width).iter().map(ToString::to_string).collect()
     }
 
-    fn press(p: &mut Popup, code: KeyCode, alt: bool) -> Act {
+    fn press(p: &mut Popup, code: KeyCode, alt: bool) -> Action {
         let at = p.last + QUIET;
         p.key(
             KeyEvent::new(code, if alt { KeyModifiers::ALT } else { KeyModifiers::NONE }),
@@ -450,7 +451,7 @@ mod tests {
         assert_eq!(p.page, Page::Done("Sent: https://github.com/i/1".into()));
         assert!(has(&dir, DRAFT).is_none() && has(&dir, "opened").is_none());
         // A second yes has nothing to say yes to.
-        assert_eq!(press(&mut p, KeyCode::Char('y'), true), Act::None);
+        assert_eq!(press(&mut p, KeyCode::Char('y'), true), Action::None);
     }
 
     #[test]
@@ -542,13 +543,13 @@ mod tests {
     fn the_notice_comes_first_and_enabling_does_not_send() {
         let (dir, mut p) = popup(false, "One");
         assert!(text_of(&p, 200).concat().contains("Issues are public"));
-        assert_eq!(press(&mut p, KeyCode::Char('y'), true), Act::None);
-        assert_eq!(press(&mut p, KeyCode::Char('o'), true), Act::Enable);
+        assert_eq!(press(&mut p, KeyCode::Char('y'), true), Action::None);
+        assert_eq!(press(&mut p, KeyCode::Char('o'), true), Action::Enable);
         p.enable().unwrap();
         assert_eq!(has(&dir, "conf/config.toml").unwrap(), "contributions = true\n");
         assert_eq!(p.page, Page::Preview);
         // Pressed again, it does nothing.
-        assert_eq!(press(&mut p, KeyCode::Char('o'), true), Act::None);
+        assert_eq!(press(&mut p, KeyCode::Char('o'), true), Action::None);
         let path = dir.path().join("conf/config.toml");
         let text = "# Mine.\ncontributions = false # no\nheadless = true\n[commands]\npi = \"x\"\n";
         fs::write(&path, text).unwrap();
@@ -564,14 +565,14 @@ mod tests {
         // A key held down: each one starts the wait again.
         let start = p.last;
         for i in 1..20 {
-            assert_eq!(p.key(alt_y, start + Duration::from_millis(500) * i), Act::None);
+            assert_eq!(p.key(alt_y, start + Duration::from_millis(500) * i), Action::None);
         }
-        assert_eq!(press(&mut p, KeyCode::Char('y'), false), Act::None);
-        assert_eq!(press(&mut p, KeyCode::Enter, false), Act::None);
-        assert_eq!(press(&mut p, KeyCode::Char('e'), true), Act::Edit);
-        assert_eq!(press(&mut p, KeyCode::Char('n'), true), Act::Leave);
-        assert_eq!(press(&mut p, KeyCode::Esc, false), Act::Leave);
-        assert_eq!(press(&mut p, KeyCode::Char('y'), true), Act::Send);
+        assert_eq!(press(&mut p, KeyCode::Char('y'), false), Action::None);
+        assert_eq!(press(&mut p, KeyCode::Enter, false), Action::None);
+        assert_eq!(press(&mut p, KeyCode::Char('e'), true), Action::Edit);
+        assert_eq!(press(&mut p, KeyCode::Char('n'), true), Action::Leave);
+        assert_eq!(press(&mut p, KeyCode::Esc, false), Action::Leave);
+        assert_eq!(press(&mut p, KeyCode::Char('y'), true), Action::Send);
     }
 
     #[test]
