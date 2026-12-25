@@ -15,7 +15,7 @@
 
 use crate::approve::Approvals;
 use crate::config;
-use crate::driver::{Answer, Ask, Driver, Event, Job};
+use crate::driver::{Answer, Ask, Call, Driver, Event, Job};
 use crate::entry::Entry;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, RESUMED, WAITING};
@@ -96,6 +96,13 @@ pub struct Live {
     /// What runs in the background, during a turn and after it.
     #[serde(default)]
     pub jobs: Vec<Job>,
+    /// The tool calls of the turn that run now. A subagent's own are not
+    /// among them: the call that started it is.
+    #[serde(default)]
+    pub calls: Vec<Call>,
+    /// The harness's process; 0 from an older build.
+    #[serde(default)]
+    pub harness: u32,
     /// What it asks is answered with a yes until the turn ends.
     #[serde(default)]
     pub auto: bool,
@@ -267,6 +274,8 @@ impl Session {
         self.live.busy = false;
         self.live.auto = false;
         self.live.asks.clear();
+        // A turn that was cut gives no results.
+        self.live.calls.clear();
     }
 
     /// What happened; what to send back for it.
@@ -305,6 +314,13 @@ impl Session {
             }
             Event::Said(t) => self.entry(Entry::Assistant(t), false),
             Event::Tool(t) => self.entry(Entry::Tool(t), false),
+            Event::Started(id, name) => {
+                if self.live.calls.iter().all(|c| c.id != id) {
+                    let since = crate::clock::seconds();
+                    self.live.calls.push(Call { id, name, since });
+                }
+            }
+            Event::Finished(id) => self.live.calls.retain(|c| c.id != id),
             Event::Ask(mut a) => {
                 a.at = crate::clock::now_ms();
                 self.approvals.refresh();
@@ -352,6 +368,10 @@ impl Session {
             Request::Answer { id, answer } => {
                 if let Some(i) = self.live.asks.iter().position(|a| a.id == id) {
                     let ask = self.live.asks.remove(i);
+                    // It runs from now on: the wait was the user's.
+                    if let Some(c) = self.live.calls.iter_mut().find(|c| c.id == ask.call) {
+                        c.since = crate::clock::seconds();
+                    }
                     return self.driver.answer(&ask, &answer);
                 }
             }
@@ -372,6 +392,7 @@ impl Session {
     fn ended(&mut self, why: Option<String>) {
         self.over();
         self.jobs_over();
+        self.live.harness = 0;
         if let Some(l) = self.unseen.take() {
             self.live.queue.push_front(l);
         }
@@ -494,6 +515,7 @@ pub fn run(
             return leave(s, &n.dir, Some(format!("{e:#}")));
         }
     };
+    s.live.harness = child.id();
     let mut to = child.stdin.take();
     let out = lines_of(child.stdout.take().context("stdout")?);
     let err = lines_of(child.stderr.take().context("stderr")?);
@@ -617,6 +639,12 @@ mod tests {
                 ("text", t) => Event::Text(t.into()),
                 ("said", t) => Event::Said(t.into()),
                 ("tool", t) => Event::Tool(t.into()),
+                // `start 1 Bash: ls`, `finish 1`.
+                ("start", t) => {
+                    let (id, name) = t.split_once(' ').unwrap();
+                    Event::Started(id.into(), name.into())
+                }
+                ("finish", id) => Event::Finished(id.into()),
                 // `ask 7 cargo test`; without a command, a question.
                 ("ask", what) => {
                     let (id, command) = what
@@ -642,6 +670,7 @@ mod tests {
                         .map(|j| Job {
                             name: j.into(),
                             since: 5,
+                            shell: true,
                         })
                         .collect(),
                 ),
@@ -706,14 +735,18 @@ mod tests {
     }
 
     #[test]
-    fn a_state_of_an_older_build_has_no_jobs() {
+    fn a_state_of_an_older_build_has_no_jobs_and_no_calls() {
         let mut v = serde_json::to_value(Live {
             note: "x".into(),
             jobs: vec![Job::default()],
+            calls: vec![Call::default()],
+            harness: 7,
             ..Live::default()
         })
         .unwrap();
-        v.as_object_mut().unwrap().remove("jobs").unwrap();
+        for new in ["jobs", "calls", "harness"] {
+            v.as_object_mut().unwrap().remove(new).unwrap();
+        }
         assert_eq!(
             serde_json::from_value::<Live>(v).unwrap(),
             Live {
@@ -721,6 +754,44 @@ mod tests {
                 ..Live::default()
             }
         );
+    }
+
+    #[test]
+    fn calls_run_from_their_start_to_their_result() {
+        let mut s = session();
+        let ids = |s: &Session| s.live.calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>().join(" ");
+        for l in [
+            "ready",
+            "began",
+            "start 1 Bash: a",
+            "start 2 Bash: b",
+            "start 1 Bash: a",
+        ] {
+            s.read(l);
+        }
+        assert_eq!(ids(&s), "1 2");
+        assert_eq!(s.live.calls[0].name, "Bash: a");
+        assert!(s.live.calls[0].since > 0);
+        // In any order, and one that is not known changes nothing.
+        s.read("finish 1");
+        s.read("finish 9");
+        assert_eq!(ids(&s), "2");
+        // A call that waited for the user counts from the answer.
+        s.live.calls[0].since = 5;
+        s.read("ask 7");
+        s.live.asks[0].call = "2".into();
+        s.request(Request::Answer {
+            id: "7".into(),
+            answer: Answer::Allow,
+        });
+        assert!(s.live.calls[0].since > 5);
+        // The end of the turn ends what had no result.
+        s.read("end cut");
+        assert_eq!(ids(&s), "");
+        s.read("began");
+        s.read("start 3 Bash: c");
+        s.ended(None);
+        assert_eq!(ids(&s), "");
     }
 
     #[test]

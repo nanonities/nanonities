@@ -32,6 +32,7 @@ pub mod launch;
 pub mod lock;
 pub mod map;
 pub mod mode;
+pub mod monitor;
 pub mod moves;
 pub mod net;
 pub mod nitty;

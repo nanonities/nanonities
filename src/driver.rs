@@ -57,6 +57,11 @@ pub enum Event {
     Said(String),
     /// A tool call, folded to one line.
     Tool(String),
+    /// A call with this id runs now, and its name as in `Tool`. Said twice
+    /// for one call: the first time counts.
+    Started(String, String),
+    /// It has a result. How it went does not matter here.
+    Finished(String),
     /// It waits for the user's answer.
     Ask(Ask),
     /// To be told to the user.
@@ -122,6 +127,9 @@ pub struct Ask {
     /// The model's questions. Empty for a permission.
     #[serde(default)]
     pub questions: Vec<Question>,
+    /// The call that waits for the answer, if there is one.
+    #[serde(default)]
+    pub call: String,
     /// The driver's own data, given back to it with the answer.
     #[serde(default)]
     pub data: serde_json::Value,
@@ -152,38 +160,17 @@ pub struct Job {
     pub name: String,
     /// When it started, in seconds since the epoch.
     pub since: u64,
+    /// A shell command, not a subagent: the harness's own traffic is not its.
+    #[serde(default)]
+    pub shell: bool,
 }
 
-/// The oldest of `jobs`: its name, how many more there are (` +2`, or
-/// nothing), and how long it has run (`4m 10s`). None without jobs.
-pub fn jobs_say(jobs: &[Job], now: u64) -> Option<(String, String, String)> {
-    let first = jobs.iter().min_by_key(|j| j.since)?;
-    let more = if jobs.len() > 1 {
-        format!(" +{}", jobs.len() - 1)
-    } else {
-        String::new()
-    };
-    Some((
-        first.name.clone(),
-        more,
-        crate::clock::lasted(now.saturating_sub(first.since)),
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn jobs_are_named_by_the_oldest() {
-        let job = |name: &str, since| Job {
-            name: name.into(),
-            since,
-        };
-        assert_eq!(jobs_say(&[], 9), None);
-        assert_eq!(
-            jobs_say(&[job("b", 20), job("a", 10)], 260),
-            Some(("a".into(), " +1".into(), "4m 10s".into()))
-        );
-    }
+/// A tool call that runs now.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Call {
+    pub id: String,
+    /// As its line in the timeline: `Bash: Run the tests`.
+    pub name: String,
+    /// When it started, in seconds since the epoch.
+    pub since: u64,
 }

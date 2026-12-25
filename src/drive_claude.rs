@@ -144,6 +144,7 @@ fn ask(id: &str, r: &Value) -> Ask {
             .collect();
         return ask;
     }
+    ask.call = r["tool_use_id"].as_str().unwrap_or_default().into();
     ask.title = fold(tool, input);
     (ask.wants, ask.short) = wants(tool, input);
     ask.about = input["description"].as_str().unwrap_or_default().into();
@@ -170,6 +171,7 @@ fn job(v: &Value) -> Job {
         since: v["start_time"]
             .as_u64()
             .map_or_else(crate::clock::seconds, |ms| ms / 1000),
+        shell: v["task_type"] == "local_bash",
     }
 }
 
@@ -307,13 +309,27 @@ impl Driver for Claude {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|b| match b["type"].as_str()? {
-                    "text" => Some(b["text"].as_str()?.trim())
+                .flat_map(|b| match b["type"].as_str().unwrap_or_default() {
+                    "text" => Some(b["text"].as_str().unwrap_or_default().trim())
                         .filter(|t| !t.is_empty())
-                        .map(|t| Event::Said(t.to_string())),
-                    "tool_use" => Some(Event::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["input"]))),
-                    _ => None,
+                        .map(|t| Event::Said(t.to_string()))
+                        .into_iter()
+                        .collect(),
+                    "tool_use" => {
+                        let line = fold(b["name"].as_str().unwrap_or("tool"), &b["input"]);
+                        let id = b["id"].as_str().map(|id| Event::Started(id.into(), line.clone()));
+                        std::iter::once(Event::Tool(line)).chain(id).collect()
+                    }
+                    _ => Vec::new(),
                 })
+                .collect(),
+            // The results of its calls come as messages of the user.
+            "user" => v["message"]["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|b| b["type"] == "tool_result")
+                .filter_map(|b| Some(Event::Finished(b["tool_use_id"].as_str()?.into())))
                 .collect(),
             "result" => {
                 let cut = std::mem::take(&mut self.cut);
@@ -353,6 +369,30 @@ mod tests {
         assert_eq!(a[a.len() - 4..], ["--resume", "S", "--model", "opus"]);
         let a = Claude::default().argv(argv(&["claude", "--resume", "S"]), false);
         assert_eq!(a[a.len() - 2..], ["--session-id", "S"]);
+    }
+
+    #[test]
+    fn a_call_starts_with_its_message_and_ends_with_its_result() {
+        let mut c = Claude::default();
+        let mut read = |v: Value| c.read(&v.to_string()).0;
+        let bash = |id: &str, d: &str| json!({"type":"tool_use","id":id,"name":"Bash","input":{"description":d}});
+        let two = json!([bash("a", "One"), bash("b", "Two")]);
+        assert_eq!(
+            read(json!({"type":"assistant","message":{"content":two},"parent_tool_use_id":null})),
+            [
+                Event::Tool("Bash: One".into()),
+                Event::Started("a".into(), "Bash: One".into()),
+                Event::Tool("Bash: Two".into()),
+                Event::Started("b".into(), "Bash: Two".into()),
+            ]
+        );
+        let result = |parent: Value| json!({"type":"user","message":{"role":"user","content":[{"tool_use_id":"b","type":"tool_result","content":"x"}]},"parent_tool_use_id":parent});
+        assert_eq!(read(result(json!("t"))), [], "a subagent's");
+        assert_eq!(read(result(Value::Null)), [Event::Finished("b".into())]);
+        assert_eq!(
+            read(json!({"type":"user","message":{"role":"user","content":"hi"}})),
+            []
+        );
     }
 
     /// Lines as claude 2.1.357 wrote them, cut to what is read.
@@ -445,6 +485,7 @@ mod tests {
         let job = |name: &str, since| Job {
             name: name.into(),
             since,
+            shell: true,
         };
         assert_eq!(
             e,

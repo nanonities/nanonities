@@ -4,9 +4,9 @@
 
 use crate::activity::Run;
 use crate::ctx::Ctx;
-use crate::driver::Job;
+use crate::driver::{Call, Job};
+use crate::monitor::{self, Parts, Reading};
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
-use crate::text::{cut, wide};
 use crate::topics::Id;
 use crate::usage::Usage;
 use anyhow::Result;
@@ -33,6 +33,10 @@ pub struct Item {
     pub asks: bool,
     /// What runs in the background, when its turn ended and it asks nothing.
     pub jobs: Vec<Job>,
+    /// The tool calls of its turn that run now.
+    pub calls: Vec<Call>,
+    /// The harness's process, if its driver said it.
+    pub harness: u32,
     /// What it asks: inside a turn, or at the end of its last reply.
     pub question: Option<String>,
     /// When it began to run, or its turn ended, in seconds since the epoch;
@@ -81,7 +85,9 @@ impl Item {
                 None if self.since == 0 => "stopped".into(),
                 None => format!("finished · {}", crate::clock::local(self.since, now)),
             },
-            (State::Open, Run::Running) if !self.jobs.is_empty() => self.jobs_say(now, usize::MAX),
+            (State::Open, Run::Running) if !self.jobs.is_empty() => {
+                monitor::jobs_say(&self.jobs, None, now, usize::MAX)
+            }
             (State::Open, Run::Running) => match now.saturating_sub(self.since) {
                 0..60 => "running".into(),
                 s @ 60..3600 => format!("running · {} min", s / 60),
@@ -94,18 +100,20 @@ impl Item {
 }
 
 impl Item {
-    /// `in background: Run the tests +1 · 4m 10s` in `room` columns. Short of
-    /// room the first words go, then the job's name is cut, never the time.
-    pub(crate) fn jobs_say(&self, now: u64, room: usize) -> String {
-        let Some((name, more, time)) = crate::driver::jobs_say(&self.jobs, now) else {
-            return String::new();
+    /// In a turn, or with jobs in the background: something other than the
+    /// user has to move.
+    pub(crate) fn works(&self) -> bool {
+        self.state == State::Open && self.run == Run::Running && !self.waiting
+    }
+
+    /// The line under the title in `room` columns, live while the chat works.
+    pub(crate) fn live_says(&self, r: Option<&Reading>, now: u64, room: usize) -> Parts {
+        let live = match self.works() {
+            true if self.jobs.is_empty() => monitor::turn_says(&self.calls, r, now, room),
+            true => Some(vec![(monitor::jobs_say(&self.jobs, r, now, room), false)]),
+            false => None,
         };
-        let tail = format!("{more} · {time}");
-        let whole = format!("in background: {name}{tail}");
-        if wide(&whole) <= room {
-            return whole;
-        }
-        format!("bg: {}{tail}", cut(&name, room.saturating_sub(4 + wide(&tail))))
+        live.unwrap_or_else(|| vec![(self.says(now), false)])
     }
 
     /// Whether its row is in "Recent chats": it works, needs the user or did
@@ -188,6 +196,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 .filter(|l| !asks && !l.busy)
                 .map(|l| l.jobs.clone())
                 .unwrap_or_default();
+            let (calls, harness) = live.as_ref().map_or((Vec::new(), 0), |l| (l.calls.clone(), l.harness));
             let wrote = n.last_write();
             let question = match ask {
                 Some(a) => Some(
@@ -228,6 +237,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 waiting: asks || (jobs.is_empty() && ended.is_some()),
                 asks,
                 jobs,
+                calls,
+                harness,
                 question,
                 since,
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
@@ -284,6 +295,8 @@ mod tests {
             waiting: false,
             asks: false,
             jobs: Vec::new(),
+            calls: Vec::new(),
+            harness: 0,
             question: None,
             since: 0,
             shown: false,
