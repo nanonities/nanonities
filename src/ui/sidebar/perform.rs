@@ -1,0 +1,152 @@
+//! Does what the input asked for.
+
+use super::input::Action;
+use super::{App, went};
+use crate::app::create;
+use crate::app::ctx::Ctx;
+use crate::app::home_pane;
+use crate::app::run;
+use crate::app::submit;
+use crate::domain::nitty::NittyId;
+use crate::store::topics::{Id, Topics};
+use anyhow::Result;
+use std::time::Instant;
+
+pub(super) fn ids_of(ids: &[NittyId]) -> String {
+    ids.iter().map(NittyId::to_string).collect::<Vec<_>>().join(", ")
+}
+
+fn load_topics(ctx: &Ctx) -> Result<(Vec<crate::domain::nitty::Nitty>, Topics)> {
+    let above = ctx
+        .launch_settings()
+        .map_or(crate::domain::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
+    Ok(crate::store::topics::load_synced(&ctx.store, above)?)
+}
+
+/// The topic typed: its number or shared name, else the first whose title holds the text,
+/// ignoring case.
+pub fn find_topic(topics: &Topics, all: &[crate::domain::nitty::Nitty], text: &str) -> Option<Id> {
+    if let Some(c) = text.parse().ok().and_then(|id| topics.get(&id)) {
+        return Some(c.id.clone());
+    }
+    let text = text.to_lowercase();
+    let holds = |c: &&crate::store::topics::Topic| Topics::title(c, all).to_lowercase();
+    let exact = topics.list.iter().find(|c| holds(c) == text);
+    exact
+        .or_else(|| topics.list.iter().find(|c| holds(c).contains(&text)))
+        .map(|c| c.id.clone())
+}
+
+/// Does what a key asked for.
+pub(super) fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
+    match action {
+        Action::None => {}
+        // First the time: the timeline reads it once it sees the choice. The
+        // arrows only step, as Alt+Shift+↑/↓ there, and leave no time.
+        Action::Show(id) => {
+            ctx.store.opened(id)?;
+            run::show(ctx, id, true)?;
+        }
+        Action::Preview(id) => drop(run::show(ctx, id, false)?),
+        Action::Answer(key) => {
+            if home_pane::in_main(ctx)?
+                && let Some(ws) = ctx.tmux.workspace()?
+            {
+                ctx.tmux.keys(&ws.main, &[&key])?;
+            }
+        }
+        Action::Compose { other } => {
+            // Esc there goes back to the selected chat: the one shown now,
+            // which the last reread may not have seen yet.
+            if let Some(ws) = ctx.tmux.workspace()?
+                && let Some(id) = ctx
+                    .tmux
+                    .panes()?
+                    .into_iter()
+                    .find(|p| p.id == ws.main)
+                    .and_then(|p| p.nitty)
+            {
+                app.cursor = Some(id);
+            }
+            run::compose(ctx, other)?;
+        }
+        Action::Move { id, to } => {
+            let (all, mut topics) = load_topics(ctx)?;
+            let named = if to.is_empty() {
+                None
+            } else {
+                let Some(c) = find_topic(&topics, &all, &to) else {
+                    app.status = format!("no topic like \"{to}\"");
+                    return Ok(());
+                };
+                Some(c)
+            };
+            let now = topics.move_to(id, named)?;
+            topics.save(&ctx.store)?;
+            if let Some(c) = topics.get(&now) {
+                app.status = went(id, &Topics::title(c, &all));
+            }
+        }
+        Action::MoveUnder { id, parent } => {
+            crate::app::moves::to(&ctx.store, id, parent)?;
+            app.status = match parent {
+                Some(p) => format!("{id} → under {p}"),
+                None => format!("{id} → top level"),
+            };
+        }
+        Action::Rename { topic, title } => {
+            let (_, mut topics) = load_topics(ctx)?;
+            topics.rename(&ctx.store, &topic, &title)?;
+        }
+        Action::Map => {
+            app.map = crate::ui::band::toggle_map(&ctx.store)?;
+            app.status = if app.map && !home_pane::in_main(ctx)? {
+                "The map is on; it shows above the timeline only.".into()
+            } else {
+                String::new()
+            };
+        }
+        Action::Stats => {
+            let open = crate::ui::band::toggle_stats(&ctx.store)?;
+            app.status = if open && !home_pane::in_main(ctx)? {
+                "The statistics are open; they show above the timeline only.".into()
+            } else {
+                String::new()
+            };
+        }
+        Action::Search => app.start_search(ctx.store.docs()?),
+        Action::Close(id) => app.status = submit::ask_close(ctx, id).says(),
+        Action::Continue(id) => {
+            let n = create::continue_from(&ctx.store, id, None)?;
+            app.cursor = Some(n.id);
+            run::show(ctx, n.id, true)?;
+        }
+        Action::Screen { now } => {
+            use crate::app::submit::Toggled;
+            // The chat shown now: the last reread may be older.
+            let id = crate::app::home_pane::shown(ctx)?;
+            app.status = match crate::app::submit::toggle(ctx, id, now)? {
+                Toggled::Busy => {
+                    app.pending_r = Some(Instant::now());
+                    "A turn is running; alt+shift+r again cuts it.".into()
+                }
+                Toggled::Off => "`headless` is off: each chat has its own screen.".into(),
+                Toggled::Screen => "Its own screen; alt+shift+r goes back.".into(),
+                Toggled::Timeline => String::new(),
+            };
+        }
+        Action::Detach => ctx.tmux.detach()?,
+        Action::Stay(id) => {
+            // The chat that takes the line now: the last reread may be older.
+            let id = home_pane::shown(ctx)?.or(id);
+            if let Some(one) = crate::app::shift::keep_new(ctx)? {
+                app.status = format!("{one}: one chat for the whole prompt.");
+            } else if let Some(id) = id
+                && crate::app::shift::stay(ctx, id)?
+            {
+                app.status = format!("{id}: staying in this session.");
+            }
+        }
+    }
+    Ok(())
+}
