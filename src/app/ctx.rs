@@ -3,6 +3,7 @@
 
 use crate::app::tmux::Tmux;
 use crate::domain::config::{self, CONFIG_ENV, Layer, Settings};
+use crate::domain::harness::Harness;
 use crate::domain::nitty::{Nitty, State};
 use crate::store::Store;
 use crate::store::config_file;
@@ -69,11 +70,11 @@ impl Ctx {
     }
 
     pub(crate) fn project(&self) -> Result<Layer> {
-        Layer::load(&self.store.config_path())
+        Ok(Layer::load(&self.store.config_path())?)
     }
 
     /// The harness a new nitty starts on, before a toggle.
-    pub fn default_harness(&self) -> Result<String> {
+    pub fn default_harness(&self) -> Result<Harness> {
         Ok(self.launch_settings()?.harness)
     }
 
@@ -89,21 +90,21 @@ impl Ctx {
     /// the command line. A started nitty keeps its harness; a new one runs
     /// a Claude model on the claude CLI only.
     pub(crate) fn settings(&self, n: &Nitty, cli: Layer) -> Result<Settings> {
-        if let (Some(want), Some(have)) = (&cli.harness, &n.meta.harness)
+        if let (Some(want), Some(have)) = (cli.harness, n.harness())
             && want != have
         {
             bail!("nitty {} runs on {have}: a session stays with its harness", n.id);
         }
         let pinned = Layer {
-            harness: n.meta.harness.clone(),
-            llm: n.meta.llm.clone(),
+            harness: n.harness(),
+            llm: n.llm().map(String::from),
             ..Layer::default()
         };
-        if n.meta.state == State::Proposed {
+        if n.state() == State::Proposed {
             return Ok(config::resolve_new([self.global.clone(), self.project()?, pinned], cli));
         }
-        if let (Some(have), Some(llm)) = (&n.meta.harness, &cli.llm)
-            && have != "claude"
+        if let (Some(have), Some(llm)) = (n.harness(), &cli.llm)
+            && have != Harness::Claude
             && config::is_claude_model(llm)
         {
             bail!(

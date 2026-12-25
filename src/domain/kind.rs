@@ -4,33 +4,90 @@
 //! optional, and the task in the seed. n8s ships `talk` and `task`; a
 //! project adds a kind by adding its file.
 
+use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
-/// A chat the user starts.
-pub const TALK: &str = "talk";
-/// A chat started to build something.
-pub const TASK: &str = "task";
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Kind {
+    /// A chat the user starts.
+    #[default]
+    Talk,
+    /// A chat started to build something.
+    Task,
+    /// One the project added.
+    Own(OwnKind),
+}
+
+/// The name of a project's kind: plain, since it becomes a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnKind(String);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` cannot be a kind: only letters, digits and `-`")]
+pub struct BadKind(String);
+
+impl Kind {
+    pub fn name(&self) -> &str {
+        match self {
+            Kind::Talk => "talk",
+            Kind::Task => "task",
+            Kind::Own(OwnKind(name)) => name,
+        }
+    }
+
+    pub fn is_talk(&self) -> bool {
+        *self == Kind::Talk
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+impl FromStr for Kind {
+    type Err = BadKind;
+
+    fn from_str(name: &str) -> Result<Kind, BadKind> {
+        let plain = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        match name {
+            "talk" => Ok(Kind::Talk),
+            "task" => Ok(Kind::Task),
+            own if plain => Ok(Kind::Own(OwnKind(own.to_string()))),
+            _ => Err(BadKind(name.to_string())),
+        }
+    }
+}
+
+impl TryFrom<String> for Kind {
+    type Error = BadKind;
+
+    fn try_from(name: String) -> Result<Kind, BadKind> {
+        name.parse()
+    }
+}
+
+impl From<Kind> for String {
+    fn from(kind: Kind) -> String {
+        kind.to_string()
+    }
+}
 
 /// A project's kind files, from its root.
 pub const DIR: &str = "nanonities/kinds";
 
-/// For the front matter of a chat from before kinds.
-pub(crate) fn talk() -> String {
-    TALK.to_string()
-}
-
-pub(crate) fn is_talk(kind: &String) -> bool {
-    kind == TALK
-}
-
 /// The fixed text for the system prompt: the same for every chat of a kind,
 /// at its start and at each resume. What all kinds share comes first.
 /// With `feedback`, the chat may offer to draft an issue about n8s.
-pub fn instructions(kind: &str, feedback: bool) -> &'static str {
+pub fn instructions(kind: &Kind, feedback: bool) -> &'static str {
     macro_rules! text {
         ($($file:literal),*) => { concat!(include_str!("protocol.md"), $("\n", include_str!($file)),*) };
     }
-    match (kind == TALK, feedback) {
+    match (kind.is_talk(), feedback) {
         (true, false) => text!("protocol-talk.md"),
         (true, true) => text!("protocol-talk.md", "protocol-feedback.md"),
         (false, false) => text!("protocol-task.md"),
@@ -38,22 +95,17 @@ pub fn instructions(kind: &str, feedback: bool) -> &'static str {
     }
 }
 
-pub(crate) fn file(kind: &str) -> PathBuf {
+pub(crate) fn file(kind: &Kind) -> PathBuf {
     Path::new(DIR).join(format!("{kind}.md"))
 }
 
 /// The files a chat of this kind gets, from the project's root, whether they
 /// exist or not.
-pub fn files(kind: &str) -> Vec<PathBuf> {
+pub fn files(kind: &Kind) -> Vec<PathBuf> {
     match kind {
-        TALK | TASK => vec![file(kind)],
-        own => vec![file(TASK), file(own)],
+        Kind::Talk | Kind::Task => vec![file(kind)],
+        Kind::Own(_) => vec![file(&Kind::Task), file(kind)],
     }
-}
-
-/// Only plain names: a kind becomes a path.
-pub(crate) fn is_plain(name: &str) -> bool {
-    !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 /// A Markdown file's headings, each with its line number.
@@ -76,10 +128,11 @@ mod tests {
 
     #[test]
     fn a_kind_selects_the_instructions_and_the_files() {
-        let (talk, task) = (instructions(TALK, false), instructions(TASK, false));
+        let docs: Kind = "docs".parse().unwrap();
+        let (talk, task) = (instructions(&Kind::Talk, false), instructions(&Kind::Task, false));
         assert!(talk.contains("Shall I build it") && !task.contains("Shall I build it"));
-        assert_eq!(instructions("docs", false), task);
-        for (kind, off) in [(TALK, talk), (TASK, task)] {
+        assert_eq!(instructions(&docs, false), task);
+        for (kind, off) in [(&Kind::Talk, talk), (&Kind::Task, task)] {
             assert!(!off.contains("feedback.md"));
             assert_eq!(
                 instructions(kind, true),
@@ -87,15 +140,25 @@ mod tests {
             );
         }
         assert!(talk.starts_with(include_str!("protocol.md")) && task.starts_with(include_str!("protocol.md")));
-        assert_eq!(files(TALK), [PathBuf::from("nanonities/kinds/talk.md")]);
-        assert_eq!(files(TASK), [PathBuf::from("nanonities/kinds/task.md")]);
+        assert_eq!(files(&Kind::Talk), [PathBuf::from("nanonities/kinds/talk.md")]);
+        assert_eq!(files(&Kind::Task), [PathBuf::from("nanonities/kinds/task.md")]);
         assert_eq!(
-            files("docs"),
+            files(&docs),
             [
                 PathBuf::from("nanonities/kinds/task.md"),
                 PathBuf::from("nanonities/kinds/docs.md")
             ]
         );
+    }
+
+    #[test]
+    fn a_name_that_is_no_file_name_is_no_kind() {
+        for name in ["talk", "task", "docs", "to-do2"] {
+            assert_eq!(name.parse::<Kind>().unwrap().name(), name);
+        }
+        for name in ["", "../out", "a b", "a.md"] {
+            assert!(name.parse::<Kind>().is_err(), "{name}");
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod classify;
 pub mod clock;
 pub mod config;
 pub mod entry;
+pub mod harness;
 pub mod kind;
 pub mod nitty;
 pub mod prompt;

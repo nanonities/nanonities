@@ -1,5 +1,7 @@
 //! Reading claude's own screen: whether something is typed in its input.
 
+use crate::domain::harness::Harness;
+
 /// One character of a captured screen, with the styles that matter here.
 #[derive(Clone, Copy)]
 struct Cell {
@@ -13,7 +15,7 @@ struct Cell {
 /// permission prompt or a longer text does not look so.
 ///
 /// Checked with claude 2.1.357 and pi 1.11.0.
-pub(crate) fn input_empty(harness: &str, screen: &str) -> bool {
+pub(crate) fn input_empty(harness: Harness, screen: &str) -> bool {
     let lines = cells(screen);
     let rules: Vec<usize> = (0..lines.len()).filter(|i| is_rule(&lines[*i])).collect();
     let [.., top, bottom] = rules[..] else { return false };
@@ -22,8 +24,8 @@ pub(crate) fn input_empty(harness: &str, screen: &str) -> bool {
     }
     let mut text = lines[top + 1].iter().filter(|c| !c.c.is_whitespace());
     match harness {
-        "pi" => text.next().is_none(),
-        "claude" => {
+        Harness::Pi => text.next().is_none(),
+        Harness::Claude => {
             if text.next().is_none_or(|c| c.c != '❯') {
                 return false;
             }
@@ -32,7 +34,6 @@ pub(crate) fn input_empty(harness: &str, screen: &str) -> bool {
             let under_cursor = rest.next().is_some_and(|c| c.inverse) && rest.clone().next().is_some();
             text.all(|c| c.dim) || (under_cursor && rest.all(|c| c.dim))
         }
-        _ => false,
     }
 }
 
@@ -128,11 +129,11 @@ mod tests {
                 "● hi\n\x1b[38;5;244m──────{top}\n\x1b[39m{input}\n\x1b[38;5;244m────────\n\x1b[39m  \x1b[38;5;248m⏸ manual mode on\x1b[39m\n\n"
             )
         };
-        let empty = |input: &str| input_empty("claude", &boxed("──", input));
+        let empty = |input: &str| input_empty(Harness::Claude, &boxed("──", input));
         assert!(empty("❯\u{a0}\x1b[7m \x1b[0m"));
         assert!(empty("❯\u{a0}"), "without the keyboard, no cursor");
         assert!(input_empty(
-            "claude",
+            Harness::Claude,
             &boxed(" n8s 4: A title ─", "❯\u{a0}\x1b[7m \x1b[0m")
         ));
         assert!(!empty("❯\u{a0}fix it\x1b[7m \x1b[0m"));
@@ -148,8 +149,10 @@ mod tests {
         // Not captured: a suggestion as dim text.
         assert!(empty("❯\u{a0}\x1b[7mT\x1b[0;2mry it\x1b[0m"));
         assert!(empty("❯\u{a0}\x1b[2mTry it\x1b[0m"));
-        assert!(!input_empty("claude", "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"));
-        assert!(!input_empty("grok", &boxed("──", "❯\u{a0}")));
+        assert!(!input_empty(
+            Harness::Claude,
+            "Do you want to proceed?\n❯ 1. Yes\n  2. No\n"
+        ));
     }
 
     #[test]
@@ -172,14 +175,14 @@ mod tests {
         // As captured from pi 1.11.0.
         let empty = |input: &str| {
             input_empty(
-                "pi",
+                Harness::Pi,
                 &format!("────\n\nold\n\x1b[38;5;6m──────\n{input}\n\x1b[38;5;6m──────\n\x1b[2m\x1b[39m/proj\x1b[0m\n"),
             )
         };
         assert!(empty("\x1b[7m\x1b[39m \x1b[0m"));
         assert!(!empty("\x1b[39munsent words\x1b[7m \x1b[0m"));
         assert!(!empty("\x1b[39munsent words\n\x1b[7m \x1b[0m"));
-        assert!(!input_empty("pi", "fake harness\n"));
+        assert!(!input_empty(Harness::Pi, "fake harness\n"));
     }
 
     #[test]

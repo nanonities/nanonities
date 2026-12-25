@@ -33,8 +33,11 @@ use crate::app::run;
 use crate::app::submit::{self, Sent};
 use crate::app::target::{self, Target};
 use crate::domain::activity::Doing;
+use crate::domain::clock::Timestamp;
 use crate::domain::config;
 use crate::domain::entry::Entry;
+use crate::domain::harness::Harness;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{ASKING, Nitty, State, WAITING};
 use crate::domain::text::{columns, visible, whole, wide, wrap};
 use crate::domain::turn::{Turn, clean};
@@ -107,22 +110,22 @@ enum Act {
     None,
     Send(String),
     /// For the chats' drivers.
-    Tell(Vec<(u32, Request)>),
+    Tell(Vec<(NittyId, Request)>),
     /// These kinds of command are approved for good, and this ask with them.
-    Approve(Vec<String>, u32, Request),
+    Approve(Vec<String>, NittyId, Request),
     /// The input's target becomes this chat, and the keyboard goes there.
-    Aim(u32),
+    Aim(NittyId),
     /// The same for a chat the user opens: the time is kept, and with it the
     /// chat's place at the bottom.
-    Open(u32),
+    Open(NittyId),
     /// As [`Act::Aim`]; the keyboard stays where it is.
-    Step(u32),
+    Step(NittyId),
     /// Turns auto mode on or off.
     Mode,
     /// Shows or hides the map.
     Map,
     /// A `✕`: closes the chat.
-    Close(u32),
+    Close(NittyId),
 }
 
 /// What a click on a line above the input does.
@@ -138,14 +141,14 @@ enum Hit {
     /// Opens or closes the list of what waits.
     List,
     /// The input writes to the chat that asks.
-    Write(u32),
+    Write(NittyId),
 }
 
 /// One ask among all chats': the chat, the ask's id, and when it came.
-type Key = (u32, String, String);
+type Key = (NittyId, String, Option<Timestamp>);
 
-fn key_of(chat: u32, a: &Ask) -> Key {
-    (chat, a.id.clone(), a.at.clone())
+fn key_of(chat: NittyId, a: &Ask) -> Key {
+    (chat, a.id.clone(), a.at)
 }
 
 /// One chat as last read: the nitty, its transcript's turns, whether its
@@ -173,10 +176,10 @@ pub struct Home {
     target: Option<Target>,
     /// When a line was held for a new chat.
     cut: Option<Instant>,
-    known: BTreeMap<u32, Known>,
+    known: BTreeMap<NittyId, Known>,
     /// What the chats at work do now, as the sidebar read it.
-    readings: BTreeMap<u32, monitor::Reading>,
-    usage: HashMap<u32, u8>,
+    readings: BTreeMap<NittyId, monitor::Reading>,
+    usage: HashMap<NittyId, u8>,
     status: String,
     /// claude's permission mode in this project, as configured.
     mode: Option<String>,
@@ -184,7 +187,7 @@ pub struct Home {
     /// next key or click here.
     report: Option<(Told, Instant)>,
     /// The `✕` of the input box, and the chat it closes.
-    cross: Option<(Rect, u32)>,
+    cross: Option<(Rect, NittyId)>,
     /// The ask on screen, since when, and the replies to its first questions.
     asked: Option<(Key, Instant, Vec<String>)>,
     /// Answered, and not taken off by their drivers yet.
@@ -254,7 +257,7 @@ fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
 impl Known {
     fn doing(&self) -> Doing {
         let live = self.live.as_ref();
-        match self.nitty.meta.state {
+        match self.nitty.state() {
             State::Closed => Doing::Closed,
             _ if self.asking || live.is_some_and(|l| !l.asks.is_empty()) => Doing::Asks,
             _ if live.is_some_and(|l| l.busy) || (self.screen && !self.waiting) => Doing::Running,
@@ -319,15 +322,15 @@ fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
         // No transcript yet: the seed alone stands for the first turn.
         if let [only] = &turns[..]
             && only.entries.is_empty()
-            && only.at == n.meta.created
+            && only.at == Some(n.created)
         {
             turns.clear();
         }
-        match turns.last_mut().filter(|last| last.at >= t.at || t.at.is_empty()) {
+        match turns.last_mut().filter(|last| last.at >= t.at) {
             Some(last) if t.entries.len() >= last.entries.len() => last.entries = t.entries.clone(),
             Some(_) => {}
             None => turns.push(Turn {
-                at: t.at.clone(),
+                at: t.at,
                 prompt: clean(n, &t.prompt),
                 entries: t.entries.clone(),
             }),
@@ -341,12 +344,7 @@ impl Home {
     /// chosen to be started.
     fn aim(&self) -> Target {
         match self.target.or(self.app.last_chat().map(Target::Chat)) {
-            Some(Target::Chat(id))
-                if self
-                    .known
-                    .get(&id)
-                    .is_none_or(|k| k.nitty.meta.state != State::Proposed) =>
-            {
+            Some(Target::Chat(id)) if self.known.get(&id).is_none_or(|k| k.nitty.state() != State::Proposed) => {
                 Target::Chat(self.app.flows.latest(id))
             }
             t => t.unwrap_or(Target::New { other: false }),
@@ -369,15 +367,15 @@ impl Home {
     }
 
     /// What every chat asks and nobody answered yet, the oldest first.
-    fn queue(&self) -> Vec<(u32, &Ask)> {
+    fn queue(&self) -> Vec<(NittyId, &Ask)> {
         let all = self.known.iter().flat_map(|(id, k)| k.asks().iter().map(|a| (*id, a)));
         let mut all: Vec<_> = all.filter(|(id, a)| !self.answered.contains(&key_of(*id, a))).collect();
-        all.sort_by(|a, b| (&a.1.at, a.0).cmp(&(&b.1.at, b.0)));
+        all.sort_by_key(|(id, a)| (a.at, *id));
         all
     }
 
     /// The ask on screen, and its chat.
-    fn ask(&self) -> Option<(u32, &Ask)> {
+    fn ask(&self) -> Option<(NittyId, &Ask)> {
         let all = self.queue();
         let picked = self
             .picked
@@ -387,7 +385,7 @@ impl Home {
     }
 
     /// The permission on screen.
-    fn permission(&self) -> Option<(u32, &Ask)> {
+    fn permission(&self) -> Option<(NittyId, &Ask)> {
         self.ask().filter(|(_, a)| a.questions.is_empty())
     }
 
@@ -425,7 +423,7 @@ impl Home {
 
     /// Puts what this chat asks, or another one of its conversation, before
     /// the rest: the user went there.
-    fn pick(&mut self, chat: u32) {
+    fn pick(&mut self, chat: NittyId) {
         let all = self.queue();
         let near = all
             .iter()
@@ -501,14 +499,14 @@ impl Home {
             .filter_map(|n| {
                 Some(stats_box::Counted {
                     id: n.id,
-                    title: n.meta.title.clone(),
+                    title: n.title.clone(),
                     usage: crate::harness::usage::of(&ctx.store.root, n)?,
                 })
             })
             .collect();
         for n in &all {
             // A proposal is only there to be started.
-            if n.meta.state == State::Proposed && self.target != Some(Target::Chat(n.id)) {
+            if n.state() == State::Proposed && self.target != Some(Target::Chat(n.id)) {
                 continue;
             }
             let driven = drive::driven(n);
@@ -553,11 +551,11 @@ impl Home {
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
         // The time of the last line is only for chats of before it was kept.
-        let line = |k: &Known| k.base.last().map(|t| t.at.clone()).unwrap_or_default();
+        let line = |k: &Known| k.base.last().and_then(|t| t.at);
         self.app.opened = self
             .known
             .values()
-            .map(|k| (k.nitty.id, k.nitty.last_open(&line(k))))
+            .filter_map(|k| Some((k.nitty.id, k.nitty.last_open(line(k))?)))
             .collect();
         self.app.visible = target::started(&ctx.store).map(|s| self.since(&s));
         self.remap();
@@ -569,7 +567,7 @@ impl Home {
     fn remap(&mut self) {
         let node = |n: &Nitty| map::Node {
             id: n.id,
-            title: n.meta.title.clone(),
+            title: n.title.clone(),
             up: crate::store::flow::from(n).or(n.parent()),
             wrote: n.last_write(),
         };
@@ -596,7 +594,7 @@ impl Home {
     }
 
     /// The chats written in or chosen since a start.
-    fn since(&self, s: &target::Start) -> BTreeSet<u32> {
+    fn since(&self, s: &target::Start) -> BTreeSet<NittyId> {
         let mut out = s.chosen.clone();
         out.extend(
             self.known
@@ -639,7 +637,7 @@ impl Home {
     fn poll(&mut self, all: bool) {
         let mut changed = all;
         for (id, k) in &mut self.known {
-            if k.nitty.meta.state != State::Open && !all {
+            if k.nitty.state() != State::Open && !all {
                 continue;
             }
             let stamp = fs::metadata(k.nitty.file(LIVE)).and_then(|m| m.modified()).ok();
@@ -691,7 +689,7 @@ impl Home {
     }
 
     /// A chat is chosen with a click: its conversation goes to the bottom.
-    fn open(&mut self, id: u32) -> Act {
+    fn open(&mut self, id: NittyId) -> Act {
         self.app.touch(id);
         self.set(Target::Chat(id));
         Act::Open(id)
@@ -703,7 +701,7 @@ impl Home {
             && !self
                 .known
                 .values()
-                .any(|k| k.nitty.meta.state == State::Open && self.app.flows.together(k.nitty.id, id))
+                .any(|k| k.nitty.state() == State::Open && self.app.flows.together(k.nitty.id, id))
         {
             self.app.fold(id);
         }
@@ -711,7 +709,7 @@ impl Home {
     }
 
     /// The chat whose `✕` is there, on its heading or on the input box.
-    fn cross(&self, x: u16, y: u16) -> Option<u32> {
+    fn cross(&self, x: u16, y: u16) -> Option<NittyId> {
         let boxed = self.cross.filter(|(at, _)| at.contains((x, y).into())).map(|c| c.1);
         // Under the full text, the timeline's headings are not on screen.
         boxed.or_else(|| {
@@ -784,7 +782,7 @@ impl Home {
             .known
             .iter()
             .filter(|(id, k)| **id == key.0 || (all && k.driven && k.live.as_ref().is_some_and(|l| l.busy)));
-        let mut out: Vec<(u32, Request)> = running.map(|(id, _)| (*id, Request::Auto(true))).collect();
+        let mut out: Vec<(NittyId, Request)> = running.map(|(id, _)| (*id, Request::Auto(true))).collect();
         out.push((
             key.0,
             Request::Answer {
@@ -865,12 +863,12 @@ impl Home {
     /// The chat whose question the next typed line answers: the input's own.
     /// Or that of the chat that was chosen, further up in its conversation.
     /// The input's title says so.
-    fn typing(&self) -> Option<u32> {
+    fn typing(&self) -> Option<NittyId> {
         let (id, _) = self.ask().filter(|_| self.question().is_some())?;
         (self.aim() == Target::Chat(id) || self.target == Some(Target::Chat(id))).then_some(id)
     }
 
-    fn tell(&self, all: &[(u32, Request)]) -> Result<()> {
+    fn tell(&self, all: &[(NittyId, Request)]) -> Result<()> {
         all.iter()
             .filter_map(|(id, r)| Some((self.known.get(id)?, r)))
             .try_for_each(|(k, r)| drive::request(&k.nitty.dir, r))
@@ -935,7 +933,7 @@ impl Home {
             }
             // Enter alone starts a chat that was only proposed.
             KeyCode::Enter if self.editor.text().trim().is_empty() && !alt => {
-                if !self.sending && self.chat().is_some_and(|k| k.nitty.meta.state == State::Proposed) {
+                if !self.sending && self.chat().is_some_and(|k| k.nitty.state() == State::Proposed) {
                     return Act::Send(String::new());
                 }
             }
@@ -1018,7 +1016,7 @@ impl Home {
         let Some(mut id) = self.app.click(y) else {
             return Act::None;
         };
-        let asks = |id: &u32| self.known.get(id).is_some_and(|k| k.doing() == Doing::Asks);
+        let asks = |id: &NittyId| self.known.get(id).is_some_and(|k| k.doing() == Doing::Asks);
         if !asks(&id)
             && let Some(other) = self.known.keys().find(|o| self.app.flows.together(**o, id) && asks(o))
         {
@@ -1036,7 +1034,7 @@ impl Home {
 
     /// `→ title · claude 12% · running, esc interrupts`. No id: a conversation
     /// is shown under its first chat's, and the line goes to its latest.
-    fn title(&self, harnesses: (&str, &str)) -> String {
+    fn title(&self, harnesses: (Harness, Harness)) -> String {
         let (default, second) = harnesses;
         let k = match self.aim() {
             Target::New { other } => return format!(" → new chat · {} ", if other { second } else { default }),
@@ -1048,14 +1046,14 @@ impl Home {
         if let Some(asker) = self.typing().and_then(|id| self.known.get(&id)) {
             return format!(
                 " → your answer to {}'s question · {} ",
-                asker.nitty.id, asker.nitty.meta.title
+                asker.nitty.id, asker.nitty.title
             );
         }
         let n = &k.nitty;
-        let title: String = n.meta.title.chars().take(40).collect();
-        let harness = n.meta.harness.as_deref().unwrap_or(default);
+        let title: String = n.title.chars().take(40).collect();
+        let harness = n.harness().unwrap_or(default);
         let used = self.usage.get(&n.id).map(|p| format!(" {p}%")).unwrap_or_default();
-        let state = match n.meta.state {
+        let state = match n.state() {
             State::Proposed => " · ↵ starts it",
             State::Closed => " · closed, writing reopens it",
             State::Open if k.screen => " · in its own screen",
@@ -1357,12 +1355,7 @@ impl Home {
             .filter(|l| l.busy)?;
         let turn = live.turn.as_ref();
         // A driver of an older build does not say since when.
-        let since = if live.since.is_empty() {
-            turn.map_or("", |t| t.at.as_str())
-        } else {
-            &live.since
-        };
-        let since = crate::domain::clock::parse(since);
+        let since = live.since.or(turn.and_then(|t| t.at)).map(Timestamp::seconds);
         let word = WORDS[since.unwrap_or(0) as usize % WORDS.len()];
         let mut note: Vec<String> = since
             .map(|s| crate::domain::clock::lasted(now.saturating_sub(s)))
@@ -1381,7 +1374,7 @@ impl Home {
         Some(progress(&word, &note.join(" · "), frame(&live.calls, &[])))
     }
 
-    fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
+    fn draw(&mut self, f: &mut Frame, harnesses: (Harness, Harness)) {
         self.tall = band::fits(f.area());
         // The chat that was chosen, which may be further up than the one the
         // next line goes to.
@@ -1461,7 +1454,7 @@ impl Home {
         // A proposal has nothing to close.
         let closes = self
             .chat()
-            .filter(|k| k.nitty.meta.state != State::Proposed)
+            .filter(|k| k.nitty.state() != State::Proposed)
             .map(|k| k.nitty.id);
         self.cross = closes.map(|id| {
             (
@@ -1530,7 +1523,7 @@ fn told_kinds(kinds: &[String]) -> String {
 }
 
 /// A permission in plain words, and what it is about on one line.
-fn says(id: u32, a: &Ask) -> (String, &String) {
+fn says(id: NittyId, a: &Ask) -> (String, &String) {
     match a.wants.as_str() {
         // An ask of an older build, or of an extension, has only a title.
         "" => (format!("! {id} asks: {}", a.title), &a.detail),
@@ -1555,7 +1548,7 @@ fn send(store: &Store, t: Target, text: String) -> Way {
 
 /// Ending the process takes a moment: not on the thread that draws. What
 /// came of it is told as for a close asked in the left pane.
-fn close(store: &Store, id: u32) -> JoinHandle<()> {
+fn close(store: &Store, id: NittyId) -> JoinHandle<()> {
     let root = store.root.clone();
     std::thread::spawn(move || {
         if let Ok(ctx) = Ctx::new(Store { root }) {
@@ -1584,11 +1577,11 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 }
 
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
-    let default = ctx.default_harness().unwrap_or_else(|_| "pi".into());
-    let second = if default == "claude" { "pi" } else { "claude" };
+    let default = ctx.default_harness().unwrap_or_default();
+    let second = default.other();
     let draft = ctx.store.dir().join(compose::DRAFT);
     let mut home = Home {
-        editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), &default, false),
+        editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), default, false),
         ..Home::default()
     };
     home.app.follow = true;
@@ -1660,7 +1653,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             };
         }
         home.follow_band(&ctx.store);
-        terminal.draw(|f| home.draw(f, (&default, second)))?;
+        terminal.draw(|f| home.draw(f, (default, second)))?;
         let before = home.editor.text();
         let mut wait = TICK;
         while event::poll(wait)? {
@@ -1694,7 +1687,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     way = Some(send(&ctx.store, home.aim(), text));
                     // The left pane follows; a stay is for the chat shown.
                     match home.aim() {
-                        t @ Target::Chat(id) => ctx.store.opened(id).and_then(|()| {
+                        t @ Target::Chat(id) => ctx.store.opened(id).map_err(anyhow::Error::from).and_then(|()| {
                             if target::target(&ctx.store) == Some(t) {
                                 Ok(())
                             } else {
@@ -1712,7 +1705,12 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 }
                 // A chat with a screen of its own is shown there.
                 Act::Aim(id) => run::show(ctx, id, true).map(drop),
-                Act::Open(id) => ctx.store.opened(id).and_then(|()| run::show(ctx, id, true)).map(drop),
+                Act::Open(id) => ctx
+                    .store
+                    .opened(id)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| run::show(ctx, id, true))
+                    .map(drop),
                 Act::Step(id) => run::show(ctx, id, false).map(drop),
                 Act::Mode => mode::toggle(ctx).and_then(|says| {
                     home.status = says;
@@ -1745,6 +1743,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::nitty::Session;
     use crate::domain::turn;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1753,19 +1752,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         store.create(None, "Parsers", "about parsers").unwrap();
-        let n = store.start(1, "S", "claude", None).unwrap();
+        let n = store
+            .start(NittyId(1), Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
         let base = Rc::new(turn::turns(&n, Vec::new()));
         let doing = if live.busy { Doing::Running } else { Doing::Waiting };
         let mut h = Home {
-            editor: Editor::new("", "claude", false),
+            editor: Editor::new("", Harness::Claude, false),
             ..Home::default()
         };
         h.app.follow = true;
         h.app.accordion = true;
-        h.app.chats.insert(1, Chat::of(&n, &[], &Topics::default(), doing));
-        h.app.turns.insert(1, overlay(&n, &base, &live));
+        h.app
+            .chats
+            .insert(NittyId(1), Chat::of(&n, &[], &Topics::default(), doing));
+        h.app.turns.insert(NittyId(1), overlay(&n, &base, &live));
         h.known.insert(
-            1,
+            NittyId(1),
             Known {
                 nitty: n,
                 base,
@@ -1786,7 +1789,7 @@ mod tests {
 
     fn screen(h: &mut Home) -> String {
         let mut term = Terminal::new(TestBackend::new(70, 24)).unwrap();
-        term.draw(|f| h.draw(f, ("claude", "pi"))).unwrap();
+        term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
         let b = term.backend().buffer();
         (0..24)
             .map(|y| {
@@ -1800,7 +1803,7 @@ mod tests {
             .collect()
     }
 
-    fn tell(id: u32, r: Request) -> Act {
+    fn tell(id: NittyId, r: Request) -> Act {
         Act::Tell(vec![(id, r)])
     }
 
@@ -1810,7 +1813,7 @@ mod tests {
 
     fn turn(entries: Vec<Entry>) -> Option<drive::LiveTurn> {
         Some(drive::LiveTurn {
-            at: crate::domain::clock::now_ms(),
+            at: Some(Timestamp::now()),
             prompt: "about parsers".into(),
             entries,
         })
@@ -1832,7 +1835,7 @@ mod tests {
         assert!(s.contains("→ Parsers · claude · running, esc interrupts"), "{s}");
         assert_eq!(
             h.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now()),
-            tell(1, Request::Interrupt)
+            tell(NittyId(1), Request::Interrupt)
         );
     }
 
@@ -1855,7 +1858,7 @@ mod tests {
         assert_ne!(at(&h, 250_000), at(&h, 250_100));
         assert!(at(&h, 251_000).to_string().ends_with("4m 11s"));
         assert!(screen(&mut h).contains("In background: Run the tests · "));
-        let k = h.known.get_mut(&1).unwrap();
+        let k = h.known.get_mut(&NittyId(1)).unwrap();
         // The last reply ended with a question: the jobs still come first.
         (k.waiting, k.question) = (true, true);
         assert_eq!(k.doing(), Doing::Background);
@@ -1867,7 +1870,7 @@ mod tests {
         (live.busy, live.asks) = (false, Vec::new());
         live.jobs = vec![job(&"long ".repeat(20), 1_000), job("b", 2_000)];
         assert!(at(&h, 5_000).to_string().ends_with("… +1 · 5s"), "{}", at(&h, 5_000));
-        let k = h.known.get_mut(&1).unwrap();
+        let k = h.known.get_mut(&NittyId(1)).unwrap();
         k.live.as_mut().unwrap().jobs.clear();
         assert_eq!(k.doing(), Doing::Waiting);
         // What a process that was killed left behind.
@@ -1878,15 +1881,15 @@ mod tests {
 
     #[test]
     fn a_running_turn_has_a_moving_line_above_the_input() {
-        let since = "2026-12-23T10:00:00Z";
+        let since = Timestamp::at("2026-12-23T10:00:00Z");
         let live = Live {
             busy: true,
-            since: since.into(),
+            since: Some(since),
             turn: turn(vec![Entry::Tool("a".into()), Entry::Tool("b".into())]),
             ..Live::default()
         };
         let (mut h, _d) = home(live);
-        let start = u128::from(crate::domain::clock::parse(since).unwrap()) * 1000;
+        let start = u128::from(since.millis());
         let at = |h: &Home, ms: u128| h.working(start + ms, 100).unwrap();
         let line = at(&h, 65_000).to_string();
         assert!(line.ends_with("… 1m 05s · 2 tool calls"), "{line}");
@@ -1912,15 +1915,15 @@ mod tests {
             received: 840,
             ..Default::default()
         };
-        h.readings.insert(1, now.clone());
+        h.readings.insert(NittyId(1), now.clone());
         let line = at(&h, 65_000).to_string();
         assert!(line.ends_with("· model  ↑ 41 KB  ↓ 840 B/s"), "{line}");
         assert_ne!(at(&h, 65_000), at(&h, 65_100));
         now.still = 14_000;
-        h.readings.insert(1, now);
+        h.readings.insert(NittyId(1), now);
         assert!(at(&h, 65_000).to_string().ends_with(" · model  quiet 14 s"));
         assert_eq!(at(&h, 65_000), at(&h, 65_100));
-        let live = h.known.get_mut(&1).unwrap().live.as_mut().unwrap();
+        let live = h.known.get_mut(&NittyId(1)).unwrap().live.as_mut().unwrap();
         live.calls = vec![driver::Call {
             id: "a".into(),
             name: format!("Bash: {}", "long ".repeat(20)),
@@ -1930,7 +1933,7 @@ mod tests {
         assert!(line.to_string().ends_with("… · 1m 05s · idle"), "{line}");
         assert!(line.width() <= 100);
 
-        let k = h.known.get_mut(&1).unwrap().live.as_mut().unwrap();
+        let k = h.known.get_mut(&NittyId(1)).unwrap().live.as_mut().unwrap();
         k.busy = false;
         assert_eq!(h.working(start, 100), None);
         h.sending = true;
@@ -1948,15 +1951,15 @@ mod tests {
     #[test]
     fn the_transcript_wins_once_it_has_more() {
         let (h, _d) = home(Live::default());
-        let n = &h.known[&1].nitty;
-        let t = |at: &str, k: usize| Turn {
-            at: at.into(),
+        let n = &h.known[&NittyId(1)].nitty;
+        let t = |at: u64, k: usize| Turn {
+            at: Some(Timestamp::minute(at)),
             prompt: "p".into(),
             entries: vec![Entry::Tool("t".into()); k],
         };
         let live = |k: usize| Live {
             turn: Some(drive::LiveTurn {
-                at: "T5".into(),
+                at: Some(Timestamp::minute(5)),
                 prompt: "p".into(),
                 entries: vec![Entry::Tool("l".into()); k],
             }),
@@ -1968,13 +1971,13 @@ mod tests {
                 .map(|t| t.entries.len())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(shape(vec![t("T1", 2)], 1), [2, 1], "not in the transcript yet");
-        assert_eq!(shape(vec![t("T1", 2), t("T6", 1)], 3), [2, 3]);
-        assert_eq!(shape(vec![t("T1", 2), t("T6", 4)], 3), [2, 4]);
+        assert_eq!(shape(vec![t(1, 2)], 1), [2, 1], "not in the transcript yet");
+        assert_eq!(shape(vec![t(1, 2), t(6, 1)], 3), [2, 3]);
+        assert_eq!(shape(vec![t(1, 2), t(6, 4)], 3), [2, 4]);
         let mut asked = live(3);
         asked.turn.as_mut().unwrap().prompt = crate::domain::prompt::handoff_prompt(std::path::Path::new("/h"));
         assert_eq!(
-            overlay(n, &Rc::new(vec![t("T1", 2)]), &asked).len(),
+            overlay(n, &Rc::new(vec![t(1, 2)]), &asked).len(),
             1,
             "n8s's own prompt is no turn of the user"
         );
@@ -2001,7 +2004,7 @@ mod tests {
         assert_eq!(
             press(&mut h, 'y', KeyModifiers::ALT),
             tell(
-                1,
+                NittyId(1),
                 Request::Answer {
                     id: "R".into(),
                     answer: Answer::Allow
@@ -2116,7 +2119,7 @@ mod tests {
         assert_eq!(
             act,
             tell(
-                1,
+                NittyId(1),
                 Request::Answer {
                     id: "R".into(),
                     answer: Answer::Deny
@@ -2198,7 +2201,7 @@ mod tests {
         assert_eq!(
             act,
             tell(
-                1,
+                NittyId(1),
                 Request::Answer {
                     id: "Q".into(),
                     answer: Answer::Replies(vec!["Coffee".into(), "water".into()])
@@ -2225,6 +2228,11 @@ mod tests {
         assert_eq!((act, h.editor.text()), (Act::Send("hello".into()), String::new()));
     }
 
+    fn close(h: &mut Home, id: NittyId) {
+        let nitty = &mut h.known.get_mut(&id).unwrap().nitty;
+        *nitty = nitty.clone().close().unwrap();
+    }
+
     /// Chats 2 and 3 beside [`home`]'s 1, in the order 1, 2, 3.
     fn three(live: Live) -> (Home, tempfile::TempDir) {
         let (mut h, d) = home(live);
@@ -2235,17 +2243,19 @@ mod tests {
             store
                 .create(None, &format!("Chat {id}"), &format!("prompt {id}"))
                 .unwrap();
-            let n = store.start(id, "S", "claude", None).unwrap();
+            let n = store
+                .start(NittyId(id), Session::on(Harness::Claude, "S".parse().unwrap()))
+                .unwrap();
             let base = Rc::new(vec![Turn {
-                at: format!("9{id}"),
+                at: Some(Timestamp::at(&format!("210{id}-01-01T00:00:00Z"))),
                 prompt: format!("prompt {id}"),
                 entries: vec![Entry::Assistant(format!("reply {id}"))],
             }]);
             h.app
                 .chats
-                .insert(id, Chat::of(&n, &[], &Topics::default(), Doing::Waiting));
+                .insert(NittyId(id), Chat::of(&n, &[], &Topics::default(), Doing::Waiting));
             h.known.insert(
-                id,
+                NittyId(id),
                 Known {
                     nitty: n,
                     base,
@@ -2260,7 +2270,7 @@ mod tests {
             );
         }
         // Before any real time: 1, 2, 3.
-        h.app.opened = (1..=3).map(|id| (id, format!("1{id}"))).collect();
+        h.app.opened = (1..=3).map(|id| (NittyId(id), Timestamp::minute(id.into()))).collect();
         h.app.open.clear();
         h.poll(true);
         (h, d)
@@ -2286,12 +2296,16 @@ mod tests {
             s.contains("3 · new chat") && s.contains("reply 3"),
             "the last one is where the input writes: {s}"
         );
-        h.set(Target::Chat(2));
-        assert_eq!(h.app.open, [2].into(), "one at a time");
+        h.set(Target::Chat(NittyId(2)));
+        assert_eq!(h.app.open, [NittyId(2)].into(), "one at a time");
         h.sent();
-        assert_eq!(h.app.open, [2].into());
-        h.set(Target::Chat(3));
-        assert_eq!(h.app.open, [3].into(), "another conversation, chosen after a line");
+        assert_eq!(h.app.open, [NittyId(2)].into());
+        h.set(Target::Chat(NittyId(3)));
+        assert_eq!(
+            h.app.open,
+            [NittyId(3)].into(),
+            "another conversation, chosen after a line"
+        );
         // A new prompt has no block yet.
         h.set(Target::New { other: false });
         h.sent();
@@ -2302,8 +2316,8 @@ mod tests {
     #[test]
     fn a_cross_on_the_box_and_on_open_headings_closes() {
         let (mut h, _d) = three(Live::default());
-        h.set(Target::Chat(2));
-        h.app.unfold(3);
+        h.set(Target::Chat(NittyId(2)));
+        h.app.unfold(NittyId(3));
         let s = screen(&mut h);
         let at = |s: &str| -> Vec<(u16, u16)> {
             s.lines()
@@ -2315,21 +2329,21 @@ mod tests {
         let all = at(&s);
         assert_eq!(
             all.iter().map(|&(x, y)| h.cross(x, y)).collect::<Vec<_>>(),
-            [Some(2), Some(3), Some(2)],
+            [Some(NittyId(2)), Some(NittyId(3)), Some(NittyId(2))],
             "{s}"
         );
         let (_, y) = all[1];
         assert_eq!(
             (h.cross(5, y), h.click(y)),
-            (None, Act::Aim(3)),
+            (None, Act::Aim(NittyId(3))),
             "elsewhere, a heading still aims the input"
         );
 
         // 3 closed: its line, and a new prompt, whose box has no ✕.
-        h.known.get_mut(&3).unwrap().nitty.meta.state = State::Closed;
+        close(&mut h, NittyId(3));
         h.set(Target::New { other: false });
         h.poll(true);
-        h.reported(Told::Closed(3), Instant::now());
+        h.reported(Told::Closed(NittyId(3)), Instant::now());
         h.poll(true);
         let s = screen(&mut h);
         assert_eq!(h.aim(), Target::New { other: false });
@@ -2342,12 +2356,14 @@ mod tests {
         press(&mut h, 'a', KeyModifiers::NONE);
         assert!(screen(&mut h).contains("↵ send  alt+↵ new line"));
         // Aimed at again, it opens and can be written in.
-        h.set(Target::Chat(3));
+        h.set(Target::Chat(NittyId(3)));
         assert!(screen(&mut h).contains("closed, writing reopens it"));
         // "Again" goes away when it would no longer cut the turn.
-        h.reported(Told::Running(1), Instant::now());
+        h.reported(Told::Running(NittyId(1)), Instant::now());
         assert!(screen(&mut h).contains("1: a turn is running: again to cut it and close"));
-        h.report = Instant::now().checked_sub(CONFIRM).map(|t| (Told::Running(1), t));
+        h.report = Instant::now()
+            .checked_sub(CONFIRM)
+            .map(|t| (Told::Running(NittyId(1)), t));
         assert!(!screen(&mut h).contains("again to cut"));
     }
 
@@ -2355,7 +2371,7 @@ mod tests {
     fn talk(live: Live) -> (Home, tempfile::TempDir) {
         let (mut h, d) = three(live);
         for id in [2, 3] {
-            h.known.get_mut(&id).unwrap().nitty.meta.from = Some(id - 1);
+            h.known.get_mut(&NittyId(id)).unwrap().nitty.from = Some(NittyId(id - 1));
         }
         h.app.flows = Flows::new(h.known.values().map(|k| &k.nitty));
         h.poll(true);
@@ -2373,7 +2389,7 @@ mod tests {
                 .all(|t| s.contains(t)),
             "{s}"
         );
-        h.set(Target::Chat(1));
+        h.set(Target::Chat(NittyId(1)));
         assert!(screen(&mut h).contains("→ Chat 3"));
         h.editor.insert("go on");
         assert_eq!(
@@ -2381,7 +2397,10 @@ mod tests {
             Act::Send("go on".into())
         );
         h.sent();
-        assert_eq!((h.target, h.app.open.clone()), (Some(Target::Chat(3)), [1].into()));
+        assert_eq!(
+            (h.target, h.app.open.clone()),
+            (Some(Target::Chat(NittyId(3))), [NittyId(1)].into())
+        );
         // The hint of a cut, for as long as the line waits.
         h.sending = false;
         h.cut = Some(Instant::now());
@@ -2390,9 +2409,9 @@ mod tests {
         let s = screen(&mut h);
         assert!(!s.contains("new context") && s.contains("↵ send"), "{s}");
         // One of it closed: the rest goes on.
-        h.known.get_mut(&1).unwrap().nitty.meta.state = State::Closed;
-        h.reported(Told::Closed(1), Instant::now());
-        assert_eq!(h.app.open, [1].into());
+        close(&mut h, NittyId(1));
+        h.reported(Told::Closed(NittyId(1)), Instant::now());
+        assert_eq!(h.app.open, [NittyId(1)].into());
     }
 
     #[test]
@@ -2416,14 +2435,17 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("! 1 asks (1/1): Drink?") && s.contains("→ Chat 3"), "{s}");
         let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
-        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Open(1));
+        assert_eq!(
+            mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y),
+            Act::Open(NittyId(1))
+        );
         assert!(screen(&mut h).contains("→ your answer to 1's question · Parsers"));
         h.editor.insert("water");
         let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
         assert_eq!(
             act,
             tell(
-                1,
+                NittyId(1),
                 Request::Answer {
                     id: "Q".into(),
                     answer: Answer::Replies(vec!["water".into()])
@@ -2436,7 +2458,7 @@ mod tests {
         h.app.fold_all_but(None);
         let s = screen(&mut h);
         let y = s.lines().position(|l| l.starts_with("! 3 · prompt 3")).expect(&s);
-        assert_eq!(h.click(y as u16), Act::Open(1));
+        assert_eq!(h.click(y as u16), Act::Open(NittyId(1)));
     }
 
     #[test]
@@ -2453,7 +2475,7 @@ mod tests {
             .lines()
             .position(|l| l.starts_with("! 1 · about parsers") && l.trim_end().ends_with("waits for your answer"))
             .expect(&s);
-        assert_eq!(h.click(y as u16), Act::Open(1));
+        assert_eq!(h.click(y as u16), Act::Open(NittyId(1)));
         let s = screen(&mut h);
         assert!(
             s.contains("! 1 wants to run a command") && !s.contains("reply 3"),
@@ -2464,20 +2486,23 @@ mod tests {
     /// [`three`], where 1 to 3 run and ask, in the order 2, 3, 1.
     fn asking_three(asks: [Ask; 3]) -> (Home, tempfile::TempDir) {
         let (mut h, d) = three(Live::default());
-        for ((id, at), ask) in [(1, "T3"), (2, "T1"), (3, "T2")].into_iter().zip(asks) {
+        for ((id, at), ask) in [(1, 3), (2, 1), (3, 2)].into_iter().zip(asks) {
             let live = Live {
                 busy: true,
                 turn: turn(Vec::new()),
-                asks: vec![Ask { at: at.into(), ..ask }],
+                asks: vec![Ask {
+                    at: Some(Timestamp::minute(at)),
+                    ..ask
+                }],
                 ..Live::default()
             };
-            h.known.get_mut(&id).unwrap().live = Some(live);
+            h.known.get_mut(&NittyId(id)).unwrap().live = Some(live);
         }
         h.poll(true);
         (h, d)
     }
 
-    fn allow(id: u32) -> (u32, Request) {
+    fn allow(id: NittyId) -> (NittyId, Request) {
         (
             id,
             Request::Answer {
@@ -2502,7 +2527,7 @@ mod tests {
         // The same id in every chat: the answer goes to the one that asked.
         let t = Instant::now() + SEEN;
         let key = |h: &mut Home, c, at| h.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), at);
-        assert_eq!(key(&mut h, 'y', t), Act::Tell(vec![allow(2)]));
+        assert_eq!(key(&mut h, 'y', t), Act::Tell(vec![allow(NittyId(2))]));
         let s = screen(&mut h);
         assert!(
             s.contains("! 3 wants to run a command") && s.contains("$ three") && s.contains("2 wait"),
@@ -2512,7 +2537,7 @@ mod tests {
         assert_eq!(
             key(&mut h, 'n', t + SEEN),
             tell(
-                3,
+                NittyId(3),
                 Request::Answer {
                     id: "R".into(),
                     answer: Answer::Deny
@@ -2525,11 +2550,11 @@ mod tests {
             (Target::New { other: false }, "a draft".into()),
             "neither moves"
         );
-        assert_eq!(key(&mut h, 'y', t + SEEN * 2), Act::Tell(vec![allow(1)]));
+        assert_eq!(key(&mut h, 'y', t + SEEN * 2), Act::Tell(vec![allow(NittyId(1))]));
         assert!(h.ask().is_none() && !screen(&mut h).contains("Allow it?"));
         // Taken off by the driver, the same id may be asked again.
         for on in [false, true] {
-            h.known.get_mut(&2).unwrap().live.as_mut().unwrap().asks =
+            h.known.get_mut(&NittyId(2)).unwrap().live.as_mut().unwrap().asks =
                 if on { vec![bash("again")] } else { Vec::new() };
             h.poll(true);
         }
@@ -2576,27 +2601,34 @@ mod tests {
         assert_eq!(press(&mut h, 'g', KeyModifiers::ALT), Act::None);
         assert_eq!(
             press(&mut h, 'a', KeyModifiers::ALT),
-            Act::Tell(vec![(2, Request::Auto(true)), allow(2)])
+            Act::Tell(vec![(NittyId(2), Request::Auto(true)), allow(NittyId(2))])
         );
         assert!(!screen(&mut h).contains("$ git push"), "the next one comes up");
         let later = Instant::now() + SEEN * 3;
-        h.known.get_mut(&1).unwrap().live.as_mut().unwrap().busy = false;
+        h.known.get_mut(&NittyId(1)).unwrap().live.as_mut().unwrap().busy = false;
         let act = h.key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::ALT), later);
         assert_eq!(
             act,
-            Act::Tell(vec![(2, Request::Auto(true)), (3, Request::Auto(true)), allow(3)]),
+            Act::Tell(vec![
+                (NittyId(2), Request::Auto(true)),
+                (NittyId(3), Request::Auto(true)),
+                allow(NittyId(3))
+            ]),
             "1 does not run"
         );
         // Shown on the chat, and turned off by a key.
-        h.known.get_mut(&2).unwrap().live.as_mut().unwrap().auto = true;
-        h.set(Target::Chat(2));
+        h.known.get_mut(&NittyId(2)).unwrap().live.as_mut().unwrap().auto = true;
+        h.set(Target::Chat(NittyId(2)));
         h.poll(true);
         let s = screen(&mut h);
         assert!(
             s.contains("2 · new chat · auto-yes") && s.contains("auto-yes (alt+o)"),
             "{s}"
         );
-        assert_eq!(press(&mut h, 'o', KeyModifiers::ALT), tell(2, Request::Auto(false)));
+        assert_eq!(
+            press(&mut h, 'o', KeyModifiers::ALT),
+            tell(NittyId(2), Request::Auto(false))
+        );
     }
 
     #[test]
@@ -2609,7 +2641,7 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("alt+g  yes to `cargo test …` in every chat"), "{s}");
         assert!(
-            matches!(press(&mut h, 'g', KeyModifiers::ALT), Act::Approve(kinds, 1, Request::Answer { answer: Answer::Allow, .. }) if kinds == ["cargo test"])
+            matches!(press(&mut h, 'g', KeyModifiers::ALT), Act::Approve(kinds, NittyId(1), Request::Answer { answer: Answer::Allow, .. }) if kinds == ["cargo test"])
         );
         let (mut h, _d) = asking(Ask {
             no_kind: Some("`$X` is a variable or a substitution".into()),
@@ -2641,7 +2673,7 @@ mod tests {
         };
         assert_eq!(
             press(&mut h, 'g', KeyModifiers::ALT),
-            Act::Approve(vec!["cd".into(), "cargo test".into()], 1, yes)
+            Act::Approve(vec!["cd".into(), "cargo test".into()], NittyId(1), yes)
         );
         let (mut h, _d) = asking(bash("ls $X"));
         assert!(!screen(&mut h).contains("alt+g"));
@@ -2662,7 +2694,7 @@ mod tests {
         };
         let (mut h, _d) = asking_three([q("Drink?"), q("Eat?"), q("Sleep?")]);
         // 2 asks first, and the input names 3, which asks too.
-        assert_eq!(h.aim(), Target::Chat(3));
+        assert_eq!(h.aim(), Target::Chat(NittyId(3)));
         let s = screen(&mut h);
         assert!(
             s.contains("! 2 asks (1/1): Eat?")
@@ -2675,8 +2707,11 @@ mod tests {
         assert_eq!(enter(&mut h, Instant::now() + SEEN), Act::Send("a line".into()));
         // Going to a chat brings up what it asks.
         let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
-        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::Open(2));
-        h.set(Target::Chat(1));
+        assert_eq!(
+            mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y),
+            Act::Open(NittyId(2))
+        );
+        h.set(Target::Chat(NittyId(1)));
         let s = screen(&mut h);
         assert!(
             s.contains("! 1 asks (1/1): Drink?") && s.contains("→ your answer to 1's question"),
@@ -2692,7 +2727,7 @@ mod tests {
         assert_eq!(
             enter(&mut h, Instant::now() + SEEN),
             tell(
-                1,
+                NittyId(1),
                 Request::Answer {
                     id: "R".into(),
                     answer: Answer::Replies(vec!["water".into()])
@@ -2708,22 +2743,25 @@ mod tests {
         let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
         assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::None, "3 is the last");
         // Two at once: each one counts.
-        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
-        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(1));
-        assert_eq!((h.aim(), h.app.open.clone()), (Target::Chat(1), [1].into()));
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(2)));
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(1)));
+        assert_eq!(
+            (h.aim(), h.app.open.clone()),
+            (Target::Chat(NittyId(1)), [NittyId(1)].into())
+        );
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::None);
-        assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::Step(2));
+        assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::Step(NittyId(2)));
         assert_eq!(arrow(&mut h, KeyCode::Down, KeyModifiers::NONE), Act::None);
-        assert_eq!(h.aim(), Target::Chat(2));
+        assert_eq!(h.aim(), Target::Chat(NittyId(2)));
         h.set(Target::New { other: false });
         assert_eq!(
             arrow(&mut h, KeyCode::Up, both),
-            Act::Step(3),
+            Act::Step(NittyId(3)),
             "from a new prompt, the last chat"
         );
     }
 
-    fn order(h: &Home) -> Vec<u32> {
+    fn order(h: &Home) -> Vec<NittyId> {
         let mut out = vec![h.app.neighbour(None, -1).unwrap()];
         while let Some(id) = h.app.neighbour(out.last().copied(), -1) {
             out.push(id);
@@ -2738,30 +2776,39 @@ mod tests {
         let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
         assert_eq!(
             (arrow(&mut h, KeyCode::Up, both), arrow(&mut h, KeyCode::Up, both)),
-            (Act::Step(2), Act::Step(1))
+            (Act::Step(NittyId(2)), Act::Step(NittyId(1)))
         );
-        assert_eq!(order(&h), [1, 2, 3]);
+        assert_eq!(order(&h), [NittyId(1), NittyId(2), NittyId(3)]);
         // A click on the heading of the chat stepped to only aims.
         let at = |h: &mut Home, s: &str| screen(h).lines().position(|l| l.contains(s)).unwrap() as u16;
         let y = at(&mut h, "1 · new chat");
-        assert_eq!((h.click(y), order(&h)), (Act::Aim(1), vec![1, 2, 3]));
+        assert_eq!(
+            (h.click(y), order(&h)),
+            (Act::Aim(NittyId(1)), vec![NittyId(1), NittyId(2), NittyId(3)])
+        );
         // A line written there moves it, at once.
         h.sent();
         assert_eq!(
             (order(&h), h.app.last_chat(), h.app.follow),
-            (vec![2, 3, 1], Some(1), true)
+            (vec![NittyId(2), NittyId(3), NittyId(1)], Some(NittyId(1)), true)
         );
         h.sending = false;
         std::thread::sleep(Duration::from_millis(2));
         let y = at(&mut h, "2 · prompt 2");
-        assert_eq!((h.click(y), order(&h)), (Act::Open(2), vec![3, 1, 2]));
+        assert_eq!(
+            (h.click(y), order(&h)),
+            (Act::Open(NittyId(2)), vec![NittyId(3), NittyId(1), NittyId(2)])
+        );
         // A choice in the left pane that only steps, as its arrows do.
-        h.set(Target::Chat(3));
-        assert_eq!((order(&h), h.aim()), (vec![3, 1, 2], Target::Chat(3)));
+        h.set(Target::Chat(NittyId(3)));
+        assert_eq!(
+            (order(&h), h.aim()),
+            (vec![NittyId(3), NittyId(1), NittyId(2)], Target::Chat(NittyId(3)))
+        );
         // Writing a new prompt moves nothing.
         h.set(Target::New { other: false });
         h.sent();
-        assert_eq!(order(&h), [3, 1, 2]);
+        assert_eq!(order(&h), [NittyId(3), NittyId(1), NittyId(2)]);
     }
 
     #[test]
@@ -2773,7 +2820,7 @@ mod tests {
             ..Live::default()
         });
         h.editor.insert("half a line");
-        h.set(Target::Chat(2));
+        h.set(Target::Chat(NittyId(2)));
         h.begin();
         h.poll(true);
         let s = screen(&mut h);
@@ -2786,7 +2833,10 @@ mod tests {
             "{s}"
         );
         assert!(s.contains(LAST), "{s}");
-        assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), Act::Tell(vec![allow(1)]));
+        assert_eq!(
+            press(&mut h, 'y', KeyModifiers::ALT),
+            Act::Tell(vec![allow(NittyId(1))])
+        );
         assert_eq!(
             (h.aim(), h.editor.text().as_str()),
             (Target::New { other: false }, "half a line")
@@ -2798,13 +2848,13 @@ mod tests {
         );
         // The last conversation comes in, alone, and the offer goes.
         let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
-        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(3));
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(3)));
         let s = screen(&mut h);
         assert!(
             s.contains("reply 3") && !s.contains("prompt 2") && !s.contains(LAST),
             "{s}"
         );
-        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
+        assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(2)));
         assert!(screen(&mut h).contains("✓ 3 · prompt 3"), "it folds as any other");
         // A line that is on its way takes the offer off too.
         h.begin();
@@ -2827,7 +2877,7 @@ mod tests {
         );
         let tall = |h: &mut Home| -> Vec<String> {
             let mut term = Terminal::new(TestBackend::new(70, 40)).unwrap();
-            term.draw(|f| h.draw(f, ("claude", "pi"))).unwrap();
+            term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
             let b = term.backend().buffer();
             (0..40)
                 .map(|y| {
@@ -2863,7 +2913,7 @@ mod tests {
                 Instant::now(),
             )
         };
-        assert_eq!(click(&mut h, x, 1), Act::Open(2));
+        assert_eq!(click(&mut h, x, 1), Act::Open(NittyId(2)));
         let s = tall(&mut h);
         assert!(
             s.join("\n").contains("reply 2") && s.join("\n").contains("→ Chat 3"),
@@ -2875,7 +2925,11 @@ mod tests {
             y > 2 && h.cross(68, y).is_some() && h.cross(68, y - 3).is_none(),
             "{s:?}"
         );
-        assert_eq!(click(&mut h, 5, y), Act::Aim(3), "the heading aims at the latest");
+        assert_eq!(
+            click(&mut h, 5, y),
+            Act::Aim(NittyId(3)),
+            "the heading aims at the latest"
+        );
         assert!(!screen(&mut h).contains("MAP"), "too low");
         assert!(!band::toggle_map(&store).unwrap() && !band::has_map(&store));
         h.follow_band(&store);
@@ -2890,7 +2944,7 @@ mod tests {
             root: d.path().to_path_buf(),
         };
         h.stats.chats = vec![stats_box::Counted {
-            id: 2,
+            id: NittyId(2),
             title: "Chat 2".into(),
             usage: crate::harness::usage::Usage {
                 window: 200_000,
@@ -2900,7 +2954,7 @@ mod tests {
         }];
         let lines = |h: &mut Home, height: u16| -> Vec<String> {
             let mut term = Terminal::new(TestBackend::new(70, height)).unwrap();
-            term.draw(|f| h.draw(f, ("claude", "pi"))).unwrap();
+            term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
             let b = term.backend().buffer();
             (0..height)
                 .map(|y| (0..70).map(|x| b[(x, y)].symbol()).collect())
@@ -2928,7 +2982,10 @@ mod tests {
         }
         let s = lines(&mut h, 40);
         assert!(s[10].contains("5.0M  Chat 2"), "{s:#?}");
-        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), 10), Act::Open(2));
+        assert_eq!(
+            mouse(&mut h, MouseEventKind::Down(MouseButton::Left), 10),
+            Act::Open(NittyId(2))
+        );
         // What is below the band is clicked where it is seen.
         let s = lines(&mut h, 40);
         let y = s.iter().position(|l| l.trim_end().ends_with('✕')).unwrap() as u16;
@@ -2942,7 +2999,7 @@ mod tests {
     #[test]
     fn a_first_start_offers_no_last_conversation() {
         let mut h = Home {
-            editor: Editor::new("", "claude", false),
+            editor: Editor::new("", Harness::Claude, false),
             ..Home::default()
         };
         h.app.accordion = true;
@@ -2956,15 +3013,15 @@ mod tests {
         let store = Store {
             root: d.path().to_path_buf(),
         };
-        store.wrote(&store.get(2).unwrap()).unwrap();
-        let at = store.get(2).unwrap().last_write();
+        store.wrote(&store.get(NittyId(2)).unwrap()).unwrap();
+        let at = store.get(NittyId(2)).unwrap().last_write();
         fs::write(
-            store.get(3).unwrap().file(crate::domain::nitty::WROTE),
+            store.get(NittyId(3)).unwrap().file(crate::domain::nitty::WROTE),
             (at - 1).to_string(),
         )
         .unwrap();
         fs::write(
-            store.get(1).unwrap().file(crate::domain::nitty::WROTE),
+            store.get(NittyId(1)).unwrap().file(crate::domain::nitty::WROTE),
             (at - 1).to_string(),
         )
         .unwrap();
@@ -2973,8 +3030,14 @@ mod tests {
                 at,
                 chosen: BTreeSet::new()
             }),
-            [2].into()
+            [NittyId(2)].into()
         );
-        assert_eq!(h.since(&target::Start { at, chosen: [1].into() }), [1, 2].into());
+        assert_eq!(
+            h.since(&target::Start {
+                at,
+                chosen: [NittyId(1)].into()
+            }),
+            [NittyId(1), NittyId(2)].into()
+        );
     }
 }

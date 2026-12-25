@@ -5,7 +5,10 @@ mod common;
 
 use common::wait_for;
 use nanonities::app::run;
+use nanonities::domain::harness::Harness;
+use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::RETURN;
+use nanonities::domain::nitty::Session;
 use std::process::Command;
 
 #[test]
@@ -16,10 +19,14 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
     let t = &ctx.tmux;
     store.create(None, "Pancakes", "How to flip them").unwrap();
     let closed = store.create(None, "Cooking", "A recipe").unwrap();
-    store.start(closed.id, "S", "pi", None).unwrap();
+    store
+        .start(closed.id, Session::on(Harness::Pi, "S".parse().unwrap()))
+        .unwrap();
     std::fs::write(closed.file(RETURN), "- Decided: more\n  Pancakes, less butter\n").unwrap();
     store.close(closed.id).unwrap();
-    store.create(Some(1), "Reply", "Which pan for pancakes").unwrap();
+    store
+        .create(Some(NittyId(1)), "Reply", "Which pan for pancakes")
+        .unwrap();
 
     let search = |words: &[&str]| {
         let out = Command::new(env!("CARGO_BIN_EXE_n8s"))
@@ -58,10 +65,17 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
     t.keys(&ws.sidebar, &["Down", "Down", "Enter"]).unwrap();
     let main = || t.workspace().unwrap().unwrap().main;
     wait_for("the closed chat's card", || {
-        t.pane_of(2).unwrap().is_some_and(|p| p.id == main())
+        t.pane_of(NittyId(2)).unwrap().is_some_and(|p| p.id == main())
     });
     wait_for("its return", || t.capture(&main()).unwrap().contains("less butter"));
     wait_for("the lists after Enter", || side().contains("RECENT CHATS"));
     assert_eq!(store.all().unwrap().len(), 3, "no copy is made");
-    assert_eq!(t.panes().unwrap().iter().filter(|p| p.nitty == Some(2)).count(), 1);
+    assert_eq!(
+        t.panes()
+            .unwrap()
+            .iter()
+            .filter(|p| p.nitty == Some(NittyId(2)))
+            .count(),
+        1
+    );
 }

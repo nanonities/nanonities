@@ -8,6 +8,7 @@
 //! and, for a nitty, `@n8s_state` (running, ended, card). Which nitties are
 //! live is read from tmux each time, never stored.
 
+use crate::domain::nitty::NittyId;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -56,7 +57,7 @@ pub struct Tmux {
 pub struct Pane {
     pub id: String,
     pub window: String,
-    pub nitty: Option<u32>,
+    pub nitty: Option<NittyId>,
     pub role: String,
     pub state: String,
     /// When the pane last printed, in seconds since the epoch; 0 when tmux
@@ -235,7 +236,7 @@ impl Tmux {
     }
 
     /// The nitties whose harness is running: id to pane id.
-    pub fn live(&self) -> Result<BTreeMap<u32, String>> {
+    pub fn live(&self) -> Result<BTreeMap<NittyId, String>> {
         Ok(self
             .panes()?
             .into_iter()
@@ -245,7 +246,7 @@ impl Tmux {
     }
 
     /// The nitty's pane, running or not.
-    pub fn pane_of(&self, nitty: u32) -> Result<Option<Pane>> {
+    pub fn pane_of(&self, nitty: NittyId) -> Result<Option<Pane>> {
         Ok(self
             .panes()?
             .into_iter()

@@ -10,50 +10,37 @@ pub mod hooks;
 pub mod thread;
 pub mod usage;
 
+use crate::domain::harness::Harness;
+use crate::domain::nitty::NittyId;
+use crate::domain::nitty::SessionId;
 use anyhow::{Result, bail};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Harness {
-    Pi,
-    Claude,
+/// The program that runs a harness when the configuration names none.
+pub fn default_command(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Pi => "pi",
+        Harness::Claude => "claude",
+    }
 }
 
-impl Harness {
-    pub fn parse(name: &str) -> Result<Harness> {
-        match name {
-            "pi" => Ok(Harness::Pi),
-            "claude" => Ok(Harness::Claude),
-            "grok" | "cursor" => bail!("no adapter for harness `{name}` yet"),
-            _ => bail!("unknown harness `{name}`; known: pi, claude"),
-        }
-    }
-
-    pub fn default_command(self) -> &'static str {
-        match self {
-            Harness::Pi => "pi",
-            Harness::Claude => "claude",
-        }
-    }
-
-    /// The model as the harness takes it, or an error for an impossible pair.
-    /// pi takes any `provider/id`; claude takes Anthropic models only.
-    pub fn model(self, llm: &str) -> Result<String> {
-        match self {
-            Harness::Pi => Ok(llm.to_string()),
-            Harness::Claude => match llm.split_once('/') {
-                None => Ok(llm.to_string()),
-                Some(("anthropic", id)) => Ok(id.to_string()),
-                Some((provider, _)) => bail!("claude runs Anthropic models only, not `{provider}`"),
-            },
-        }
+/// The model as the harness takes it, or an error for an impossible pair.
+/// pi takes any `provider/id`; claude takes Anthropic models only.
+fn model(harness: Harness, llm: &str) -> Result<&str> {
+    match harness {
+        Harness::Pi => Ok(llm),
+        Harness::Claude => match llm.split_once('/') {
+            None => Ok(llm),
+            Some(("anthropic", id)) => Ok(id),
+            Some((provider, _)) => bail!("claude runs Anthropic models only, not `{provider}`"),
+        },
     }
 }
 
 /// One start or resume of a session.
 pub struct Launch<'a> {
     pub program: &'a str,
-    pub session: &'a str,
+    pub session: &'a SessionId,
     /// Resume an existing session rather than start it.
     pub resume: bool,
     pub name: &'a str,
@@ -61,7 +48,7 @@ pub struct Launch<'a> {
     /// of a kind ([`crate::domain::kind::instructions`]).
     pub protocol: &'a str,
     /// Given to the session as `N8S_NITTY`, for hooks.
-    pub nitty: u32,
+    pub nitty: NittyId,
     /// Given to the session as `N8S_RETURN`, for hooks.
     pub return_path: &'a Path,
     pub llm: Option<&'a str>,
@@ -88,13 +75,13 @@ pub fn command(harness: Harness, l: &Launch) -> Result<Spec> {
     match harness {
         Harness::Pi => {
             // pi finds or creates the session by id in the current folder.
-            add(&["--session-id", l.session, "--name", l.name]);
+            add(&["--session-id", l.session.as_str(), "--name", l.name]);
         }
         Harness::Claude => {
             if l.resume {
-                add(&["--resume", l.session]);
+                add(&["--resume", l.session.as_str()]);
             } else {
-                add(&["--session-id", l.session, "--name", l.name]);
+                add(&["--session-id", l.session.as_str(), "--name", l.name]);
             }
             if !l.without.is_empty() {
                 // It takes every argument up to the next flag: one follows.
@@ -104,7 +91,7 @@ pub fn command(harness: Harness, l: &Launch) -> Result<Spec> {
     }
     add(&["--append-system-prompt", l.protocol]);
     if let Some(llm) = l.llm {
-        add(&["--model", &harness.model(llm)?]);
+        add(&["--model", model(harness, llm)?]);
     }
     if let (Harness::Claude, Some(mode)) = (harness, l.permission_mode) {
         add(&["--permission-mode", mode]);
@@ -131,11 +118,11 @@ mod tests {
     fn launch(resume: bool, llm: Option<&'static str>) -> Launch<'static> {
         Launch {
             program: "x",
-            session: "S",
+            session: Box::leak(Box::new("S".parse().unwrap())),
             resume,
             name: "N",
             protocol: "P",
-            nitty: 7,
+            nitty: NittyId(7),
             return_path: Path::new("/r.md"),
             llm,
             permission_mode: None,
@@ -259,6 +246,6 @@ mod tests {
     #[test]
     fn an_impossible_pair_is_refused() {
         assert!(command(Harness::Claude, &launch(false, Some("openai/gpt-5"))).is_err());
-        assert!(Harness::parse("grok").is_err());
+        assert!("grok".parse::<Harness>().is_err());
     }
 }

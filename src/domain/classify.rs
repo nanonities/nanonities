@@ -10,6 +10,7 @@
 //! starting values (config `[shift]`).
 
 use crate::domain::config::ShiftCfg;
+use crate::domain::nitty::NittyId;
 use crate::domain::text::words;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,8 +220,8 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
 /// Where a new subject goes: under the most similar of `candidates`, the
 /// later one on a tie (callers list them shallow first), or at the top
 /// (`None`) when none reaches `above`.
-pub fn place(candidates: &[(u32, f32)], above: f32) -> Option<u32> {
-    let mut best: Option<(u32, f32)> = None;
+pub fn place(candidates: &[(NittyId, f32)], above: f32) -> Option<NittyId> {
+    let mut best: Option<(NittyId, f32)> = None;
     for &(id, s) in candidates {
         if s >= above && best.is_none_or(|(_, b)| s >= b) {
             best = Some((id, s));
@@ -375,9 +376,16 @@ mod tests {
 
     #[test]
     fn a_new_subject_goes_under_the_most_similar_or_on_top() {
-        assert_eq!(place(&[(1, 0.5), (4, 0.7), (9, 0.3)], 0.4), Some(4));
-        assert_eq!(place(&[(1, 0.6), (4, 0.6)], 0.4), Some(4), "a tie goes deeper");
-        assert_eq!(place(&[(1, 0.2), (4, 0.39)], 0.4), None);
+        assert_eq!(
+            place(&[(NittyId(1), 0.5), (NittyId(4), 0.7), (NittyId(9), 0.3)], 0.4),
+            Some(NittyId(4))
+        );
+        assert_eq!(
+            place(&[(NittyId(1), 0.6), (NittyId(4), 0.6)], 0.4),
+            Some(NittyId(4)),
+            "a tie goes deeper"
+        );
+        assert_eq!(place(&[(NittyId(1), 0.2), (NittyId(4), 0.39)], 0.4), None);
         assert_eq!(place(&[], 0.4), None);
         let a = about("Title", "New subject, from nitty 3 \"x\".\nParent: /p\n\nthe line");
         assert_eq!(a, "Title\nthe line");

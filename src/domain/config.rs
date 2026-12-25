@@ -1,11 +1,10 @@
 //! Configuration in layers: global, project, nitty, command line.
 //! A later layer overrides an earlier one, key by key.
 
+use crate::domain::harness::Harness;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// The harness used when no layer names one.
-pub const DEFAULT_HARNESS: &str = "pi";
 pub const DEFAULT_FOCUS_KEY: &str = "M-s";
 /// Names the global layer's file in place of the default path; n8s sets it
 /// in every pane, so the sidebar and the panes read the same file.
@@ -28,7 +27,7 @@ pub enum Start {
 #[serde(deny_unknown_fields)]
 pub struct Layer {
     /// The agent CLI: `pi`, `claude`.
-    pub harness: Option<String>,
+    pub harness: Option<Harness>,
     /// The model given to the harness; unset means the harness's own default.
     pub llm: Option<String>,
     /// The tmux key that moves between the sidebar and the main area,
@@ -318,7 +317,7 @@ impl Layer {
 /// What a session is launched with, once every layer is applied.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
-    pub harness: String,
+    pub harness: Harness,
     pub llm: Option<String>,
     /// The program to run, if a layer names one for this harness.
     pub command: Option<String>,
@@ -363,13 +362,13 @@ pub fn is_claude_model(llm: &str) -> bool {
 /// harness without naming a model, the configured Claude model is left out
 /// and that harness uses its own default.
 pub fn resolve_new(layers: impl IntoIterator<Item = Layer>, cli: Layer) -> Settings {
-    let other_asked = cli.llm.is_none() && cli.harness.as_deref().is_some_and(|h| h != "claude");
+    let other_asked = cli.llm.is_none() && cli.harness.is_some_and(|h| h != Harness::Claude);
     let mut merged = layers.into_iter().fold(Layer::default(), Layer::over).over(cli);
     if merged.llm.as_deref().is_some_and(is_claude_model) {
         if other_asked {
             merged.llm = None;
         } else {
-            merged.harness = Some("claude".to_string());
+            merged.harness = Some(Harness::Claude);
         }
     }
     resolve([merged])
@@ -378,8 +377,8 @@ pub fn resolve_new(layers: impl IntoIterator<Item = Layer>, cli: Layer) -> Setti
 /// Merges the layers, first to last, and applies the defaults.
 pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
     let merged = layers.into_iter().fold(Layer::default(), Layer::over);
-    let harness = merged.harness.unwrap_or_else(|| DEFAULT_HARNESS.to_string());
-    let command = merged.commands.get(&harness).cloned();
+    let harness = merged.harness.unwrap_or_default();
+    let command = merged.commands.get(harness.name()).cloned();
     let focus_key = merged.focus_key.unwrap_or_else(|| DEFAULT_FOCUS_KEY.to_string());
     Settings {
         harness,
@@ -427,7 +426,7 @@ mod tests {
     #[test]
     fn defaults_to_pi_and_the_harness_model() {
         let s = resolve([]);
-        assert_eq!(s.harness, "pi");
+        assert_eq!(s.harness, Harness::Pi);
         assert_eq!(s.llm, None);
         assert_eq!(s.command, None);
     }
@@ -437,7 +436,7 @@ mod tests {
         let global = layer("harness = \"claude\"\nllm = \"sonnet\"\n[commands]\nclaude = \"/opt/claude\"");
         let project = layer("llm = \"opus\"");
         let s = resolve([global, project]);
-        assert_eq!(s.harness, "claude");
+        assert_eq!(s.harness, Harness::Claude);
         assert_eq!(s.llm.as_deref(), Some("opus"));
         assert_eq!(s.command.as_deref(), Some("/opt/claude"));
     }
@@ -445,7 +444,7 @@ mod tests {
     #[test]
     fn a_command_applies_only_to_its_harness() {
         let s = resolve([layer("[commands]\nclaude = \"/opt/claude\"")]);
-        assert_eq!(s.harness, "pi");
+        assert_eq!(s.harness, Harness::Pi);
         assert_eq!(s.command, None);
     }
 
@@ -456,13 +455,13 @@ mod tests {
                 "harness = \"pi\"\nllm = \"{llm}\"\n[commands]\nclaude = \"/opt/claude\""
             ));
             let s = resolve_new([config], Layer::default());
-            assert_eq!((s.harness.as_str(), s.llm.as_deref()), ("claude", Some(llm)));
+            assert_eq!((s.harness, s.llm.as_deref()), (Harness::Claude, Some(llm)));
             assert_eq!(s.command.as_deref(), Some("/opt/claude"));
         }
         let s = resolve_new([], layer("harness = \"pi\"\nllm = \"opus\""));
-        assert_eq!(s.harness, "claude");
+        assert_eq!(s.harness, Harness::Claude);
         let s = resolve_new([layer("llm = \"xai/grok-4.7\"")], Layer::default());
-        assert_eq!((s.harness.as_str(), s.llm.as_deref()), ("pi", Some("xai/grok-4.7")));
+        assert_eq!((s.harness, s.llm.as_deref()), (Harness::Pi, Some("xai/grok-4.7")));
     }
 
     #[test]
@@ -471,7 +470,7 @@ mod tests {
             [layer("harness = \"claude\"\nllm = \"anthropic/claude-opus-5-5\"")],
             layer("harness = \"pi\""),
         );
-        assert_eq!((s.harness.as_str(), s.llm), ("pi", None));
+        assert_eq!((s.harness, s.llm), (Harness::Pi, None));
     }
 
     #[test]

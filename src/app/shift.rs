@@ -23,6 +23,8 @@ use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::classify::{self, Verdict};
 use crate::domain::config::ShiftCfg;
+use crate::domain::harness::Harness;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{AGENTS, NITTY, Nitty, without_header};
 use crate::domain::split::{self, Plan};
 use crate::domain::text::{self, title_of};
@@ -47,7 +49,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// or no to a question, or is similar to one of the reply's lines. Any other
 /// line may be split: see [`split_plan`]. Over budget, the same subject takes
 /// a higher score, since the session is left anyway.
-pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
+pub fn judge(ctx: &Ctx, id: NittyId, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
     // The first message tells of the chats before too, in its header and in the
     // seed's first line: not what this one is about.
     let own = |l: &str| {
@@ -68,7 +70,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     }
     let n = ctx.store.get(id)?;
     let settings = ctx.launch_settings()?;
-    let context = classify::context(&n.meta.title, lines.iter().map(String::as_str), settings.window);
+    let context = classify::context(&n.title, lines.iter().map(String::as_str), settings.window);
     let cfg = ShiftCfg {
         min_words: Some(settings.min_words),
         same_above: Some(settings.same_above),
@@ -145,7 +147,7 @@ pub fn over_budget(ctx: &Ctx, n: &crate::domain::nitty::Nitty, cut: u64) -> bool
 }
 
 /// Takes the `shift-pass` marker: true once after Alt+Shift+s.
-fn take_pass(store: &Store, id: u32) -> Result<bool> {
+fn take_pass(store: &Store, id: NittyId) -> Result<bool> {
     let pass = store.get(id)?.file(PASS);
     if pass.exists() {
         fs::remove_file(pass)?;
@@ -158,7 +160,7 @@ fn take_pass(store: &Store, id: u32) -> Result<bool> {
 /// new subject, after the line is offered; the notice, if a shared file
 /// changed, when the line goes through; nothing otherwise. `input` is the
 /// hook's JSON (`prompt`, `transcript_path`).
-pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> {
+pub fn claude_submit(ctx: &Ctx, id: NittyId, input: &str) -> Result<Option<String>> {
     #[derive(serde::Deserialize)]
     struct Submit {
         #[serde(default)]
@@ -217,7 +219,7 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
 }
 
 /// The notice and the queued notes as claude's hook gives them: context added after the prompt.
-fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
+fn notice_context(ctx: &Ctx, id: NittyId) -> Result<Option<String>> {
     let n = ctx.store.get(id)?;
     let Some(note) = notice::added(&ctx.store, &n)? else {
         return Ok(None);
@@ -266,21 +268,21 @@ fn now_ms() -> u128 {
 }
 
 /// Holds `message` for [`WAIT`]. A second offer replaces the first.
-pub fn offer(store: &Store, id: u32, message: &str) -> Result<()> {
+pub fn offer(store: &Store, id: NittyId, message: &str) -> Result<()> {
     hold(store, id, message, "")
 }
 
 /// Holds `message` for [`WAIT`], then asks for a handoff.
-pub fn offer_budget(store: &Store, id: u32, message: &str) -> Result<()> {
+pub fn offer_budget(store: &Store, id: NittyId, message: &str) -> Result<()> {
     hold(store, id, message, " budget")
 }
 
 /// Holds `message` for [`WAIT`], then sends its parts where `plan` says.
-pub fn offer_split(store: &Store, id: u32, message: &str, plan: &Plan) -> Result<()> {
+pub fn offer_split(store: &Store, id: NittyId, message: &str, plan: &Plan) -> Result<()> {
     hold(store, id, message, &format!(" split {plan}"))
 }
 
-fn hold(store: &Store, id: u32, message: &str, kind: &str) -> Result<()> {
+fn hold(store: &Store, id: NittyId, message: &str, kind: &str) -> Result<()> {
     let n = store.get(id)?;
     let text = format!("{}{kind}\n{}", now_ms(), message);
     let path = n.file(SHIFT);
@@ -293,7 +295,7 @@ fn hold(store: &Store, id: u32, message: &str, kind: &str) -> Result<()> {
 }
 
 struct Pending {
-    id: u32,
+    id: NittyId,
     at: u128,
     message: String,
     budget: bool,
@@ -326,8 +328,8 @@ fn pending(store: &Store) -> Result<Vec<Pending>> {
 }
 
 /// Nitties with a line still waiting: true for a budget cut.
-pub fn waiting_ids(store: &Store) -> Result<Vec<(u32, bool)>> {
-    let mut out: Vec<(u32, bool)> = pending(store)?.into_iter().map(|p| (p.id, p.budget)).collect();
+pub fn waiting_ids(store: &Store) -> Result<Vec<(NittyId, bool)>> {
+    let mut out: Vec<(NittyId, bool)> = pending(store)?.into_iter().map(|p| (p.id, p.budget)).collect();
     out.extend(
         store
             .all()?
@@ -340,7 +342,7 @@ pub fn waiting_ids(store: &Store) -> Result<Vec<(u32, bool)>> {
 
 /// Lines that have waited long enough, and were not refused: the id, the
 /// line, and whether it is a budget cut.
-pub fn due(store: &Store) -> Result<Vec<(u32, String, bool)>> {
+pub fn due(store: &Store) -> Result<Vec<(NittyId, String, bool)>> {
     let now = now_ms();
     Ok(pending(store)?
         .into_iter()
@@ -351,7 +353,7 @@ pub fn due(store: &Store) -> Result<Vec<(u32, String, bool)>> {
 
 /// A budget cut's line has waited: the session is asked for its handoff,
 /// while its context is still cached, and the line waits for it.
-pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
+pub fn ask_handoff(ctx: &Ctx, id: NittyId) -> Result<()> {
     let n = ctx.store.get(id)?;
     let path = n.file(SHIFT);
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -378,7 +380,7 @@ pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
 }
 
 /// Nitties whose handoff is written while their line waits for it.
-pub fn handoffs_ready(store: &Store) -> Result<Vec<u32>> {
+pub fn handoffs_ready(store: &Store) -> Result<Vec<NittyId>> {
     Ok(store
         .all()?
         .into_iter()
@@ -390,23 +392,23 @@ pub fn handoffs_ready(store: &Store) -> Result<Vec<u32>> {
 /// The budget cut's child: under the same nitty, on the same harness, of the
 /// same kind,
 /// seeded with the handoff and then the user's line. The parent stays open.
-pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
+pub fn commit_handoff(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let message = fs::read_to_string(n.file(HANDOFF_WAIT))?;
     let handoff = fs::read_to_string(n.file(HANDOFF))?;
     let seed = format!(
         "Continues nitty {} \"{}\", whose context went over budget. Its handoff:\n\n{}\n\n{}\n\n{}",
         n.id,
-        n.meta.title,
+        n.title,
         handoff.trim(),
         crate::domain::prompt::LINE,
         message.trim()
     );
-    let child = create::create_kind(&ctx.store, Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
+    let child = create::create_kind(&ctx.store, Some(n.id), &n.title, &seed, Some(n.id), n.kind.clone())?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
     let layer = crate::domain::config::Layer {
-        harness: n.meta.harness.clone(),
-        llm: n.meta.llm.clone(),
+        harness: n.harness(),
+        llm: n.llm().map(String::from),
         ..crate::domain::config::Layer::default()
     };
     run::open(ctx, child.id, layer)?;
@@ -416,7 +418,7 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
 
 /// Sends the waiting line back into its session, typed into its pane. The
 /// hook (pi's or claude's) lets it through once.
-pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
+pub fn stay(ctx: &Ctx, id: NittyId) -> Result<bool> {
     let n = ctx.store.get(id)?;
     let wait = n.file(HANDOFF_WAIT);
     if wait.is_file() {
@@ -467,7 +469,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
 
 /// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::domain::nitty::Nitty) -> bool {
-    n.meta.harness.as_deref() == Some("claude") && !crate::harness::drive::driven(n)
+    n.harness() == Some(Harness::Claude) && !crate::harness::drive::driven(n)
 }
 
 /// Gives n8s's own words, or a line that waited, to the running session.
@@ -480,14 +482,14 @@ fn type_in(ctx: &Ctx, n: &crate::domain::nitty::Nitty, pane: &str, text: &str) -
 }
 
 /// The waiting line of the shown nitty, if it is still waiting.
-pub fn waiting(store: &Store, id: u32) -> bool {
+pub fn waiting(store: &Store, id: NittyId) -> bool {
     store
         .get(id)
         .is_ok_and(|n| n.file(SHIFT).is_file() || n.file(HANDOFF_WAIT).is_file())
 }
 
 /// Opens the child, or a split line's, and drops the waiting line.
-pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
+pub fn commit(ctx: &Ctx, id: NittyId) -> Result<Vec<NittyId>> {
     let n = ctx.store.get(id)?;
     let path = n.file(SHIFT);
     let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -514,7 +516,7 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
 /// line and its own part marked. The parts that stay are typed into the
 /// session, which keeps the main area; without any, the first new chat is
 /// shown. When the session has ended, they open a chat too.
-fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>> {
+fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<NittyId>> {
     let message = turn::strip(line);
     let parts = split::parts(message, ctx.launch_settings()?.min_words);
     let Plan { here, mut new } = plan;
@@ -573,10 +575,10 @@ fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
 }
 
 /// Starts a new subject's session, on the harness of the nitty it came from.
-pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
+pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: NittyId) -> Result<()> {
     let layer = crate::domain::config::Layer {
-        harness: n.meta.harness.clone(),
-        llm: n.meta.llm.clone(),
+        harness: n.harness(),
+        llm: n.llm().map(String::from),
         ..crate::domain::config::Layer::default()
     };
     run::open(ctx, child, layer).map(drop)
@@ -602,7 +604,7 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
     let alike = texts
         .iter()
         .map(|t| embedding::scores(t, &texts))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     let plan = split::plan(&vec![false; texts.len()], |i, j| alike[i][j] >= s.split_below);
     Ok((plan.new.len() > 1).then_some(plan))
 }
@@ -611,14 +613,14 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
 /// subjects, lets it wait as a cut does and returns none. `kept` runs once
 /// the store has the text, before the chat is shown: that may end the pane
 /// this runs in.
-pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<Option<u32>> {
+pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<Harness>, kept: impl FnOnce()) -> Result<Option<NittyId>> {
     anyhow::ensure!(
         !new_waits(&ctx.store),
         "the prompt before this one still waits for its chats"
     );
     // Without the model it is one chat.
     if let Ok(Some(plan)) = new_plan(ctx, text) {
-        offer_new(&ctx.store, text, harness.as_deref(), &plan)?;
+        offer_new(&ctx.store, text, harness, &plan)?;
         kept();
         return Ok(None);
     }
@@ -626,9 +628,9 @@ pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnO
 }
 
 /// Holds a new prompt for [`WAIT`], then opens a chat for each of its subjects.
-pub fn offer_new(store: &Store, text: &str, harness: Option<&str>, plan: &Plan) -> Result<()> {
-    let held = format!("{} {} {plan}\n{text}", now_ms(), harness.unwrap_or("-"));
-    crate::store::replace(&store.dir().join(NEW_SPLIT), &held)
+pub fn offer_new(store: &Store, text: &str, harness: Option<Harness>, plan: &Plan) -> Result<()> {
+    let held = format!("{} {} {plan}\n{text}", now_ms(), harness.map_or("-", Harness::name));
+    Ok(crate::store::replace(&store.dir().join(NEW_SPLIT), &held)?)
 }
 
 /// Whether a new prompt waits to be split.
@@ -638,8 +640,8 @@ pub fn new_waits(store: &Store) -> bool {
 
 struct Held {
     at: u128,
-    harness: Option<String>,
-    plan: Result<Plan>,
+    harness: Option<Harness>,
+    plan: Result<Plan, split::BadPlan>,
     text: String,
 }
 
@@ -652,7 +654,7 @@ fn held_new(store: &Store) -> Result<Option<Held>> {
     let (head, text) = all.split_once('\n').context("the waiting prompt has no text")?;
     let mut head = head.splitn(3, ' ');
     let at = head.next().and_then(|t| t.parse().ok()).unwrap_or(0);
-    let harness = head.next().filter(|h| *h != "-").map(String::from);
+    let harness = head.next().and_then(|h| h.parse().ok());
     Ok(Some(Held {
         at,
         harness,
@@ -661,7 +663,7 @@ fn held_new(store: &Store) -> Result<Option<Held>> {
     }))
 }
 
-fn open_new(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<u32> {
+fn open_new(ctx: &Ctx, text: &str, harness: Option<Harness>, kept: impl FnOnce()) -> Result<NittyId> {
     let n = ctx.store.create(None, &title_of(text), text)?;
     // From here the chat holds the text.
     kept();
@@ -679,7 +681,7 @@ fn open_new(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce())
 }
 
 /// Alt+Shift+s on a new prompt that waits: one chat has all of it.
-pub fn keep_new(ctx: &Ctx) -> Result<Option<u32>> {
+pub fn keep_new(ctx: &Ctx) -> Result<Option<NittyId>> {
     let Some(h) = held_new(&ctx.store)? else {
         return Ok(None);
     };
@@ -689,7 +691,7 @@ pub fn keep_new(ctx: &Ctx) -> Result<Option<u32>> {
 /// Opens the chats of a new prompt that has waited long enough: top-level
 /// ones, each seeded with the whole prompt and its own part marked. The
 /// first is shown.
-pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
+pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<NittyId>>> {
     let Some(h) = held_new(&ctx.store)? else {
         return Ok(None);
     };
@@ -713,7 +715,7 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
             ctx,
             id,
             crate::domain::config::Layer {
-                harness: h.harness.clone(),
+                harness: h.harness,
                 ..crate::domain::config::Layer::default()
             },
         )?;
@@ -724,13 +726,13 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
 
 /// Creates the nitty of a new subject: titled and placed by `about`, seeded
 /// with a pointer to `n`, a `note` if any, and `line`.
-fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<u32> {
+fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<NittyId> {
     let pointer = n.file(AGENTS);
     let pointer = if pointer.exists() { pointer } else { n.file(NITTY) };
     let seed = format!(
         "New subject, from nitty {} \"{}\".\nParent: {}{}{note}\n\n{line}",
         n.id,
-        n.meta.title,
+        n.title,
         pointer.display(),
         if note.is_empty() { "" } else { "\n" },
     );
@@ -742,19 +744,19 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Res
 /// or none (the top) when nothing reaches `[shift] place_above`. Placement
 /// follows meaning, not where the line was typed; the match only decides
 /// where the new nitty sits. Without the model it stays under `n`.
-pub fn placement(ctx: &Ctx, n: &crate::domain::nitty::Nitty, message: &str) -> Option<u32> {
+pub fn placement(ctx: &Ctx, n: &crate::domain::nitty::Nitty, message: &str) -> Option<NittyId> {
     let Ok(mut all) = ctx.store.all() else {
         return Some(n.id);
     };
     // Shallow first, then by id: a tie goes to the deeper, then the newer.
     all.sort_by_key(|a| (a.level(), a.id));
-    let texts: Vec<String> = all.iter().map(|a| classify::about(&a.meta.title, &a.seed)).collect();
+    let texts: Vec<String> = all.iter().map(|a| classify::about(&a.title, &a.seed)).collect();
     let above = ctx
         .launch_settings()
         .map_or(crate::domain::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
     match embedding::scores(message, &texts) {
         Ok(scores) => {
-            let scored: Vec<(u32, f32)> = all.iter().map(|a| a.id).zip(scores).collect();
+            let scored: Vec<(NittyId, f32)> = all.iter().map(|a| a.id).zip(scores).collect();
             classify::place(&scored, above)
         }
         Err(_) => Some(n.id),
