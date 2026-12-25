@@ -8,6 +8,7 @@
 
 use crate::clock;
 use crate::nitty::Nitty;
+use crate::thread::claude_transcript;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -74,21 +75,6 @@ impl Usage {
     }
 }
 
-/// Where claude keeps a session's transcript: `<config>/projects/<cwd with
-/// every other character than a letter or digit as '-'>/<session>.jsonl`.
-pub fn claude_transcript(cwd: &Path, session: &str) -> Option<PathBuf> {
-    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
-        Some(d) => PathBuf::from(d),
-        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
-    };
-    let folder: String = cwd
-        .to_string_lossy()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
-        .collect();
-    Some(config.join("projects").join(folder).join(format!("{session}.jsonl")))
-}
-
 /// Reads a claude transcript. `llm` is the nitty's model: `[1m]` there
 /// means a 1M window; so does a context already past 200k.
 pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
@@ -108,7 +94,7 @@ pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
             u.last = Some(t.to_string());
         }
         let hour = v["timestamp"].as_str().and_then(clock::parse).map(clock::hour);
-        if crate::shift::claude_user_line(&v).is_some() {
+        if crate::thread::claude_user_line(&v).is_some() {
             u.turns += 1;
             if let Some(h) = hour {
                 u.hours.entry(h).or_default().messages += 1;
@@ -202,7 +188,7 @@ pub fn pi(text: &str) -> Option<Usage> {
 /// A transcript is read again only when its size or time changed.
 pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
     if n.meta.harness.as_deref() == Some("pi") {
-        return pi(&std::fs::read_to_string(n.file(crate::shift::USAGE)).ok()?);
+        return pi(&std::fs::read_to_string(n.file(crate::usage::USAGE)).ok()?);
     }
     if n.meta.harness.as_deref() != Some("claude") {
         return None;
@@ -232,6 +218,8 @@ pub fn tokens(n: u64) -> String {
         _ => format!("{:.1}M", n as f64 / 1e6),
     }
 }
+
+pub const USAGE: &str = "usage";
 
 #[cfg(test)]
 mod tests {
@@ -292,12 +280,6 @@ mod tests {
         assert_eq!(pi("42").unwrap().percent(), Some(42));
         assert_eq!(pi("nonsense"), None);
         assert_eq!((u.held(), pi("42").unwrap().held()), (54_000, 84_000));
-    }
-
-    #[test]
-    fn the_transcript_folder_is_the_cwd_with_dashes() {
-        let p = claude_transcript(Path::new("/home/v/my.proj_x"), "S").unwrap();
-        assert!(p.ends_with("projects/-home-v-my-proj-x/S.jsonl"), "{}", p.display());
     }
 
     #[test]

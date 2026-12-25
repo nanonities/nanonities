@@ -2,25 +2,17 @@
 //! points 22 to 24). A bar graph on top, the figures below it by scrolling. A
 //! click on the left pane's foot opens and closes it (`sidebar.rs`).
 
+use crate::band::{self, HEIGHT};
 use crate::clock;
-use crate::map::{HEIGHT, Map, wide};
-use crate::nitty::Store;
-use crate::prompt::wrap;
 use crate::stats;
-use crate::timeline::cut;
+use crate::text::{cut, wide, wrap};
 use crate::usage::{Sent, Usage, tokens};
-use anyhow::Result;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Stylize;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use std::fs;
-use std::io::ErrorKind;
 
-/// In `.nanonities/` while the box is open: the left pane opens it, the
-/// timeline draws it.
-const OPEN: &str = "stats";
 /// The rows of the bars.
 const BARS: usize = 5;
 /// The columns left of the bars: the scale and the line.
@@ -29,29 +21,6 @@ const SCALE: usize = 7;
 const BAR: usize = 4;
 /// How many chats the list of the most cache reads has.
 const MOST: usize = 5;
-
-pub fn is_open(store: &Store) -> bool {
-    store.dir().join(OPEN).exists()
-}
-
-/// Opens or closes it. The map's own file stays, so closing brings the map
-/// back. Gives back whether it is open now.
-pub fn toggle(store: &Store) -> Result<bool> {
-    let open = !is_open(store);
-    if open {
-        fs::write(store.dir().join(OPEN), "")?;
-    } else {
-        close(store)?;
-    }
-    Ok(open)
-}
-
-pub fn close(store: &Store) -> Result<()> {
-    match fs::remove_file(store.dir().join(OPEN)) {
-        Err(e) if e.kind() != ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
-    }
-}
 
 /// A chat that has numbers.
 #[derive(Debug, Clone)]
@@ -161,7 +130,7 @@ impl StatsBox {
         self.hits.clear();
         self.switches.clear();
         self.area = Rect::default();
-        if !self.open || !Map::fits(area) {
+        if !self.open || !band::fits(area) {
             return area;
         }
         self.area = Rect { height: HEIGHT, ..area };
@@ -613,26 +582,5 @@ mod tests {
             (part(1, 1000, 0), part(0, 1000, 0), part(1000, 1000, 4)),
             ('▁', ' ', '█')
         );
-    }
-
-    #[test]
-    fn the_band_has_one_of_the_two() {
-        let d = tempfile::tempdir().unwrap();
-        let store = Store::init(d.path()).unwrap();
-        let on = || (crate::map::is_on(&store), is_open(&store));
-        assert!(toggle(&store).unwrap());
-        assert_eq!(on(), (false, true));
-        assert!(!toggle(&store).unwrap());
-        assert_eq!(on(), (false, false));
-        // Closing brings the map back.
-        crate::map::toggle(&store).unwrap();
-        toggle(&store).unwrap();
-        assert_eq!(on(), (false, true));
-        toggle(&store).unwrap();
-        assert_eq!(on(), (true, false));
-        // The map's own switch takes the band back.
-        toggle(&store).unwrap();
-        assert!(crate::map::toggle(&store).unwrap());
-        assert_eq!(on(), (true, false));
     }
 }

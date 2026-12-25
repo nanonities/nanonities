@@ -11,8 +11,8 @@
 //! - [`always_asked`]: must the user see it whatever was approved? Here a
 //!   doubt is a yes, also for what is not understood.
 
-use crate::drive::Ask;
-use crate::nitty::Store;
+use crate::driver::Ask;
+use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -1347,7 +1347,7 @@ fn kind(part: &[Word]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drive::Question;
+    use crate::driver::Question;
 
     fn k(text: &str) -> Option<String> {
         kinds(text).ok().map(|k| k.join(" + "))

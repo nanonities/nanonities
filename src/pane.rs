@@ -8,10 +8,11 @@
 //! prompt (`compose.rs`).
 
 use crate::config::Layer;
+use crate::ctx::Ctx;
 use crate::harness::Spec;
+use crate::launch;
 use crate::nitty::{Nitty, State};
 use crate::prompt;
-use crate::run::{self, Ctx};
 use crate::tmux::STATE;
 use anyhow::Result;
 use ratatui::crossterm::event::{
@@ -48,7 +49,7 @@ pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result
             {
                 set_state("ended");
                 if me.is_some() && ctx.tmux.workspace()?.map(|w| w.main) == me {
-                    crate::headless::show(ctx, crate::headless::Target::Chat(id), true)?;
+                    crate::home_pane::show(ctx, crate::target::Target::Chat(id), true)?;
                 }
                 return Ok(());
             }
@@ -74,7 +75,7 @@ pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result
                 continue;
             }
         }
-        match run::prepare(ctx, id, Layer::default(), Some(&line)) {
+        match launch::prepare(ctx, id, Layer::default(), Some(&line)) {
             Ok((_, spec)) => next = Some(spec),
             Err(e) => println!("\r\n{e:#}"),
         }
@@ -186,7 +187,7 @@ fn keep_on_signals() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nitty::Store;
+    use crate::store::Store;
 
     #[test]
     fn a_card_shows_the_seed_or_the_return() {

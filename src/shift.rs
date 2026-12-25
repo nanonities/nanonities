@@ -1,7 +1,7 @@
 //! A subject cut: the line waits one second, then opens a child, unless
 //! Alt+Shift+s sends it back into the session that was withheld from.
 //!
-//! The files live in the nitty's folder. `shift` is the waiting line.
+//! The files live in the nitty's folder (`held.rs`). `shift` is the waiting line.
 //! `shift-pass` tells the hook (pi's or claude's) to let the next line
 //! through.
 //!
@@ -20,90 +20,22 @@
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
-use crate::nitty::{AGENTS, ASKING, NITTY, Nitty, Store, WAITING, without_header};
+use crate::create;
+use crate::ctx::Ctx;
+use crate::embedding;
+use crate::held::{HANDOFF, HANDOFF_WAIT, PASS, SHIFT, WAIT, through};
+use crate::nitty::{AGENTS, NITTY, Nitty, without_header};
 use crate::notice;
-use crate::run::{self, Ctx};
+use crate::run;
 use crate::split::{self, Plan};
+use crate::store::Store;
+use crate::text::{self, title_of};
+use crate::thread::claude_user_lines;
+use crate::turn;
 use anyhow::{Context, Result};
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-pub const SHIFT: &str = "shift";
-pub const PASS: &str = "shift-pass";
-pub const USAGE: &str = "usage";
-/// The line waiting for its session's handoff.
-pub const HANDOFF_WAIT: &str = "handoff-wait";
-/// The handoff the session writes when its context is over budget.
-pub const HANDOFF: &str = "handoff.md";
-/// How long a withheld line waits for Alt+Shift+s.
-pub const WAIT: Duration = Duration::from_secs(1);
-pub const EXTENSION: &str = include_str!("pi-shift.ts");
-
-pub fn extension_path(store: &Store) -> PathBuf {
-    store.dir().join("pi-shift.ts")
-}
-
-/// Writes the pi hook next to the nitties. The same text every time.
-pub fn install_extension(store: &Store) -> Result<PathBuf> {
-    let path = extension_path(store);
-    fs::write(&path, EXTENSION).with_context(|| format!("writing {}", path.display()))?;
-    Ok(path)
-}
-
-/// The claude hook's settings, given with `--settings`: `n8s
-/// claude-submit` on every prompt, `n8s claude-stop` at the end of every
-/// turn, `n8s claude-ask` when it asks the user, `n8s claude-gate` before
-/// every shell command, `n8s edited` after every file edit, and the relay's
-/// `n8s claude-before` and `n8s claude-after` around every tool. `connectors` off, the claude.ai
-/// ones are not loaded. Written at each launch, since the path of the
-/// binary may change.
-pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> Result<PathBuf> {
-    let path = store.dir().join("claude-settings.json");
-    let exe = sh_quote(&exe.display().to_string());
-    let hook =
-        |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
-    let mut edited = hook("edited");
-    edited[0]["matcher"] = "Edit|Write".into();
-    // claude goes on when a hook fails: a gate that cannot run asks.
-    let unsure = sh_quote(&crate::approve::asks("n8s could not check this command"));
-    let mut gate = hook("claude-gate");
-    gate[0]["matcher"] = "Bash".into();
-    gate[0]["hooks"][0]["command"] = format!("{exe} claude-gate || echo {unsure}").into();
-    let both = |a: serde_json::Value, sub: &str| serde_json::json!([a[0], hook(sub)[0]]);
-    let (before, after) = (both(gate, "claude-before"), both(edited, "claude-after"));
-    let mut json = serde_json::json!({
-        "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PreToolUse": before, "PostToolUse": after, "PostToolUseFailure": hook("claude-after") }
-    });
-    if !connectors {
-        json["disableClaudeAiConnectors"] = true.into();
-    }
-    fs::write(&path, serde_json::to_string_pretty(&json)?).with_context(|| format!("writing {}", path.display()))?;
-    Ok(path)
-}
-
-/// Whether this claude command has the settings with the hook that has some
-/// commands always asked, whatever claude's mode.
-pub fn gated(argv: &[String]) -> bool {
-    let file = argv
-        .iter()
-        .position(|a| a == "--settings")
-        .and_then(|i| argv.get(i + 1));
-    let json = file
-        .and_then(|f| fs::read_to_string(f).ok())
-        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        .unwrap_or_default();
-    let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
-    list(&json["hooks"]["PreToolUse"])
-        .iter()
-        .filter(|g| g["matcher"] == "Bash")
-        .flat_map(|g| list(&g["hooks"]))
-        .any(|h| h["command"].as_str().is_some_and(|c| c.contains(" claude-gate")))
-}
-
-fn sh_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', "'\\''"))
-}
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Whether `message` is still nitty `id`'s subject, given its recent user
 /// lines (oldest first) and the session's last reply. The model is loaded
@@ -126,8 +58,8 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
             line.to_string()
         }
     };
-    let lines: Vec<String> = lines.iter().map(|l| own(notice::strip(l))).collect();
-    let message = notice::strip(message);
+    let lines: Vec<String> = lines.iter().map(|l| own(turn::strip(l))).collect();
+    let message = turn::strip(message);
     if lines.iter().all(|l| l.trim().is_empty())
         || message.trim_start().starts_with("[nanonities]")
         || classify::is_closing(message)
@@ -148,10 +80,10 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         split_below: Some(settings.split_below),
     };
     let answer = classify::is_answer(message, reply) || classify::is_yes_no(message, reply);
-    let score = if answer || classify::words(message) < cfg.min_words() || context.trim().is_empty() {
+    let score = if answer || text::words(message) < cfg.min_words() || context.trim().is_empty() {
         None
     } else {
-        classify::score(message, &context).ok()
+        embedding::score(message, &context).ok()
     };
     let over = over_budget(ctx, &n, settings.budget_cut);
     let mut v = if answer {
@@ -160,7 +92,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         classify::verdict(message, &context, score, over, &cfg)
     };
     if v == Verdict::Shift
-        && classify::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
+        && embedding::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
     {
         v = Verdict::Same;
     }
@@ -198,10 +130,10 @@ fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Resu
     for t in &texts {
         stays.push(
             classify::is_closing(t)
-                || classify::score(t, context)? >= below.min(cfg.same_above())
-                || classify::reply_score(t, reply, cfg.min_words())? >= cfg.answer_above(),
+                || embedding::score(t, context)? >= below.min(cfg.same_above())
+                || embedding::reply_score(t, reply, cfg.min_words())? >= cfg.answer_above(),
         );
-        alike.push(classify::scores(t, &texts)?);
+        alike.push(embedding::scores(t, &texts)?);
     }
     Ok(Some(split::plan(&stays, |i, j| alike[i][j] >= below)))
 }
@@ -220,25 +152,6 @@ fn take_pass(store: &Store, id: u32) -> Result<bool> {
         return Ok(true);
     }
     Ok(false)
-}
-
-/// A line went through to nitty `id`'s session: the session is no longer
-/// waiting, and a line the user wrote moves the chat up in "Recent chats".
-/// The prompts n8s types itself and agents' messages do not.
-pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
-    let n = store.get(id)?;
-    for f in [WAITING, ASKING].map(|f| n.file(f)) {
-        if f.exists() {
-            fs::remove_file(f)?;
-        }
-    }
-    let line = line.trim_start();
-    let typed = ["[nanonities]", crate::harness::HANDOFF_PREFIX];
-    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) && !crate::thread::from_agent(line) {
-        store.wrote(&n)?;
-        crate::relay::new_turn(&n)?;
-    }
-    Ok(())
 }
 
 /// What claude's `UserPromptSubmit` hook prints for one prompt: a block on a
@@ -261,7 +174,7 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     // A subagent's report or a background task's end: claude submits it as a
     // prompt, but the user did not write it. It is not judged and does not use
     // up the pass; the notice and the notes wait for the user's next line.
-    if crate::thread::from_agent(text) {
+    if crate::entry::from_agent(text) {
         through(&ctx.store, id, text)?;
         return Ok(None);
     }
@@ -318,12 +231,12 @@ fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
 /// The text of the last reply before `prompt`: the assistant's text after
 /// the last user line, or after the one before it when the transcript
 /// already holds `prompt`. Tool calls are not part of it.
-pub fn last_reply(entries: &[crate::thread::Entry], prompt: &str) -> String {
+pub fn last_reply(entries: &[crate::entry::Entry], prompt: &str) -> String {
     reply_texts(entries, prompt).join("\n")
 }
 
-fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a str> {
-    use crate::thread::Entry;
+fn reply_texts<'a>(entries: &'a [crate::entry::Entry], prompt: &str) -> Vec<&'a str> {
+    use crate::entry::Entry;
     let user = |e: &Entry| matches!(e, Entry::User(_));
     let mut end = entries.len();
     if let Some(i) = entries.iter().rposition(user)
@@ -343,38 +256,6 @@ fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a
             }
         })
         .collect()
-}
-
-/// The user's own lines in a claude transcript (JSONL), oldest first.
-pub fn claude_user_lines(transcript: &str) -> Vec<String> {
-    transcript
-        .lines()
-        .filter_map(|line| claude_user_line(&serde_json::from_str(line).ok()?))
-        .collect()
-}
-
-/// The user's own line that an entry of a claude transcript is, if it is one:
-/// not a tool result, not a meta entry, not a slash command, not a subagent's.
-pub fn claude_user_line(v: &serde_json::Value) -> Option<String> {
-    if v["type"] != "user" || v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
-        return None;
-    }
-    let text = match &v["message"]["content"] {
-        serde_json::Value::String(s) => s.clone(),
-        serde_json::Value::Array(blocks) => blocks
-            .iter()
-            .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => return None,
-    };
-    let t = text.trim();
-    let own = !(t.is_empty()
-        || t.starts_with("<command-")
-        || t.starts_with("<local-command")
-        || crate::thread::from_agent(t));
-    own.then(|| t.to_string())
 }
 
 fn now_ms() -> u128 {
@@ -488,12 +369,12 @@ pub fn ask_handoff(ctx: &Ctx, id: u32) -> Result<()> {
     }
     fs::write(n.file(HANDOFF_WAIT), message)?;
     fs::remove_file(&path)?;
-    crate::relay::new_turn(&n)?;
+    crate::held::new_turn(&n)?;
     if is_claude(&n) {
         // The blocked line is still in claude's input; ctrl+c empties it.
         ctx.tmux.keys(&p.id, &["C-c"])?;
     }
-    type_in(ctx, &n, &p.id, &crate::harness::handoff_prompt(&handoff))
+    type_in(ctx, &n, &p.id, &crate::prompt::handoff_prompt(&handoff))
 }
 
 /// Nitties whose handoff is written while their line waits for it.
@@ -521,9 +402,7 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
         crate::prompt::LINE,
         message.trim()
     );
-    let child = ctx
-        .store
-        .create_kind(Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
+    let child = create::create_kind(&ctx.store, Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
     let layer = crate::config::Layer {
         harness: n.meta.harness.clone(),
@@ -544,7 +423,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
         // The handoff was already asked for, and claude's input emptied:
         // the line is typed again, after the handoff turn.
         let message = fs::read_to_string(&wait)?;
-        crate::relay::stay(&n)?;
+        crate::held::stay(&n)?;
         if crate::headless::takes(ctx, &n)? {
             fs::remove_file(&wait)?;
             return crate::headless::send(ctx, id, &message).map(|()| true);
@@ -566,7 +445,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
         return Ok(false);
     };
     if head.ends_with(" budget") {
-        crate::relay::stay(&n)?;
+        crate::held::stay(&n)?;
     }
     if crate::headless::takes(ctx, &n)? {
         fs::remove_file(&path)?;
@@ -588,7 +467,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
 
 /// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::nitty::Nitty) -> bool {
-    n.meta.harness.as_deref() == Some("claude") && !crate::headless::driven(n)
+    n.meta.harness.as_deref() == Some("claude") && !crate::drive::driven(n)
 }
 
 /// Gives n8s's own words, or a line that waited, to the running session.
@@ -636,7 +515,7 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
 /// session, which keeps the main area; without any, the first new chat is
 /// shown. When the session has ended, they open a chat too.
 fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>> {
-    let message = notice::strip(line);
+    let message = turn::strip(line);
     let parts = split::parts(message, ctx.launch_settings()?.min_words);
     let Plan { here, mut new } = plan;
     anyhow::ensure!(
@@ -663,7 +542,7 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
         }
         if !here.is_empty() {
             // No hook judges a driven chat's lines: nothing to let through.
-            if !crate::headless::driven(n) {
+            if !crate::drive::driven(n) {
                 fs::write(n.file(PASS), "")?;
             }
             type_in(ctx, n, p, &split::kept(message, &parts, &here))?;
@@ -674,7 +553,7 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
     }
     if left {
         // One conversation: the end of it is where the next line goes.
-        let at = if crate::headless::in_main(ctx)? {
+        let at = if crate::home_pane::in_main(ctx)? {
             children.len() - 1
         } else {
             0
@@ -694,7 +573,7 @@ fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
 }
 
 /// Starts a new subject's session, on the harness of the nitty it came from.
-fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
+pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
     let layer = crate::config::Layer {
         harness: n.meta.harness.clone(),
         llm: n.meta.llm.clone(),
@@ -722,7 +601,7 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
         .collect();
     let alike = texts
         .iter()
-        .map(|t| classify::scores(t, &texts))
+        .map(|t| embedding::scores(t, &texts))
         .collect::<Result<Vec<_>>>()?;
     let plan = split::plan(&vec![false; texts.len()], |i, j| alike[i][j] >= s.split_below);
     Ok((plan.new.len() > 1).then_some(plan))
@@ -749,7 +628,7 @@ pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnO
 /// Holds a new prompt for [`WAIT`], then opens a chat for each of its subjects.
 pub fn offer_new(store: &Store, text: &str, harness: Option<&str>, plan: &Plan) -> Result<()> {
     let held = format!("{} {} {plan}\n{text}", now_ms(), harness.unwrap_or("-"));
-    crate::nitty::replace(&store.dir().join(NEW_SPLIT), &held)
+    crate::store::replace(&store.dir().join(NEW_SPLIT), &held)
 }
 
 /// Whether a new prompt waits to be split.
@@ -856,7 +735,7 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Res
         if note.is_empty() { "" } else { "\n" },
     );
     let parent = placement(ctx, n, about);
-    Ok(ctx.store.create_from(parent, &title_of(about), &seed, Some(n.id))?.id)
+    Ok(create::create_from(&ctx.store, parent, &title_of(about), &seed, Some(n.id))?.id)
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,
@@ -873,26 +752,13 @@ pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u3
     let above = ctx
         .launch_settings()
         .map_or(crate::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
-    match classify::scores(message, &texts) {
+    match embedding::scores(message, &texts) {
         Ok(scores) => {
             let scored: Vec<(u32, f32)> = all.iter().map(|a| a.id).zip(scores).collect();
             classify::place(&scored, above)
         }
         Err(_) => Some(n.id),
     }
-}
-
-pub fn title_of(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("untitled");
-    if line.chars().count() <= 60 {
-        return line.to_string();
-    }
-    let cut: String = line.chars().take(59).collect();
-    format!("{}…", cut.trim_end())
 }
 
 #[cfg(test)]
@@ -921,7 +787,7 @@ mod tests {
 
     #[test]
     fn the_last_reply_is_the_text_after_the_last_user_line() {
-        use crate::thread::Entry::*;
+        use crate::entry::Entry::*;
         let e = [
             User("first".into()),
             Assistant("old 1. a".into()),
@@ -935,55 +801,6 @@ mod tests {
         held.push(User("third".into()));
         assert_eq!(last_reply(&held, " third "), "let me look\n1. yes\n2. no");
         assert_eq!(last_reply(&[], "x"), "");
-    }
-
-    #[test]
-    fn the_claude_settings_run_this_binary_on_every_prompt() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::init(dir.path()).unwrap();
-        let path = install_claude_settings(&store, Path::new("/opt/it's/n8s"), true).unwrap();
-        let read = |p: PathBuf| serde_json::from_str::<serde_json::Value>(&fs::read_to_string(p).unwrap()).unwrap();
-        let v = read(path);
-        assert!(v.get("disableClaudeAiConnectors").is_none());
-        let off = read(install_claude_settings(&store, Path::new("/opt/it's/n8s"), false).unwrap());
-        assert_eq!(off["disableClaudeAiConnectors"], true);
-        assert_eq!(off["hooks"], v["hooks"]);
-        let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
-        assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
-        assert_eq!(
-            v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"],
-            r#"'/opt/it'\''s/n8s' claude-ask"#
-        );
-        assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Bash");
-        let with = |f: &Path| gated(&["claude".into(), "--settings".into(), f.display().to_string()]);
-        assert!(with(&store.dir().join("claude-settings.json")));
-        fs::write(dir.path().join("old.json"), r#"{"hooks":{"Stop":[]}}"#).unwrap();
-        assert!(
-            !with(&dir.path().join("old.json")) && !with(&dir.path().join("none.json")) && !gated(&["claude".into()])
-        );
-        // The binary is not there: the gate asks.
-        let gate = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
-        assert!(gate.starts_with(r#"'/opt/it'\''s/n8s' claude-gate || "#), "{gate}");
-        let out = std::process::Command::new("sh").args(["-c", gate]).output().unwrap();
-        let said: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert!(out.status.success() && said["hookSpecificOutput"]["permissionDecision"] == "ask");
-        assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
-        // The relay's run for every tool, beside those two.
-        for (event, i, sub) in [
-            ("PreToolUse", 1, "claude-before"),
-            ("PostToolUse", 1, "claude-after"),
-            ("PostToolUseFailure", 0, "claude-after"),
-        ] {
-            let h = &v["hooks"][event][i];
-            assert!(
-                h.get("matcher").is_none() && h["hooks"][0]["command"].as_str().unwrap().ends_with(sub),
-                "{event}"
-            );
-        }
-        assert_eq!(
-            v["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
-            r#"'/opt/it'\''s/n8s' edited"#
-        );
     }
 
     #[test]

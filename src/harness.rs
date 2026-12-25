@@ -4,22 +4,6 @@
 use anyhow::{Result, bail};
 use std::path::Path;
 
-/// How the prompt n8s typed on close used to start, before it collected the
-/// return itself. The timeline still finds it in older transcripts.
-pub const CLOSING_PREFIX: &str = "Close this nitty:";
-
-/// How the budget prompt starts. The subject shift never cuts it.
-pub const HANDOFF_PREFIX: &str = "Hand this nitty off:";
-
-/// What n8s types into a session whose context is over budget. Not a
-/// return: a handoff is for whoever goes on, not for a finished chat.
-pub fn handoff_prompt(handoff_path: &Path) -> String {
-    format!(
-        "{HANDOFF_PREFIX} its context is over budget. Write a handoff to {}, at most 30 lines, for a reader who never saw this session: the files changed, what failed, what to do next, and the decisions made. Then stop: the work goes on in a new nitty.",
-        handoff_path.display()
-    )
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Harness {
     Pi,

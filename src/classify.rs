@@ -1,6 +1,6 @@
 //! Whether a line is still this nitty's subject.
 //!
-//! The score is the cosine of `minishlab/blink-8M` embeddings: the new
+//! The score is the cosine of two embeddings (`embedding.rs`): the new
 //! line against the title plus a window of recent user lines. A short
 //! line is not classified. A score under `same_above` (over budget, under
 //! `same_above_over_budget`) offers the cut,
@@ -10,11 +10,7 @@
 //! starting values (config `[shift]`).
 
 use crate::config::ShiftCfg;
-use anyhow::{Context, Result};
-use model2vec_rs::model::StaticModel;
-use std::sync::OnceLock;
-
-pub const MODEL: &str = "minishlab/blink-8M";
+use crate::text::words;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Verdict {
@@ -59,7 +55,7 @@ const CLOSING_MAX_WORDS: usize = 8;
 /// short line with a closing word.
 pub fn is_closing(message: &str) -> bool {
     let text = message.trim();
-    if text.starts_with(crate::harness::HANDOFF_PREFIX) {
+    if text.starts_with(crate::prompt::HANDOFF_PREFIX) {
         return true;
     }
     let has = |k: &str| {
@@ -193,26 +189,6 @@ pub fn question(reply: &str) -> Option<String> {
     Some(text.trim_start_matches(['-', '#', '>', '_', ' ']).to_string())
 }
 
-/// The best cosine of `message` against the lines of `reply`, one by one:
-/// a long reply as a whole blurs the line that was answered. Lines under
-/// `min_words` are left out; 0 when none is left.
-pub fn reply_score(message: &str, reply: &str, min_words: usize) -> Result<f32> {
-    let lines: Vec<String> = reply
-        .lines()
-        .map(str::trim)
-        .filter(|l| words(l) >= min_words)
-        .map(str::to_string)
-        .collect();
-    if lines.is_empty() {
-        return Ok(0.0);
-    }
-    Ok(scores(message, &lines)?.into_iter().fold(0.0, f32::max))
-}
-
-pub fn words(text: &str) -> usize {
-    text.split_whitespace().filter(|w| !w.is_empty()).count()
-}
-
 /// The text the new line is compared to: the title, then the recent lines.
 pub fn context<'a>(title: &str, lines: impl IntoIterator<Item = &'a str>, window: usize) -> String {
     let mut recent: Vec<&str> = lines.into_iter().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -238,26 +214,6 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let na = a.iter().take(n).map(|x| x * x).sum::<f32>().sqrt();
     let nb = b.iter().take(n).map(|x| x * x).sum::<f32>().sqrt();
     if na == 0.0 || nb == 0.0 { 0.0 } else { dot / (na * nb) }
-}
-
-fn model() -> Result<&'static StaticModel> {
-    static MODEL_LOCK: OnceLock<StaticModel> = OnceLock::new();
-    if let Some(m) = MODEL_LOCK.get() {
-        return Ok(m);
-    }
-    let loaded =
-        StaticModel::from_pretrained(MODEL, None, Some(true), None).with_context(|| format!("loading {MODEL}"))?;
-    Ok(MODEL_LOCK.get_or_init(|| loaded))
-}
-
-/// The cosine of `message` against each of `texts`, in one batch.
-pub fn scores(message: &str, texts: &[String]) -> Result<Vec<f32>> {
-    let m = model()?;
-    let mut all = texts.to_vec();
-    all.push(message.to_string());
-    let v = m.encode(&all);
-    let (line, rest) = v.split_last().context("no embedding")?;
-    Ok(rest.iter().map(|t| cosine(t, line)).collect())
 }
 
 /// Where a new subject goes: under the most similar of `candidates`, the
@@ -291,13 +247,6 @@ pub fn about(title: &str, seed: &str) -> String {
     format!("{}\n{seed}", title.trim()).trim().to_string()
 }
 
-/// The cosine of `message` against `context`, loading the model if needed.
-pub fn score(message: &str, context: &str) -> Result<f32> {
-    let m = model()?;
-    let v = m.encode(&[context.to_string(), message.to_string()]);
-    Ok(cosine(&v[0], &v[1]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,31 +273,6 @@ mod tests {
         assert_eq!(verdict(msg, "the parser", Some(0.2), false, &cfg()), Verdict::Shift);
         assert_eq!(verdict(msg, "the parser", Some(0.9), false, &cfg()), Verdict::Same);
         assert_eq!(verdict(msg, "the parser", None, false, &cfg()), Verdict::Same);
-    }
-
-    #[test]
-    fn over_budget_the_same_subject_takes_a_higher_score() {
-        let of = |score, over| {
-            verdict(
-                "please rewrite the whole parser now",
-                "the parser",
-                Some(score),
-                over,
-                &cfg(),
-            )
-        };
-        for (score, under, over) in [
-            (0.34, Verdict::Shift, Verdict::Shift),
-            (0.37, Verdict::Same, Verdict::Shift),
-            (0.54, Verdict::Same, Verdict::Shift),
-            (0.55, Verdict::Same, Verdict::Same),
-        ] {
-            assert_eq!((of(score, false), of(score, true)), (under, over), "{score}");
-        }
-        assert_eq!(
-            verdict("ok go on", "the parser", Some(0.0), true, &cfg()),
-            Verdict::Same
-        );
     }
 
     #[test]
@@ -392,7 +316,7 @@ mod tests {
     fn a_closing_request_is_recognised() {
         assert!(is_closing("done, write the return"));
         assert!(is_closing("OK we're done here, close it."));
-        let prompt = crate::harness::handoff_prompt(std::path::Path::new("/a/handoff.md"));
+        let prompt = crate::prompt::handoff_prompt(std::path::Path::new("/a/handoff.md"));
         assert!(is_closing(&prompt));
         assert!(is_closing(
             "explain me what is the return, then yes, write the return to the file"

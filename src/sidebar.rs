@@ -10,14 +10,21 @@
 //! panes. The title bar and the selected row light up only while this pane
 //! has the keyboard: otherwise moving here changes nothing visible.
 
-use crate::drive::Job;
-use crate::headless::{self, CONFIRM, Told};
-use crate::map::wide;
-use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
-use crate::prompt;
-use crate::run::{self, Ctx};
+use crate::activity::{midturn, urgency};
+use crate::create;
+use crate::ctx::Ctx;
+use crate::headless::CONFIRM;
+use crate::home_pane::{self, Told};
+use crate::monitor::{Reading, Sampler};
+use crate::net::Watched;
+use crate::nitty::State;
+use crate::rows::{Item, gather};
+use crate::run;
 use crate::search::{self, Doc, Field, Hit};
-use crate::timeline::cut;
+use crate::selected;
+use crate::submit;
+use crate::target;
+use crate::text::{self, cut};
 use crate::topics::{Id, Topics};
 use anyhow::Result;
 use ratatui::crossterm::event::{
@@ -44,126 +51,6 @@ const FRAME: Duration = Duration::from_millis(100);
 const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
 const TURN: usize = 4;
 
-/// Whether a nitty's harness runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Run {
-    Running,
-    /// Open, and its harness is not running.
-    Ended,
-    /// Proposed or closed: no session expected.
-    None,
-}
-
-/// One nitty as the sidebar sees it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Item {
-    pub id: u32,
-    pub parent: Option<u32>,
-    pub level: usize,
-    pub title: String,
-    pub state: State,
-    pub run: Run,
-    /// Its pane's process, while its harness runs.
-    pub pid: Option<u32>,
-    pub has_return: bool,
-    /// When the user last wrote in it, in milliseconds since the epoch.
-    pub wrote: u64,
-    /// It waits for the user: its turn ended, or it asks something.
-    pub waiting: bool,
-    /// It stopped in the middle of a turn: it cannot go on without an answer.
-    pub asks: bool,
-    /// What runs in the background, when its turn ended and it asks nothing.
-    pub jobs: Vec<Job>,
-    /// What it asks: inside a turn, or at the end of its last reply.
-    pub question: Option<String>,
-    /// When it began to run, or its turn ended, in seconds since the epoch;
-    /// 0 when no turn did.
-    pub since: u64,
-    /// In the main area.
-    pub shown: bool,
-    /// Context fraction, 0–100: a claude transcript's, or a pi turn's.
-    pub usage: Option<u8>,
-    /// The tokens of context it holds, for the color of `usage`.
-    pub held: u64,
-    /// The numbers for the status bar and the sidebar's foot.
-    pub stats: crate::stats::Row,
-    /// The topic its top-level nitty is in: its id and title.
-    pub topic: Option<(Id, String)>,
-    /// Its conversation: the id of the first chat of it.
-    pub flow: u32,
-}
-
-impl Item {
-    pub fn mark(&self) -> &'static str {
-        match (self.state, self.run) {
-            (State::Proposed, _) => "○",
-            (State::Open, Run::Running) if self.asks => "!",
-            // Before the return: a build waits for them.
-            (State::Open, Run::Running) if !self.jobs.is_empty() => "◐",
-            _ if self.has_return => "↩",
-            (State::Open, Run::Running) if self.waiting && self.question.is_some() => "◆",
-            (State::Open, Run::Running) if self.waiting => "✓",
-            (State::Open, Run::Running) => "●",
-            (State::Open, _) => "◌",
-            (State::Closed, _) => " ",
-        }
-    }
-
-    /// Its state in words, for the line under the title. `now` in seconds
-    /// since the epoch.
-    fn says(&self, now: u64) -> String {
-        match (self.state, self.run) {
-            (State::Proposed, _) => "not started".into(),
-            (State::Closed, _) => "closed".into(),
-            _ if self.waiting => match &self.question {
-                Some(q) => format!("asks: {q}"),
-                None if self.asks => "waits for your answer".into(),
-                None if self.since == 0 && self.run == Run::Running => "waiting for you".into(),
-                None if self.since == 0 => "stopped".into(),
-                None => format!("finished · {}", crate::clock::local(self.since, now)),
-            },
-            (State::Open, Run::Running) if !self.jobs.is_empty() => self.jobs_say(now, usize::MAX),
-            (State::Open, Run::Running) => match now.saturating_sub(self.since) {
-                0..60 => "running".into(),
-                s @ 60..3600 => format!("running · {} min", s / 60),
-                s @ 3600..86_400 => format!("running · {} h", s / 3600),
-                s => format!("running · {} d", s / 86_400),
-            },
-            (State::Open, _) => "stopped".into(),
-        }
-    }
-}
-
-impl Item {
-    /// `in background: Run the tests +1 · 4m 10s` in `room` columns. Short of
-    /// room the first words go, then the job's name is cut, never the time.
-    fn jobs_say(&self, now: u64, room: usize) -> String {
-        let Some((name, more, time)) = crate::drive::jobs_say(&self.jobs, now) else {
-            return String::new();
-        };
-        let tail = format!("{more} · {time}");
-        let whole = format!("in background: {name}{tail}");
-        if wide(&whole) <= room {
-            return whole;
-        }
-        format!("bg: {}{tail}", cut(&name, room.saturating_sub(4 + wide(&tail))))
-    }
-
-    /// Whether its row is in "Recent chats": it works, needs the user or did
-    /// not start. What is finished, stopped or closed is below.
-    fn current(&self) -> bool {
-        match self.state {
-            State::Proposed => true,
-            State::Closed => false,
-            // As in `says`: a turn that ended without a question is finished.
-            State::Open if self.waiting => {
-                self.asks || self.question.is_some() || (self.since == 0 && self.run == Run::Running)
-            }
-            State::Open => self.run == Run::Running,
-        }
-    }
-}
-
 /// The chat whose state stands for the whole conversation of `r`, its latest
 /// one: the most urgent, else `r`. An older one counts only in the middle of
 /// a turn: a question its last turn ended with was left behind.
@@ -172,23 +59,6 @@ fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
         .filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark())))
         .max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote))
         .unwrap_or(r)
-}
-
-/// Whether a chat with this mark works, or cannot go on without the user.
-pub(crate) fn midturn(mark: &str) -> bool {
-    matches!(mark, "!" | "●" | "◐")
-}
-
-/// How much a mark matters among those of one conversation: what cannot go on
-/// without the user, what works, what asks, what has jobs in the background,
-/// what is finished, then the rest. In one chat the jobs come before the
-/// question; those of another chat do not hide it.
-pub(crate) fn urgency(mark: &str) -> usize {
-    ["!", "●", "◆", "◐", "✓", "○", "◌", "↩"]
-        .iter()
-        .rev()
-        .position(|m| *m == mark)
-        .map_or(0, |i| i + 1)
 }
 
 /// The rows of "Recent chats" and of "Closed chats", the newest line on top: of
@@ -214,130 +84,6 @@ pub fn listed(rows: &[Item]) -> Vec<usize> {
     sections(rows).concat()
 }
 
-/// How long after claude's hook its question may take to be on screen.
-const DRAWN: Duration = Duration::from_secs(3);
-
-/// Whether claude, in its own screen, waits for an answer in the middle of a
-/// turn. The hook tells that a question opens; no hook tells that it was
-/// answered, so the screen does: claude's input is back.
-fn asking(ctx: &Ctx, n: &Nitty, pane: &str) -> bool {
-    let file = n.file(ASKING);
-    let Ok(since) = std::fs::metadata(&file).and_then(|m| m.modified()) else {
-        return false;
-    };
-    if !ctx.tmux.capture(pane).is_ok_and(|s| crate::idle::claude_has_input(&s)) {
-        return true;
-    }
-    if since.elapsed().is_ok_and(|t| t > DRAWN) {
-        let _ = std::fs::remove_file(file);
-    }
-    false
-}
-
-/// Reads the store and tmux.
-pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
-    let panes = ctx.tmux.panes()?;
-    let main = ctx.tmux.workspace()?.map(|w| w.main);
-    let target = crate::headless::shown(ctx)?;
-    let by_id: BTreeMap<u32, _> = panes
-        .iter()
-        .filter(|p| p.role == "nitty")
-        .filter_map(|p| Some((p.nitty?, p)))
-        .collect();
-    let above = ctx
-        .launch_settings()
-        .map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
-    let (all, topics) = crate::topics::load_synced(&ctx.store, above)?;
-    let flows = crate::flow::Flows::new(&all);
-    let topic_of = |n: &crate::nitty::Nitty| {
-        let top = n.ancestors.first().copied().unwrap_or(n.id);
-        topics
-            .of(top)
-            .map(|c| (c.id.clone(), crate::topics::Topics::title(c, &all)))
-    };
-    Ok(all
-        .iter()
-        .map(|n| {
-            let pane = by_id.get(&n.id);
-            let running = pane.is_some_and(|p| p.state == "running" && !p.dead);
-            let run = match n.meta.state {
-                State::Open if running => Run::Running,
-                State::Open => Run::Ended,
-                _ => Run::None,
-            };
-            let usage = crate::usage::of(&ctx.store.root, n);
-            let live = (n.meta.state == State::Open && crate::drive::driven(n)).then(|| crate::drive::Live::load(n));
-            let ask = live.as_ref().and_then(|l| l.asks.first());
-            let asks = ask.is_some() || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id));
-            let ended = std::fs::metadata(n.file(WAITING)).ok();
-            let jobs = live
-                .as_ref()
-                .filter(|l| !asks && !l.busy)
-                .map(|l| l.jobs.clone())
-                .unwrap_or_default();
-            let wrote = n.last_write();
-            let question = match ask {
-                Some(a) => Some(
-                    a.questions
-                        .first()
-                        .map_or(if a.wants.is_empty() { &a.title } else { &a.wants }, |q| &q.text)
-                        .clone(),
-                ),
-                None if !asks && jobs.is_empty() && ended.is_some() && n.meta.state == State::Open => {
-                    crate::thread::question(&ctx.store.root, n)
-                }
-                None => None,
-            };
-            let since = match &ended {
-                // Not empty: no turn ended (`RESUMED`).
-                Some(m) if m.len() > 0 => 0,
-                Some(m) => m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .map_or(0, |d| d.as_secs()),
-                None => live
-                    .as_ref()
-                    .filter(|l| l.busy)
-                    .and_then(|l| crate::clock::parse(&l.since))
-                    .unwrap_or(wrote / 1000),
-            };
-            let mut item = Item {
-                id: n.id,
-                parent: n.parent(),
-                level: n.level(),
-                title: n.meta.title.clone(),
-                state: n.meta.state,
-                run,
-                pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
-                has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
-                wrote,
-                waiting: asks || (jobs.is_empty() && ended.is_some()),
-                asks,
-                jobs,
-                question,
-                since,
-                shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
-                usage: usage.as_ref().and_then(|u| u.percent()),
-                held: usage.as_ref().map_or(0, |u| u.held()),
-                stats: crate::stats::Row {
-                    live: run == Run::Running,
-                    open: n.meta.state == State::Open,
-                    waiting: false,
-                    harness: n.meta.harness.clone(),
-                    llm: n.meta.llm.clone(),
-                    usage,
-                    memory: 0,
-                },
-                topic: topic_of(n),
-                flow: flows.of(n.id),
-            };
-            item.stats.waiting = item.mark() == "◆";
-            item
-        })
-        .collect())
-}
-
 /// Writes the status bar's two lines into tmux: the shown nitty's on the
 /// main pane, the global one on the session. Only what changed is sent.
 pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) -> Result<()> {
@@ -354,7 +100,7 @@ pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) ->
         sent.0 = ws.main.clone();
         sent.1 = line;
     }
-    let all: Vec<crate::stats::Row> = rows.iter().map(|r| r.stats.clone()).collect();
+    let all: Vec<crate::rows::Row> = rows.iter().map(|r| r.stats.clone()).collect();
     let global = crate::stats::global_line(&all, now);
     if global != sent.2 {
         ctx.tmux.set_session(crate::tmux::GLOBAL, &global)?;
@@ -505,8 +251,10 @@ pub struct App {
     /// The tokens of context where a row warns and where the budget cut
     /// falls.
     pub budget: (u64, u64),
-    /// The nitties whose session has network traffic now (`net.rs`).
+    /// The chats outside a turn whose session has network traffic now.
     pub moving: BTreeSet<u32>,
+    /// What each chat at work does now (`monitor.rs`).
+    pub readings: BTreeMap<u32, Reading>,
     /// Which of `MOVING` is drawn; it only grows.
     pub frame: usize,
     /// The chats waiting for a lock (`n8s lock`), and the lock's name.
@@ -535,6 +283,7 @@ impl Default for App {
             foot_at: Rect::default(),
             budget: (crate::config::BudgetCfg::WARN, crate::config::BudgetCfg::CUT),
             moving: BTreeSet::new(),
+            readings: BTreeMap::new(),
             frame: 0,
             locks: Vec::new(),
         }
@@ -878,7 +627,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let area = f.area();
     let input_height = app.input.as_ref().map_or(0, |i| {
         let width = area.width.max(1) as usize;
-        2 + prompt::wrap(&format!("{}▏", i.text), width)
+        2 + text::wrap(&format!("{}▏", i.text), width)
             .len()
             .min(area.height as usize / 2) as u16
     });
@@ -959,7 +708,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     }
     if let Some(i) = &app.input {
         let mut text = vec![Line::from(""), Line::from(i.label.clone().bold())];
-        let typed = prompt::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
+        let typed = text::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
         // The end of a long input stays in view.
         let skip = typed.len().saturating_sub(input.height.saturating_sub(2) as usize);
         text.extend(typed.into_iter().skip(skip).map(Line::from));
@@ -1116,15 +865,20 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     };
     // Traffic turns the running mark; the others say something of
     // their own, so they keep their shape and only take the color.
-    let moving = whole.iter().any(|r| app.moving.contains(&r.id));
+    let moves = |r: &Item| match app.readings.get(&r.id) {
+        Some(now) if r.works() => now.moves(&r.calls, &r.jobs),
+        _ => app.moving.contains(&r.id),
+    };
+    let moving = whole.iter().any(|r| moves(r));
     let (mark, tint) = match speaks.mark() {
         "!" => ("!", style.red().bold()),
-        "●" if moving => (MOVING[app.frame % MOVING.len()], style.cyan()),
-        m if moving => (m, style.cyan()),
-        "◐" => (
+        "●" if moves(speaks) => (MOVING[app.frame % MOVING.len()], style.cyan()),
+        // It rests when its jobs do; without a reading it always turns.
+        "◐" if moves(speaks) || !app.readings.contains_key(&speaks.id) => (
             TURNING[app.frame / TURN % TURNING.len()],
             if moving { style.cyan() } else { style },
         ),
+        m if moving => (m, style.cyan()),
         "✓" => ("✓", style.dim()),
         m => (m, style),
     };
@@ -1138,12 +892,20 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     let title = fit(&r.title, width.saturating_sub(wide(lead) + 2 + usage.len()));
     let blank = " ".repeat(wide(lead) + 2);
     let room = width.saturating_sub(blank.len());
-    let says = if speaks.mark() == "◐" {
-        speaks.jobs_say(now, room)
+    let mut state = speaks.live_says(app.readings.get(&speaks.id), now, room);
+    // Only a line of one piece may be too long, or cut words of the user.
+    if let [(text, _)] = &mut state[..]
+        && wide(text) > room
+    {
+        *text = fit(text, room);
     } else {
-        speaks.says(now)
-    };
-    let state = fit(&says, room);
+        let used: usize = state.iter().map(|p| wide(&p.0)).sum();
+        state.push((" ".repeat(room.saturating_sub(used)), false));
+    }
+    let state = state.into_iter().map(|(text, lit)| {
+        let lit = if lit { under.not_dim().cyan() } else { under };
+        Span::styled(text, lit)
+    });
     [
         Line::from(vec![
             Span::styled(lead, style),
@@ -1151,7 +913,7 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
             Span::styled(format!(" {title}"), style),
             Span::styled(usage, meter),
         ]),
-        Line::from(Span::styled(blank + &state, under)),
+        Line::from_iter(std::iter::once(Span::styled(blank, under)).chain(state)),
     ]
 }
 
@@ -1256,7 +1018,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
         Action::Answer(key) => {
-            if headless::in_main(ctx)?
+            if home_pane::in_main(ctx)?
                 && let Some(ws) = ctx.tmux.workspace()?
             {
                 ctx.tmux.keys(&ws.main, &[&key])?;
@@ -1306,33 +1068,33 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             topics.rename(&ctx.store, &topic, &title)?;
         }
         Action::Map => {
-            app.map = crate::map::toggle(&ctx.store)?;
-            app.status = if app.map && !headless::in_main(ctx)? {
+            app.map = crate::band::toggle_map(&ctx.store)?;
+            app.status = if app.map && !home_pane::in_main(ctx)? {
                 "The map is on; it shows above the timeline only.".into()
             } else {
                 String::new()
             };
         }
         Action::Stats => {
-            let open = crate::stats_box::toggle(&ctx.store)?;
-            app.status = if open && !headless::in_main(ctx)? {
+            let open = crate::band::toggle_stats(&ctx.store)?;
+            app.status = if open && !home_pane::in_main(ctx)? {
                 "The statistics are open; they show above the timeline only.".into()
             } else {
                 String::new()
             };
         }
         Action::Search => app.start_search(ctx.store.docs()?),
-        Action::Close(id) => app.status = headless::ask_close(ctx, id).says(),
+        Action::Close(id) => app.status = submit::ask_close(ctx, id).says(),
         Action::Continue(id) => {
-            let n = ctx.store.continue_from(id, None)?;
+            let n = create::continue_from(&ctx.store, id, None)?;
             app.cursor = Some(n.id);
             run::show(ctx, n.id, true)?;
         }
         Action::Screen { now } => {
-            use crate::headless::Toggled;
+            use crate::submit::Toggled;
             // The chat shown now: the last reread may be older.
-            let id = crate::headless::shown(ctx)?;
-            app.status = match crate::headless::toggle(ctx, id, now)? {
+            let id = crate::home_pane::shown(ctx)?;
+            app.status = match crate::submit::toggle(ctx, id, now)? {
                 Toggled::Busy => {
                     app.pending_r = Some(Instant::now());
                     "A turn is running; alt+shift+r again cuts it.".into()
@@ -1345,7 +1107,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         Action::Detach => ctx.tmux.detach()?,
         Action::Stay(id) => {
             // The chat that takes the line now: the last reread may be older.
-            let id = headless::shown(ctx)?.or(id);
+            let id = home_pane::shown(ctx)?.or(id);
             if let Some(one) = crate::shift::keep_new(ctx)? {
                 app.status = format!("{one}: one chat for the whole prompt.");
             } else if let Some(id) = id
@@ -1377,6 +1139,22 @@ pub fn run(ctx: &Ctx) -> Result<()> {
     result
 }
 
+/// What to sample of a chat whose harness runs.
+fn watch(r: &Item) -> Option<Watched> {
+    let pane = r.pid?;
+    let works = r.works();
+    let harness = match r.harness {
+        0 if works => crate::monitor::harness_of(pane),
+        h => h,
+    };
+    Some(Watched {
+        id: r.id,
+        pane,
+        harness,
+        works,
+    })
+}
+
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
     let project = ctx
         .store
@@ -1394,15 +1172,16 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
     let mut selected: Option<Option<u32>> = None;
-    let mut net = crate::net::Net::default();
+    let mut sampler = Sampler::start();
+    let mut watched: Vec<Watched> = Vec::new();
     let started = Instant::now();
     let mut began: Option<u64> = None;
     loop {
-        let start = headless::started(&ctx.store).map(|s| s.at);
+        let start = target::started(&ctx.store).map(|s| s.at);
         if start != began {
             began = start;
             // One that starts over in the middle keeps the chat shown.
-            let new = matches!(headless::target(&ctx.store), Some(headless::Target::New { .. }));
+            let new = matches!(target::target(&ctx.store), Some(target::Target::New { .. }));
             if new && ctx.launch_settings().is_ok_and(|s| s.headless) {
                 app.begin();
                 loaded = None;
@@ -1415,7 +1194,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
             app.foot = foot(&rows, 30, crate::clock::seconds());
             app.locks = crate::lock::waiting(&ctx.store);
-            app.moving = net.moving(&rows.iter().filter_map(|r| Some((r.pid?, r.id))).collect());
+            watched = rows.iter().filter_map(watch).collect();
             memory.fill(&mut rows);
             if let Err(e) = publish(ctx, &rows, &mut sent) {
                 app.status = format!("{e:#}");
@@ -1439,11 +1218,14 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 };
             }
         }
-        app.map = crate::map::is_on(&ctx.store);
+        sampler.tick(&watched, &ctx.store);
+        app.moving.clone_from(&sampler.traffic);
+        app.readings.clone_from(&sampler.readings);
+        app.map = crate::band::has_map(&ctx.store);
         app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
         if selected != Some(app.cursor) {
-            match prompt::select(&ctx.store, app.cursor) {
+            match selected::select(&ctx.store, app.cursor) {
                 Ok(()) => selected = Some(app.cursor),
                 Err(e) => app.status = format!("{e:#}"),
             }
@@ -1451,7 +1233,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         let mut action = Action::None;
         // Asked from the right side: what comes of it is told there too.
         let mut right = false;
-        if event::poll(Duration::from_millis(100))? {
+        if event::poll(sampler.due(&watched).clamp(Duration::from_millis(10), FRAME))? {
             match event::read()? {
                 Event::Key(k) => {
                     right = k.modifiers.contains(KeyModifiers::ALT) && app.input.is_none();
@@ -1476,7 +1258,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         right &= !matches!(action, Action::Close(_));
         let tell = |app: &App| {
             if right && !app.status.is_empty() {
-                let _ = headless::tell(ctx, &Told::Note(app.status.clone()));
+                let _ = home_pane::tell(ctx, &Told::Note(app.status.clone()));
             }
         };
         if action == Action::None {
@@ -1554,6 +1336,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::activity::Run;
+    use crate::driver::{Call, Job};
+    use crate::text::wide;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
@@ -1572,12 +1357,14 @@ mod tests {
             waiting: false,
             asks: false,
             jobs: Vec::new(),
+            calls: Vec::new(),
+            harness: 0,
             question: None,
             since: 0,
             shown: false,
             usage: None,
             held: 0,
-            stats: crate::stats::Row::default(),
+            stats: crate::rows::Row::default(),
             topic: None,
             flow: id,
         }
@@ -1907,6 +1694,7 @@ mod tests {
         let job = |name: &str| Job {
             name: name.into(),
             since: now - 250,
+            shell: true,
         };
         let mut rows = vec![item(1, None, 1, State::Open, 5), item(2, None, 1, State::Open, 9)];
         rows[0].jobs = vec![job("Run the tests")];
@@ -1915,9 +1703,15 @@ mod tests {
             (rows[0].mark(), rows[0].says(now).as_str()),
             ("◐", "in background: Run the tests · 4m 10s")
         );
-        assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the tests · 4m 10s");
+        assert_eq!(
+            crate::monitor::plain(&rows[0].live_says(None, now, 26)),
+            "bg: Run the tests · 4m 10s"
+        );
         rows[0].jobs.push(job("b"));
-        assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the t… +1 · 4m 10s");
+        assert_eq!(
+            crate::monitor::plain(&rows[0].live_says(None, now, 26)),
+            "bg: Run the t… +1 · 4m 10s"
+        );
         assert_eq!(sections(&rows), [vec![1, 0], vec![]]);
         // An ask comes first.
         rows[0].asks = true;
@@ -2047,27 +1841,6 @@ mod tests {
     }
 
     #[test]
-    fn marks() {
-        let mut i = item(1, None, 1, State::Open, 0);
-        assert_eq!(i.mark(), "●");
-        i.waiting = true;
-        assert_eq!(i.mark(), "✓", "its turn ended without a question");
-        i.question = Some("which?".into());
-        assert_eq!(i.mark(), "◆");
-        i.asks = true;
-        assert_eq!(i.mark(), "!");
-        i.has_return = true;
-        assert_eq!(i.mark(), "!", "it still cannot go on");
-        i.has_return = false;
-        i.run = Run::Ended;
-        assert_eq!(i.mark(), "◌");
-        i.has_return = true;
-        assert_eq!(i.mark(), "↩");
-        i.state = State::Proposed;
-        assert_eq!(i.mark(), "○");
-    }
-
-    #[test]
     fn traffic_turns_the_running_mark_and_only_colors_the_others() {
         let mut rows = vec![
             item(1, None, 1, State::Open, 0),
@@ -2097,6 +1870,72 @@ mod tests {
         assert_eq!(marks(&mut app), [MOVING[0], "◆", "●"]);
         app.frame = 11;
         assert_eq!(marks(&mut app), [MOVING[1], "◆", "●"]);
+    }
+
+    #[test]
+    fn a_chat_at_work_says_what_moves_and_its_mark_rests_with_it() {
+        let mut rows = vec![item(1, None, 1, State::Open, 5)];
+        let mut app = App::default();
+        // The two lines of the row, the first from its mark on.
+        let row = |app: &mut App, rows: &[Item]| {
+            let s = screen(app, rows, 8);
+            assert!(s.iter().all(|l| wide(l) <= 30), "{s:?}");
+            let at = s.iter().position(|l| l.contains("t1")).unwrap();
+            let mark = s[at].chars().nth(1).unwrap().to_string();
+            (mark, s[at + 1].trim().to_string())
+        };
+        let streams = Reading {
+            sent: 41_000,
+            received: 840,
+            receiving: true,
+            ..Reading::default()
+        };
+        app.readings.insert(1, streams.clone());
+        assert_eq!(
+            row(&mut app, &rows),
+            (MOVING[0].into(), "model  ↑ 41 KB  ↓ 840 B/s".into())
+        );
+        let quiet = Reading {
+            still: 14_000,
+            ..Reading::default()
+        };
+        app.readings.insert(1, quiet.clone());
+        assert_eq!(row(&mut app, &rows), ("●".into(), "model  quiet 14 s".into()));
+        // A command: the time stays whole, and the mark follows its use.
+        rows[0].calls = vec![Call {
+            id: "a".into(),
+            name: "Bash: cargo test --all-features".into(),
+            since: crate::clock::seconds() - 80,
+        }];
+        let (mark, says) = row(&mut app, &rows);
+        assert_eq!(mark, "●");
+        assert!(says.contains("… · 1m 2") && says.ends_with(" · idle"), "{says}");
+        app.readings.insert(
+            1,
+            Reading {
+                cpu: 340,
+                ..quiet.clone()
+            },
+        );
+        let (mark, says) = row(&mut app, &rows);
+        assert_eq!(mark, MOVING[0]);
+        assert!(says.contains("… · 1m 2") && says.ends_with(" · cpu 340%"), "{says}");
+        // A background job rests too.
+        rows[0].calls.clear();
+        rows[0].jobs = vec![Job {
+            name: "Serve".into(),
+            since: crate::clock::seconds(),
+            shell: true,
+        }];
+        app.readings.insert(1, quiet);
+        app.frame = TURN;
+        assert_eq!(row(&mut app, &rows).0, "◐");
+        app.readings.get_mut(&1).unwrap().cpu = 3;
+        assert_eq!(row(&mut app, &rows).0, "◓");
+        // A question or an end keeps its words.
+        rows[0].jobs.clear();
+        (rows[0].waiting, rows[0].question) = (true, Some("which?".into()));
+        assert_eq!(row(&mut app, &rows), ("◆".into(), "asks: which?".into()));
     }
 
     #[test]

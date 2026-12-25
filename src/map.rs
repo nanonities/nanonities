@@ -7,25 +7,17 @@
 //! One that would start too far to the right starts anew on the left, after
 //! the title of the chat it came out of.
 
-use crate::nitty::Store;
-use crate::stats_box;
-use crate::timeline::{Doing, cut};
-use anyhow::Result;
+use crate::activity::Doing;
+use crate::band::{self, HEIGHT};
+use crate::text::{cut, wide};
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
 
-/// The band with its heading and its lower edge: about what four recent chats
-/// take on the left. With fewer lanes it is lower.
-pub const HEIGHT: u16 = 12;
-/// What the conversation, the asks and the input keep: in a lower window the
-/// band is not drawn.
-const REST: u16 = 18;
 /// The most columns of a title: the first of these with which the whole lane
 /// has room, else the last.
 const TITLES: [usize; 3] = [48, 36, 24];
@@ -33,27 +25,6 @@ const TITLES: [usize; 3] = [48, 36, 24];
 const JOINT: usize = 5;
 /// A lane with fewer columns than this starts anew on the left.
 const LANE: usize = 30;
-
-/// In `.nanonities/` while the map is on: both panes turn it on and off.
-const ON: &str = "map";
-
-/// Not while the statistics have its band.
-pub fn is_on(store: &Store) -> bool {
-    store.dir().join(ON).exists() && !stats_box::is_open(store)
-}
-
-/// Shows or hides the map; the next start finds it as it is left. It takes the
-/// band back from the statistics. Gives back whether it is on now.
-pub fn toggle(store: &Store) -> Result<bool> {
-    let (file, on) = (store.dir().join(ON), !is_on(store));
-    if on {
-        fs::write(file, "")?;
-        stats_box::close(store)?;
-    } else {
-        fs::remove_file(file)?;
-    }
-    Ok(on)
-}
 
 /// A chat, as the map needs it.
 #[derive(Debug, Clone, PartialEq)]
@@ -84,10 +55,6 @@ impl Slot {
     fn end(&self) -> usize {
         self.x + 2 + wide(&self.text)
     }
-}
-
-pub(crate) fn wide(s: &str) -> usize {
-    Span::raw(s).width()
 }
 
 /// The lanes laid out for a width: the slots, and the lines between them.
@@ -265,11 +232,6 @@ pub struct Map {
 }
 
 impl Map {
-    /// Whether the window has the rows for it.
-    pub fn fits(area: Rect) -> bool {
-        area.height >= HEIGHT + REST
-    }
-
     /// Whether the last draw had it there.
     pub fn holds(&self, x: u16, y: u16) -> bool {
         self.area.contains((x, y).into())
@@ -295,7 +257,7 @@ impl Map {
     pub fn draw(&mut self, f: &mut Frame, area: Rect, doing: &dyn Fn(u32) -> Doing, open: Option<u32>) -> Rect {
         self.hits.clear();
         self.area = Rect::default();
-        if !self.on || !Self::fits(area) {
+        if !self.on || !band::fits(area) {
             return area;
         }
         let lanes = Lanes::new(&self.nodes, &|id| doing(id).says().0, usize::from(area.width));
@@ -469,7 +431,7 @@ mod tests {
             (Some(2), Some(5), None, None)
         );
         // Too low, or off: the conversation has it all.
-        assert_eq!(draw(&mut m, 70, HEIGHT + REST - 1, None).1.y, 0);
+        assert_eq!(draw(&mut m, 70, HEIGHT + band::REST - 1, None).1.y, 0);
         m.on = false;
         assert_eq!(draw(&mut m, 70, 40, None).1.y, 0);
         assert!(!m.holds(2, 2) && m.click(14, 2).is_none());

@@ -2,19 +2,12 @@
 //! step of the composer (a read-only thread view). Tool calls fold to one
 //! line each.
 
+use crate::entry::{Entry, fold, from_agent, tag};
 use crate::nitty::Nitty;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum Entry {
-    User(String),
-    Assistant(String),
-    /// A tool call, folded: its name and a short hint of its input.
-    Tool(String),
-}
 
 /// The entries of a claude transcript (JSONL), in order: not subagents,
 /// not meta entries or slash commands, not tool results.
@@ -25,20 +18,6 @@ pub fn claude(transcript: &str) -> Vec<Entry> {
 /// The same, each entry with its time (RFC 3339, UTC, as written).
 pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
     claude_entries(transcript, false)
-}
-
-/// Whether a prompt in claude's session came from an agent or a background
-/// task, not from the user: a subagent's report, or the notice that a task
-/// ended. Claude submits both as prompts.
-pub fn from_agent(text: &str) -> bool {
-    let t = text.trim_start();
-    t.starts_with("<agent-message") || t.starts_with("<task-notification")
-}
-
-/// The text between `<name>` and `</name>`.
-fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let (_, rest) = text.split_once(&format!("<{name}>"))?;
-    Some(rest.split_once(&format!("</{name}>"))?.0.trim())
 }
 
 /// The same; with `commands`, the slash commands and what they printed too.
@@ -176,36 +155,13 @@ pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
         .map(|f| f.path())
 }
 
-/// `Bash: Build and run unit tests`, `Read: src/main.rs`.
-pub(crate) fn fold(name: &str, input: &serde_json::Value) -> String {
-    let hint = [
-        "description",
-        "file_path",
-        "path",
-        "pattern",
-        "command",
-        "query",
-        "url",
-        "prompt",
-    ]
-    .iter()
-    .find_map(|k| input[*k].as_str())
-    .unwrap_or_default();
-    let hint: String = hint.lines().next().unwrap_or_default().chars().take(80).collect();
-    if hint.is_empty() {
-        name.to_string()
-    } else {
-        format!("{name}: {hint}")
-    }
-}
-
 /// Where the transcript of a nitty's session is, for the harnesses n8s can
 /// read.
 pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     let session = n.meta.session.as_deref()?;
     match n.meta.harness.as_deref()? {
-        "claude" => crate::usage::claude_transcript(&root, session),
+        "claude" => crate::thread::claude_transcript(&root, session),
         "pi" => pi_transcript(&root, session),
         _ => None,
     }
@@ -275,6 +231,51 @@ pub fn of(root: &Path, n: &Nitty) -> Vec<Entry> {
     entries
 }
 
+/// The user's own lines in a claude transcript (JSONL), oldest first.
+pub fn claude_user_lines(transcript: &str) -> Vec<String> {
+    transcript
+        .lines()
+        .filter_map(|line| claude_user_line(&serde_json::from_str(line).ok()?))
+        .collect()
+}
+
+/// The user's own line that an entry of a claude transcript is, if it is one:
+/// not a tool result, not a meta entry, not a slash command, not a subagent's.
+pub fn claude_user_line(v: &serde_json::Value) -> Option<String> {
+    if v["type"] != "user" || v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
+        return None;
+    }
+    let text = match &v["message"]["content"] {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Array(blocks) => blocks
+            .iter()
+            .filter(|b| b["type"] == "text")
+            .filter_map(|b| b["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => return None,
+    };
+    let t = text.trim();
+    let own =
+        !(t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::entry::from_agent(t));
+    own.then(|| t.to_string())
+}
+
+/// Where claude keeps a session's transcript: `<config>/projects/<cwd with
+/// every other character than a letter or digit as '-'>/<session>.jsonl`.
+pub fn claude_transcript(cwd: &Path, session: &str) -> Option<PathBuf> {
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+    };
+    let folder: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(config.join("projects").join(folder).join(format!("{session}.jsonl")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +341,11 @@ mod tests {
                 Entry::Assistant("Fixed.".into()),
             ]
         );
+    }
+
+    #[test]
+    fn the_transcript_folder_is_the_cwd_with_dashes() {
+        let p = claude_transcript(Path::new("/home/v/my.proj_x"), "S").unwrap();
+        assert!(p.ends_with("projects/-home-v-my-proj-x/S.jsonl"), "{}", p.display());
     }
 }

@@ -24,21 +24,32 @@
 //! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline;
 //! a click on the left pane's foot shows the statistics (`stats_box.rs`) there.
 
+use crate::activity::Doing;
 use crate::approve;
+use crate::band;
 use crate::compose::{self, Action, Editor};
-use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
+use crate::config;
+use crate::ctx::Ctx;
+use crate::drive::{self, LIVE, Live, Request};
+use crate::driver::{self, Answer, Ask};
+use crate::entry::Entry;
 use crate::flow::Flows;
-use crate::headless::{self, CONFIRM, Sent, Target, Told};
+use crate::headless::CONFIRM;
+use crate::held::WAIT;
+use crate::home_pane::{self, Told};
 use crate::map::{self, Map};
 use crate::mode;
-use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
-use crate::prompt::wrap;
-use crate::run::{self, Ctx};
-use crate::shift::WAIT;
+use crate::monitor;
+use crate::nitty::{ASKING, Nitty, State, WAITING};
+use crate::run;
 use crate::stats_box::{self, StatsBox};
-use crate::thread::Entry;
-use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
+use crate::store::Store;
+use crate::submit::{self, Sent};
+use crate::target::{self, Target};
+use crate::text::{columns, visible, whole, wide, wrap};
+use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Reader};
 use crate::topics::Topics;
+use crate::turn::{Turn, clean};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -71,8 +82,6 @@ const QUESTION: usize = 8;
 /// for the one before it. A starting value.
 const SEEN: Duration = Duration::from_millis(400);
 
-/// The columns a background job's name may take there: its time follows.
-const JOB: usize = 40;
 /// The star of the progress line: it opens and closes, one shape per `TICK`.
 const STAR: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 /// What a running turn is called, one word for the whole turn. They claim
@@ -165,6 +174,8 @@ pub struct Home {
     /// When a line was held for a new chat.
     cut: Option<Instant>,
     known: BTreeMap<u32, Known>,
+    /// What the chats at work do now, as the sidebar read it.
+    readings: BTreeMap<u32, monitor::Reading>,
     usage: HashMap<u32, u8>,
     status: String,
     /// claude's permission mode in this project, as configured.
@@ -201,33 +212,6 @@ pub struct Home {
     tall: bool,
 }
 
-/// `text` with nothing hidden: a control or an invisible character, which a
-/// terminal would leave out, gets a sign. Line breaks stay.
-pub(crate) fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.trim_end().chars().flat_map(|c| {
-        let (c, times) = match c {
-            '\t' => (' ', 4),
-            '\n' => (c, 1),
-            '\0'..='\x1f' => (char::from_u32(0x2400 + c as u32).unwrap_or('�'), 1),
-            // Among them the tag characters, which can carry a whole text.
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{fe00}'..='\u{fe0e}' | '\u{e0000}'..='\u{e0fff}' => ('�', 1),
-            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => ('�', 1),
-            c if c.is_control() => ('�', 1),
-            c => (c, 1),
-        };
-        std::iter::repeat_n(c, times)
-    })
-}
-
-/// The columns a character takes.
-fn columns(c: char) -> usize {
-    if c.is_ascii() {
-        1
-    } else {
-        Span::raw(c.to_string()).width()
-    }
-}
-
 /// `text` on one line of at most `width` columns: whole if it fits, else cut
 /// and followed by `note`.
 fn one_line(text: &str, width: usize, note: &str) -> String {
@@ -246,29 +230,6 @@ fn one_line(text: &str, width: usize, note: &str) -> String {
             kept = out.len();
         }
     }
-    out
-}
-
-/// `text` in lines of at most `width` columns, broken after a space where
-/// there is one. Nothing is left out.
-pub(crate) fn whole(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(2);
-    let (mut out, mut line, mut used) = (Vec::new(), String::new(), 0);
-    for c in visible(text) {
-        if c == '\n' {
-            out.push(std::mem::take(&mut line));
-            used = 0;
-            continue;
-        }
-        if used + columns(c) > width {
-            let rest = line.rfind(' ').map(|i| line.split_off(i + 1)).unwrap_or_default();
-            used = rest.chars().map(columns).sum();
-            out.push(std::mem::replace(&mut line, rest));
-        }
-        line.push(c);
-        used += columns(c);
-    }
-    out.push(line);
     out
 }
 
@@ -353,7 +314,7 @@ impl Known {
 fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
     let mut turns = base.as_ref().clone();
     // A turn n8s asked for is not the user's: the transcript has it, folded.
-    let own = |t: &&drive::LiveTurn| !t.prompt.trim_start().starts_with(crate::harness::HANDOFF_PREFIX);
+    let own = |t: &&drive::LiveTurn| !t.prompt.trim_start().starts_with(crate::prompt::HANDOFF_PREFIX);
     if let Some(t) = live.turn.as_ref().filter(own) {
         // No transcript yet: the seed alone stands for the first turn.
         if let [only] = &turns[..]
@@ -597,7 +558,7 @@ impl Home {
             .values()
             .map(|k| (k.nitty.id, k.nitty.last_open(&line(k))))
             .collect();
-        self.app.visible = headless::started(&ctx.store).map(|s| self.since(&s));
+        self.app.visible = target::started(&ctx.store).map(|s| self.since(&s));
         self.remap();
         self.poll(true);
         Ok(())
@@ -616,7 +577,7 @@ impl Home {
 
     /// The band as the store has it: the left pane changes it too.
     fn follow_band(&mut self, store: &Store) {
-        let (map, stats) = (map::is_on(store), stats_box::is_open(store));
+        let (map, stats) = (band::has_map(store), band::has_stats(store));
         if (map, stats) != (self.map.on, self.stats.is_open()) {
             self.map.on = map;
             self.stats.set_open(stats);
@@ -634,7 +595,7 @@ impl Home {
     }
 
     /// The chats written in or chosen since a start.
-    fn since(&self, s: &headless::Start) -> BTreeSet<u32> {
+    fn since(&self, s: &target::Start) -> BTreeSet<u32> {
         let mut out = s.chosen.clone();
         out.extend(
             self.known
@@ -667,6 +628,7 @@ impl Home {
             turn: None,
             asks: Vec::new(),
             jobs: Vec::new(),
+            calls: Vec::new(),
             ..live
         })
     }
@@ -895,7 +857,7 @@ impl Home {
     }
 
     /// The question on screen, of an ask that has some.
-    fn question(&self) -> Option<&drive::Question> {
+    fn question(&self) -> Option<&driver::Question> {
         self.ask()?.1.questions.get(self.asked.as_ref()?.2.len())
     }
 
@@ -1362,19 +1324,30 @@ impl Home {
 
     /// The line above the input while the chat it names works, in a turn or
     /// in the background, or while a line is on its way. None when it stopped to ask.
-    fn working(&self, millis: u128) -> Option<Line<'static>> {
+    /// Its end is what moves now, as in the sidebar; while nothing does, the
+    /// star and the light rest. The names are cut to `width`, never a time.
+    fn working(&self, millis: u128, width: usize) -> Option<Line<'static>> {
         let frame = (millis / TICK.as_millis()) as usize;
         if self.sending {
             return Some(progress("Sending…", "", frame));
         }
         let k = self.chat()?;
+        let now = (millis / 1000) as u64;
+        let reading = self.readings.get(&k.nitty.id);
+        // Of a turn's calls, or of the jobs.
+        let frame = |calls: &[driver::Call], jobs: &[driver::Job]| {
+            if reading.is_none_or(|r| r.moves(calls, jobs)) {
+                frame
+            } else {
+                0
+            }
+        };
         if k.doing() == Doing::Background {
-            let (name, more, time) = drive::jobs_say(&k.live.as_ref()?.jobs, (millis / 1000) as u64)?;
-            return Some(progress(
-                &format!("In background: {}{more}", one_line(&name, JOB, "")),
-                &format!("· {time}"),
-                frame,
-            ));
+            const LEAD: &str = "In background:";
+            let jobs = &k.live.as_ref()?.jobs;
+            let room = width.saturating_sub(LEAD.len() + 3);
+            let says = monitor::jobs_name(jobs, reading, now, room);
+            return Some(progress(LEAD, &says, frame(&[], jobs)));
         }
         let live = Some(k)
             .filter(|k| k.doing() == Doing::Running)?
@@ -1391,7 +1364,7 @@ impl Home {
         let since = crate::clock::parse(since);
         let word = WORDS[since.unwrap_or(0) as usize % WORDS.len()];
         let mut note: Vec<String> = since
-            .map(|s| crate::clock::lasted(((millis / 1000) as u64).saturating_sub(s)))
+            .map(|s| crate::clock::lasted(now.saturating_sub(s)))
             .into_iter()
             .collect();
         match turn.map_or(0, |t| t.entries.iter().filter(|e| matches!(e, Entry::Tool(_))).count()) {
@@ -1399,11 +1372,16 @@ impl Home {
             1 => note.push("1 tool call".into()),
             n => note.push(format!("{n} tool calls")),
         }
-        Some(progress(&format!("{word}…"), &note.join(" · "), frame))
+        let word = format!("{word}…");
+        let used = wide(&word) + note.iter().map(|n| wide(n) + 3).sum::<usize>() + 3;
+        note.extend(
+            monitor::turn_says(&live.calls, reading, now, width.saturating_sub(used)).map(|p| monitor::plain(&p)),
+        );
+        Some(progress(&word, &note.join(" · "), frame(&live.calls, &[])))
     }
 
     fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
-        self.tall = Map::fits(f.area());
+        self.tall = band::fits(f.area());
         // The chat that was chosen, which may be further up than the one the
         // next line goes to.
         let open = self
@@ -1427,7 +1405,7 @@ impl Home {
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         // In a very low window the text goes first.
-        let working = self.working(millis).filter(|_| area.height > height + 5);
+        let working = self.working(millis, width).filter(|_| area.height > height + 5);
         let busy = u16::from(working.is_some());
         let ask_height = (asked.len() as u16).min(area.height.saturating_sub(height + 4 + busy));
         let [text, ask, work, input, foot] = Layout::vertical([
@@ -1515,7 +1493,7 @@ impl Home {
         let mode = mode::name(self.mode.as_deref());
         let mode = Line::from(vec![
             Span::raw(" "),
-            if mode == mode::AUTO {
+            if mode == config::AUTO {
                 mode.to_string().yellow()
             } else {
                 mode.to_string().cyan()
@@ -1568,7 +1546,7 @@ fn send(store: &Store, t: Target, text: String) -> Way {
     let (tx, rx) = mpsc::channel();
     let root = store.root.clone();
     std::thread::spawn(move || {
-        let sent = Ctx::new(Store { root }).and_then(|ctx| headless::submit(&ctx, t, &text));
+        let sent = Ctx::new(Store { root }).and_then(|ctx| submit::submit(&ctx, t, &text));
         let _ = tx.send((text, sent));
     });
     rx
@@ -1580,7 +1558,7 @@ fn close(store: &Store, id: u32) -> JoinHandle<()> {
     let root = store.root.clone();
     std::thread::spawn(move || {
         if let Ok(ctx) = Ctx::new(Store { root }) {
-            headless::ask_close(&ctx, id);
+            submit::ask_close(&ctx, id);
         }
     })
 }
@@ -1614,8 +1592,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     };
     home.app.follow = true;
     home.app.accordion = true;
-    home.map.on = map::is_on(&ctx.store);
-    home.stats.set_open(stats_box::is_open(&ctx.store));
+    home.map.on = band::has_map(&ctx.store);
+    home.stats.set_open(band::has_stats(&ctx.store));
     home.editor.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut reader = Reader::default();
     reader.commands = true;
@@ -1623,9 +1601,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut loaded: Option<Instant> = None;
     let mut way: Option<Way> = None;
     let mut closing: Option<JoinHandle<()>> = None;
-    let mut heard = headless::last_told(&ctx.store).map(|t| t.0);
+    let mut heard = home_pane::last_told(&ctx.store).map(|t| t.0);
     // A pane that starts over goes on with the start it finds.
-    let start = || headless::started(&ctx.store).map(|s| s.at);
+    let start = || target::started(&ctx.store).map(|s| s.at);
     let mut began = start();
     loop {
         let at = start();
@@ -1636,8 +1614,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             (told, loaded) = (home.target, None);
         }
         // Before the target, which a close writes first.
-        let news = headless::last_told(&ctx.store).filter(|t| Some(&t.0) != heard.as_ref());
-        let now = headless::target(&ctx.store);
+        let news = home_pane::last_told(&ctx.store).filter(|t| Some(&t.0) != heard.as_ref());
+        let now = target::target(&ctx.store);
         let moved = now != told;
         // Chosen here: it is in its place already.
         let here = now == home.target;
@@ -1652,6 +1630,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         } else {
             home.poll(false);
         }
+        home.readings = monitor::load(&ctx.store);
         if moved
             && !here
             && let Some(t) = now
@@ -1715,10 +1694,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     // The left pane follows; a stay is for the chat shown.
                     match home.aim() {
                         t @ Target::Chat(id) => ctx.store.opened(id).and_then(|()| {
-                            if headless::target(&ctx.store) == Some(t) {
+                            if target::target(&ctx.store) == Some(t) {
                                 Ok(())
                             } else {
-                                headless::set_target(&ctx.store, t)
+                                target::set_target(&ctx.store, t)
                             }
                         }),
                         Target::New { .. } => Ok(()),
@@ -1739,7 +1718,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     home.mode = ctx.launch_settings()?.permission_mode;
                     Ok(())
                 }),
-                Act::Map => map::toggle(&ctx.store).map(|_| home.follow_band(&ctx.store)),
+                Act::Map => band::toggle_map(&ctx.store).map(|_| home.follow_band(&ctx.store)),
                 Act::Close(id) => {
                     if closing.as_ref().is_none_or(JoinHandle::is_finished) {
                         closing = Some(close(&ctx.store, id));
@@ -1752,7 +1731,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
             // Shown in its own screen, or not at all: the input stays with
             // the target both panes know.
-            if chosen.is_some_and(|id| headless::target(&ctx.store) != Some(Target::Chat(id))) {
+            if chosen.is_some_and(|id| target::target(&ctx.store) != Some(Target::Chat(id))) {
                 home.target = told;
             }
         }
@@ -1765,6 +1744,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::turn;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1773,7 +1753,7 @@ mod tests {
         let store = Store::init(dir.path()).unwrap();
         store.create(None, "Parsers", "about parsers").unwrap();
         let n = store.start(1, "S", "claude", None).unwrap();
-        let base = Rc::new(timeline::turns(&n, Vec::new()));
+        let base = Rc::new(turn::turns(&n, Vec::new()));
         let doing = if live.busy { Doing::Running } else { Doing::Waiting };
         let mut h = Home {
             editor: Editor::new("", "claude", false),
@@ -1857,15 +1837,16 @@ mod tests {
 
     #[test]
     fn background_jobs_have_a_moving_line_and_come_after_asks_and_turns() {
-        let job = |name: &str, since| drive::Job {
+        let job = |name: &str, since| driver::Job {
             name: name.into(),
             since,
+            shell: true,
         };
         let (mut h, _d) = home(Live {
             jobs: vec![job("Run the tests", 1_000)],
             ..Live::default()
         });
-        let at = |h: &Home, ms: u128| h.working(1_000_000 + ms).unwrap();
+        let at = |h: &Home, ms: u128| h.working(1_000_000 + ms, 100).unwrap();
         assert_eq!(
             at(&h, 250_000).to_string().chars().skip(2).collect::<String>(),
             "In background: Run the tests · 4m 10s"
@@ -1905,7 +1886,7 @@ mod tests {
         };
         let (mut h, _d) = home(live);
         let start = u128::from(crate::clock::parse(since).unwrap()) * 1000;
-        let at = |h: &Home, ms: u128| h.working(start + ms).unwrap();
+        let at = |h: &Home, ms: u128| h.working(start + ms, 100).unwrap();
         let line = at(&h, 65_000).to_string();
         assert!(line.ends_with("… 1m 05s · 2 tool calls"), "{line}");
         // The star moves, the light too, the word stays.
@@ -1924,11 +1905,35 @@ mod tests {
             .expect("the line");
         assert!(rows[row + 1].starts_with('╭'), "{s}");
 
+        // What moves now is at its end, and with nothing moving it rests.
+        let mut now = monitor::Reading {
+            sent: 41_000,
+            received: 840,
+            ..Default::default()
+        };
+        h.readings.insert(1, now.clone());
+        let line = at(&h, 65_000).to_string();
+        assert!(line.ends_with("· model  ↑ 41 KB  ↓ 840 B/s"), "{line}");
+        assert_ne!(at(&h, 65_000), at(&h, 65_100));
+        now.still = 14_000;
+        h.readings.insert(1, now);
+        assert!(at(&h, 65_000).to_string().ends_with(" · model  quiet 14 s"));
+        assert_eq!(at(&h, 65_000), at(&h, 65_100));
+        let live = h.known.get_mut(&1).unwrap().live.as_mut().unwrap();
+        live.calls = vec![driver::Call {
+            id: "a".into(),
+            name: format!("Bash: {}", "long ".repeat(20)),
+            since: (start / 1000) as u64,
+        }];
+        let line = at(&h, 65_000);
+        assert!(line.to_string().ends_with("… · 1m 05s · idle"), "{line}");
+        assert!(line.width() <= 100);
+
         let k = h.known.get_mut(&1).unwrap().live.as_mut().unwrap();
         k.busy = false;
-        assert_eq!(h.working(start), None);
+        assert_eq!(h.working(start, 100), None);
         h.sending = true;
-        assert!(h.working(start).unwrap().to_string().contains("Sending…"));
+        assert!(h.working(start, 100).unwrap().to_string().contains("Sending…"));
         assert_eq!(
             [
                 crate::clock::lasted(9),
@@ -1966,7 +1971,7 @@ mod tests {
         assert_eq!(shape(vec![t("T1", 2), t("T6", 1)], 3), [2, 3]);
         assert_eq!(shape(vec![t("T1", 2), t("T6", 4)], 3), [2, 4]);
         let mut asked = live(3);
-        asked.turn.as_mut().unwrap().prompt = crate::harness::handoff_prompt(std::path::Path::new("/h"));
+        asked.turn.as_mut().unwrap().prompt = crate::prompt::handoff_prompt(std::path::Path::new("/h"));
         assert_eq!(
             overlay(n, &Rc::new(vec![t("T1", 2)]), &asked).len(),
             1,
@@ -2168,7 +2173,7 @@ mod tests {
 
     #[test]
     fn questions_are_answered_one_after_the_other() {
-        let q = |t: &str| drive::Question {
+        let q = |t: &str| driver::Question {
             text: t.into(),
             options: vec![("Tea".into(), "hot".into()), ("Coffee".into(), "strong".into())],
         };
@@ -2391,7 +2396,7 @@ mod tests {
 
     #[test]
     fn an_older_chats_question_can_be_answered_by_typing() {
-        let q = drive::Question {
+        let q = driver::Question {
             text: "Drink?".into(),
             options: Vec::new(),
         };
@@ -2648,7 +2653,7 @@ mod tests {
         let q = |t: &str| Ask {
             id: "R".into(),
             title: "a question".into(),
-            questions: vec![drive::Question {
+            questions: vec![driver::Question {
                 text: t.into(),
                 options: vec![("Tea".into(), "hot".into())],
             }],
@@ -2837,7 +2842,7 @@ mod tests {
         let store = Store {
             root: d.path().to_path_buf(),
         };
-        assert!(map::toggle(&store).unwrap() && map::is_on(&store));
+        assert!(band::toggle_map(&store).unwrap() && band::has_map(&store));
         h.follow_band(&store);
         // Hidden by a start, a chat is still on the map; a click brings it in.
         h.begin();
@@ -2871,7 +2876,7 @@ mod tests {
         );
         assert_eq!(click(&mut h, 5, y), Act::Aim(3), "the heading aims at the latest");
         assert!(!screen(&mut h).contains("MAP"), "too low");
-        assert!(!map::toggle(&store).unwrap() && !map::is_on(&store));
+        assert!(!band::toggle_map(&store).unwrap() && !band::has_map(&store));
         h.follow_band(&store);
         assert!(!tall(&mut h)[0].contains("MAP"));
     }
@@ -2909,8 +2914,8 @@ mod tests {
             };
             h.mouse(event, Instant::now())
         };
-        map::toggle(&store).unwrap();
-        stats_box::toggle(&store).unwrap();
+        band::toggle_map(&store).unwrap();
+        band::toggle_stats(&store).unwrap();
         lines(&mut h, 29);
         h.follow_band(&store);
         assert!(h.status.contains("when the window is higher"), "{}", h.status);
@@ -2927,7 +2932,7 @@ mod tests {
         let s = lines(&mut h, 40);
         let y = s.iter().position(|l| l.trim_end().ends_with('✕')).unwrap() as u16;
         assert!(y >= 12 && h.cross(68, y).is_some(), "{s:#?}");
-        stats_box::toggle(&store).unwrap();
+        band::toggle_stats(&store).unwrap();
         h.follow_band(&store);
         let s = lines(&mut h, 40);
         assert!(s[0].contains("MAP") && !s.concat().contains("STATISTICS"), "{s:#?}");
@@ -2955,12 +2960,12 @@ mod tests {
         fs::write(store.get(3).unwrap().file(crate::nitty::WROTE), (at - 1).to_string()).unwrap();
         fs::write(store.get(1).unwrap().file(crate::nitty::WROTE), (at - 1).to_string()).unwrap();
         assert_eq!(
-            h.since(&headless::Start {
+            h.since(&target::Start {
                 at,
                 chosen: BTreeSet::new()
             }),
             [2].into()
         );
-        assert_eq!(h.since(&headless::Start { at, chosen: [1].into() }), [1, 2].into());
+        assert_eq!(h.since(&target::Start { at, chosen: [1].into() }), [1, 2].into());
     }
 }

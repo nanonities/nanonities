@@ -12,7 +12,7 @@
 //! for as long as it waits: a file nobody locks is left over from a killed
 //! process, and is not shown.
 
-use crate::nitty::Store;
+use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions, TryLockError};

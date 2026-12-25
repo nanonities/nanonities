@@ -14,11 +14,12 @@
 //! a lasting approval covers it (`approve.rs`).
 
 use crate::approve::Approvals;
+use crate::config;
+use crate::driver::{Answer, Ask, Call, Driver, Event, Job};
+use crate::entry::Entry;
 use crate::harness::Harness;
-use crate::mode;
 use crate::nitty::{Nitty, RESUMED, WAITING};
-use crate::run::Ctx;
-use crate::thread::Entry;
+use crate::store::Store;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -48,154 +49,12 @@ const WAKES: Duration = Duration::from_secs(1);
 /// How long a harness told to stop may take before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
-/// One harness, headless: its flags, and its protocol as lines on stdin and
-/// stdout. No I/O here. Every `Vec<String>` is lines for its stdin.
-pub trait Driver {
-    /// The headless command, from the one for its own screen without the
-    /// first message. `known`: the session has a transcript already.
-    fn argv(&self, argv: Vec<String>, known: bool) -> Vec<String>;
-    /// Sent when the process has started. No line of the user goes before
-    /// the driver has read an [`Event::Ready`].
-    fn hello(&mut self) -> Vec<String>;
-    /// Why a line cannot go to the headless harness (a slash command that
-    /// needs its own screen), told to the user.
-    fn refuse(&self, line: &str) -> Option<String>;
-    /// A line of the user; never called while a turn runs.
-    fn line(&mut self, text: &str) -> Vec<String>;
-    /// Ends the running turn, not the session.
-    fn interrupt(&mut self) -> Vec<String>;
-    /// The user's answer to an ask.
-    fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String>;
-    /// Changes what it asks for (claude's permission mode), in the middle of
-    /// a turn too. Nothing for a harness without modes.
-    fn mode(&mut self, _mode: &str) -> Vec<String> {
-        Vec::new()
-    }
-    /// One line of its stdout: what happened, and what to send back at once.
-    fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>);
-}
-
-/// `/name` of a slash command, not of a path. The same for every harness so
-/// far; which ones run is for its driver to say.
-pub fn command(line: &str) -> Option<&str> {
-    let name = line.trim_start().strip_prefix('/')?.split_whitespace().next()?;
-    name.chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
-        .then_some(name)
-}
-
 /// The driver of a harness, if n8s can drive it headless.
 pub fn driver(h: Harness) -> Option<Box<dyn Driver>> {
     match h {
         Harness::Claude => Some(Box::new(crate::drive_claude::Claude::default())),
         Harness::Pi => Some(Box::new(crate::drive_pi::Pi::default())),
     }
-}
-
-// Few at a time, and never kept.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    /// It takes lines now.
-    Ready,
-    /// A turn began: the last line has arrived, or the harness goes on by
-    /// itself.
-    Began,
-    /// The last line did not get into the session, and why. It is kept,
-    /// and sent again with the user's next one.
-    Rejected(String),
-    /// More of the text being written.
-    Text(String),
-    /// That text, whole: it replaces the pieces.
-    Said(String),
-    /// A tool call, folded to one line.
-    Tool(String),
-    /// It waits for the user's answer.
-    Ask(Ask),
-    /// To be told to the user.
-    Note(String),
-    /// The jobs that run in the background now, all of them.
-    Jobs(Vec<Job>),
-    /// The ask with this id needs no answer any more.
-    Unasked(String),
-    Ended {
-        /// The user cut it.
-        cut: bool,
-        error: Option<String>,
-    },
-}
-
-/// A question the harness cannot go on without: a permission, or a question
-/// of the model.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Ask {
-    pub id: String,
-    /// One line: `Bash: Run the tests`.
-    pub title: String,
-    /// What the chat wants, in plain words: `run a command`, `edit /a/b`.
-    /// Empty when only the title says it.
-    #[serde(default)]
-    pub wants: String,
-    /// The model's own description, which nothing checks.
-    #[serde(default)]
-    pub about: String,
-    /// What `wants` leaves out of the call, to be shown on one line; it may
-    /// hold line breaks. Unused when `wants` is empty.
-    #[serde(default)]
-    pub short: String,
-    /// All that would be done: the command, the edit, the plan.
-    #[serde(default)]
-    pub detail: String,
-    /// The shell command it would run, if it is one.
-    #[serde(default)]
-    pub command: Option<String>,
-    /// The command may be approved for good, if its text allows it.
-    #[serde(default)]
-    pub lasting: bool,
-    /// A choice of the user's own, as a question is (a plan): never answered
-    /// for them.
-    #[serde(default)]
-    pub personal: bool,
-    /// The kinds of command a lasting approval would cover; it is not
-    /// offered without. This and the next three are for `Approvals::mark`.
-    #[serde(default)]
-    pub kinds: Vec<String>,
-    /// Those of them that were not approved yet when it came.
-    #[serde(default)]
-    pub new_kinds: Vec<String>,
-    /// The part that cannot be approved for good, and why.
-    #[serde(default)]
-    pub no_kind: Option<String>,
-    /// Why it is asked whatever was approved: `git push`.
-    #[serde(default)]
-    pub always_asked: Option<String>,
-    /// When it came: the oldest is shown first.
-    #[serde(default)]
-    pub at: String,
-    /// The model's questions. Empty for a permission.
-    #[serde(default)]
-    pub questions: Vec<Question>,
-    /// The driver's own data, given back to it with the answer.
-    #[serde(default)]
-    pub data: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Question {
-    pub text: String,
-    /// Each option: its label and what it means.
-    #[serde(default)]
-    pub options: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Answer {
-    /// This time only.
-    Allow,
-    Deny,
-    /// One reply for each question.
-    Replies(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -225,31 +84,6 @@ pub struct LiveTurn {
     pub entries: Vec<Entry>,
 }
 
-/// A job of the harness that goes on without a turn.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Job {
-    /// What it does, on one line.
-    pub name: String,
-    /// When it started, in seconds since the epoch.
-    pub since: u64,
-}
-
-/// The oldest of `jobs`: its name, how many more there are (` +2`, or
-/// nothing), and how long it has run (`4m 10s`). None without jobs.
-pub fn jobs_say(jobs: &[Job], now: u64) -> Option<(String, String, String)> {
-    let first = jobs.iter().min_by_key(|j| j.since)?;
-    let more = if jobs.len() > 1 {
-        format!(" +{}", jobs.len() - 1)
-    } else {
-        String::new()
-    };
-    Some((
-        first.name.clone(),
-        more,
-        crate::clock::lasted(now.saturating_sub(first.since)),
-    ))
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     pub busy: bool,
@@ -262,6 +96,13 @@ pub struct Live {
     /// What runs in the background, during a turn and after it.
     #[serde(default)]
     pub jobs: Vec<Job>,
+    /// The tool calls of the turn that run now. A subagent's own are not
+    /// among them: the call that started it is.
+    #[serde(default)]
+    pub calls: Vec<Call>,
+    /// The harness's process; 0 from an older build.
+    #[serde(default)]
+    pub harness: u32,
     /// What it asks is answered with a yes until the turn ends.
     #[serde(default)]
     pub auto: bool,
@@ -433,6 +274,8 @@ impl Session {
         self.live.busy = false;
         self.live.auto = false;
         self.live.asks.clear();
+        // A turn that was cut gives no results.
+        self.live.calls.clear();
     }
 
     /// What happened; what to send back for it.
@@ -471,6 +314,13 @@ impl Session {
             }
             Event::Said(t) => self.entry(Entry::Assistant(t), false),
             Event::Tool(t) => self.entry(Entry::Tool(t), false),
+            Event::Started(id, name) => {
+                if self.live.calls.iter().all(|c| c.id != id) {
+                    let since = crate::clock::seconds();
+                    self.live.calls.push(Call { id, name, since });
+                }
+            }
+            Event::Finished(id) => self.live.calls.retain(|c| c.id != id),
             Event::Ask(mut a) => {
                 a.at = crate::clock::now_ms();
                 self.approvals.refresh();
@@ -518,6 +368,10 @@ impl Session {
             Request::Answer { id, answer } => {
                 if let Some(i) = self.live.asks.iter().position(|a| a.id == id) {
                     let ask = self.live.asks.remove(i);
+                    // It runs from now on: the wait was the user's.
+                    if let Some(c) = self.live.calls.iter_mut().find(|c| c.id == ask.call) {
+                        c.since = crate::clock::seconds();
+                    }
                     return self.driver.answer(&ask, &answer);
                 }
             }
@@ -528,7 +382,7 @@ impl Session {
                 return self.sweep();
             }
             // Never out of n8s's sight: without the hook, pushes would run unasked.
-            Request::Mode(m) if self.live.gated || m == mode::OFF => return self.driver.mode(&m),
+            Request::Mode(m) if self.live.gated || m == config::OFF => return self.driver.mode(&m),
             Request::Mode(_) | Request::Interrupt | Request::Stop => {}
         }
         Vec::new()
@@ -538,6 +392,7 @@ impl Session {
     fn ended(&mut self, why: Option<String>) {
         self.over();
         self.jobs_over();
+        self.live.harness = 0;
         if let Some(l) = self.unseen.take() {
             self.live.queue.push_front(l);
         }
@@ -633,22 +488,24 @@ fn stop(child: &mut Child, busy: bool) {
     }
 }
 
-pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
-    let n = ctx.store.get(id)?;
+pub fn run(
+    store: &Store,
+    id: u32,
+    mut argv: Vec<String>,
+    permission_mode: impl FnOnce() -> Result<Option<String>>,
+) -> Result<()> {
+    let n = store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
     let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
     let mut s = Session::new(
         driver(harness).with_context(|| format!("no headless driver for chat {id}"))?,
-        Approvals::new(&ctx.store),
+        Approvals::new(store),
     );
-    s.live.gated = harness == Harness::Claude && crate::shift::gated(&argv);
+    s.live.gated = harness == Harness::Claude && crate::hooks::gated(&argv);
     if harness == Harness::Claude {
         // alt+m may have come since the command was made; from here on, with
         // the lock held, it tells this process.
-        let mode = ctx
-            .launch_settings()?
-            .permission_mode
-            .filter(|m| s.live.gated || m != mode::AUTO);
+        let mode = permission_mode()?.filter(|m| s.live.gated || m != config::AUTO);
         crate::drive_claude::set_mode(&mut argv, mode.as_deref());
     }
     println!("chat {id} runs headless: its conversation is in the timeline.");
@@ -658,6 +515,7 @@ pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
             return leave(s, &n.dir, Some(format!("{e:#}")));
         }
     };
+    s.live.harness = child.id();
     let mut to = child.stdin.take();
     let out = lines_of(child.stdout.take().context("stdout")?);
     let err = lines_of(child.stderr.take().context("stderr")?);
@@ -744,7 +602,8 @@ fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nitty::Store;
+    use crate::driver::Question;
+    use crate::store::Store;
 
     /// Says what it is told, one event per line: `ready`, `said x`, `end`.
     #[derive(Default)]
@@ -780,6 +639,12 @@ mod tests {
                 ("text", t) => Event::Text(t.into()),
                 ("said", t) => Event::Said(t.into()),
                 ("tool", t) => Event::Tool(t.into()),
+                // `start 1 Bash: ls`, `finish 1`.
+                ("start", t) => {
+                    let (id, name) = t.split_once(' ').unwrap();
+                    Event::Started(id.into(), name.into())
+                }
+                ("finish", id) => Event::Finished(id.into()),
                 // `ask 7 cargo test`; without a command, a question.
                 ("ask", what) => {
                     let (id, command) = what
@@ -805,6 +670,7 @@ mod tests {
                         .map(|j| Job {
                             name: j.into(),
                             since: 5,
+                            shell: true,
                         })
                         .collect(),
                 ),
@@ -869,14 +735,18 @@ mod tests {
     }
 
     #[test]
-    fn a_state_of_an_older_build_has_no_jobs() {
+    fn a_state_of_an_older_build_has_no_jobs_and_no_calls() {
         let mut v = serde_json::to_value(Live {
             note: "x".into(),
             jobs: vec![Job::default()],
+            calls: vec![Call::default()],
+            harness: 7,
             ..Live::default()
         })
         .unwrap();
-        v.as_object_mut().unwrap().remove("jobs").unwrap();
+        for new in ["jobs", "calls", "harness"] {
+            v.as_object_mut().unwrap().remove(new).unwrap();
+        }
         assert_eq!(
             serde_json::from_value::<Live>(v).unwrap(),
             Live {
@@ -887,29 +757,54 @@ mod tests {
     }
 
     #[test]
-    fn jobs_are_named_by_the_oldest() {
-        let job = |name: &str, since| Job {
-            name: name.into(),
-            since,
-        };
-        assert_eq!(jobs_say(&[], 9), None);
-        assert_eq!(
-            jobs_say(&[job("b", 20), job("a", 10)], 260),
-            Some(("a".into(), " +1".into(), "4m 10s".into()))
-        );
+    fn calls_run_from_their_start_to_their_result() {
+        let mut s = session();
+        let ids = |s: &Session| s.live.calls.iter().map(|c| c.id.clone()).collect::<Vec<_>>().join(" ");
+        for l in [
+            "ready",
+            "began",
+            "start 1 Bash: a",
+            "start 2 Bash: b",
+            "start 1 Bash: a",
+        ] {
+            s.read(l);
+        }
+        assert_eq!(ids(&s), "1 2");
+        assert_eq!(s.live.calls[0].name, "Bash: a");
+        assert!(s.live.calls[0].since > 0);
+        // In any order, and one that is not known changes nothing.
+        s.read("finish 1");
+        s.read("finish 9");
+        assert_eq!(ids(&s), "2");
+        // A call that waited for the user counts from the answer.
+        s.live.calls[0].since = 5;
+        s.read("ask 7");
+        s.live.asks[0].call = "2".into();
+        s.request(Request::Answer {
+            id: "7".into(),
+            answer: Answer::Allow,
+        });
+        assert!(s.live.calls[0].since > 5);
+        // The end of the turn ends what had no result.
+        s.read("end cut");
+        assert_eq!(ids(&s), "");
+        s.read("began");
+        s.read("start 3 Bash: c");
+        s.ended(None);
+        assert_eq!(ids(&s), "");
     }
 
     #[test]
     fn only_a_gated_session_goes_into_auto_mode() {
         let mut s = session();
         let mode = |m: &str| Request::Mode(m.into());
-        assert!(s.request(mode(mode::AUTO)).is_empty());
-        assert_eq!(s.request(mode(mode::OFF)), ["MODE default"], "off is always safe");
+        assert!(s.request(mode(config::AUTO)).is_empty());
+        assert_eq!(s.request(mode(config::OFF)), ["MODE default"], "off is always safe");
         s.live.gated = true;
-        assert_eq!(s.request(mode(mode::AUTO)), ["MODE auto"]);
+        assert_eq!(s.request(mode(config::AUTO)), ["MODE auto"]);
         s.read("began");
         assert_eq!(
-            s.request(mode(mode::OFF)),
+            s.request(mode(config::OFF)),
             ["MODE default"],
             "in the middle of a turn too"
         );
