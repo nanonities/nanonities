@@ -6,6 +6,7 @@
 //! session, it shows a card with a prompt (see `pane.rs`).
 
 use crate::config::{self, CONFIG_ENV, Layer, Settings};
+use crate::create;
 use crate::harness::{self, Harness, Launch, Spec};
 use crate::nitty::{ASKING, Nitty, RESUMED, RETURN, State, Store, WAITING};
 use crate::shift;
@@ -179,7 +180,7 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
             if n.ancestors.is_empty() {
                 crate::topics::sync(&ctx.store, &ctx.store.all()?, settings.join_above).ok();
             }
-            let mut first = ctx.store.first_message(&n);
+            let mut first = create::first_message(&ctx.store, &n);
             if let Some(m) = message {
                 first = format!("{first}\n\n{m}");
             }

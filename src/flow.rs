@@ -202,6 +202,7 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::create;
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -239,15 +240,15 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
         store.create(None, "elsewhere", "").unwrap();
-        let two = store
-            .create_from(
-                Some(2),
-                "two",
-                "New subject, from nitty 1 \"one\".\nParent: /p\n\ntwo",
-                Some(1),
-            )
-            .unwrap();
-        let three = store.create_from(None, "three", "three", Some(two.id)).unwrap();
+        let two = create::create_from(
+            &store,
+            Some(2),
+            "two",
+            "New subject, from nitty 1 \"one\".\nParent: /p\n\ntwo",
+            Some(1),
+        )
+        .unwrap();
+        let three = create::create_from(&store, None, "three", "three", Some(two.id)).unwrap();
         let f = Flows::new(&store.all().unwrap());
         assert_eq!([1, 2, 3, 4].map(|id| f.of(id)), [1, 2, 1, 1]);
         assert_eq!((f.latest(1), f.latest(2)), (three.id, 2));
@@ -268,11 +269,11 @@ mod tests {
     fn a_chat_an_older_n8s_marked_apart_is_in_the_same_conversation() {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
-        let mut two = store.create_from(None, "two", "two", Some(1)).unwrap();
+        let mut two = create::create_from(&store, None, "two", "two", Some(1)).unwrap();
         two.meta.apart = true;
         store.save(&two).unwrap();
         assert!(store.get(2).unwrap().meta.apart, "the file can still be read");
-        store.create_from(None, "three", "three", Some(2)).unwrap();
+        create::create_from(&store, None, "three", "three", Some(2)).unwrap();
         let f = Flows::new(&store.all().unwrap());
         assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 1, 1]);
         assert_eq!(
@@ -288,9 +289,7 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "first", "word ".repeat(400).trim()).unwrap();
         for i in 2..=40 {
-            store
-                .create_from(None, &format!("chat {i}"), &"word ".repeat(400), Some(i - 1))
-                .unwrap();
+            create::create_from(&store, None, &format!("chat {i}"), &"word ".repeat(400), Some(i - 1)).unwrap();
         }
         let n = store.get(40).unwrap();
         let s = summary(&store, &n);

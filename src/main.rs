@@ -2,6 +2,7 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use nanonities::classify::Verdict;
 use nanonities::config::Layer;
+use nanonities::create;
 use nanonities::nitty::{RETURN, State, Store};
 use nanonities::run::{self, Closed, Ctx, Opened};
 use nanonities::shift;
@@ -300,7 +301,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Continue { id, title } => {
-            let n = Store::find(&cwd)?.continue_from(id, title.as_deref())?;
+            let n = create::continue_from(&Store::find(&cwd)?, id, title.as_deref())?;
             println!("{} {}", n.id, n.meta.title);
         }
         Cmd::Move { id, parent } => {

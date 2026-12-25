@@ -10,6 +10,7 @@
 //! of the user's starts a new turn and removes it.
 
 use crate::config::{Layer, Settings};
+use crate::create;
 use crate::nitty::{NITTY, Nitty, State, Store, WAITING};
 use crate::run::{self, Ctx};
 use crate::shift::{HANDOFF, HANDOFF_WAIT, SHIFT};
@@ -253,9 +254,7 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
     let shown = run::is_shown(ctx, id)?;
     // First: a child that fails to start is not tried again and again.
     fs::remove_file(n.file(RELAY))?;
-    let child = ctx
-        .store
-        .create_kind(Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
+    let child = create::create_kind(&ctx.store, Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
     run::open(
         ctx,
         child.id,
@@ -433,7 +432,7 @@ mod tests {
             s.contains(&format!("Its worktree is {}: go on there", tree.display())),
             "{s}"
         );
-        let child = store.create_from(Some(1), "a build", &s, Some(1)).unwrap();
+        let child = create::create_from(&store, Some(1), "a build", &s, Some(1)).unwrap();
         assert_eq!(crate::prompt::prompt_of(&child), "The tests.");
         // Not named, or not there: the one with the chat's id, if any.
         assert_eq!(worktree(&store, &n, "Worktree: /not/there"), None);

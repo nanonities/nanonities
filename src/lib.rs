@@ -6,6 +6,7 @@ pub mod clock;
 pub mod closing;
 pub mod compose;
 pub mod config;
+pub mod create;
 pub mod drive;
 pub mod drive_claude;
 pub mod drive_pi;

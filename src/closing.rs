@@ -7,6 +7,7 @@
 //! and opens a reply seeded with the return.
 
 use crate::config::Layer;
+use crate::create;
 use crate::nitty::{Nitty, RETURN, State, Store, WAITING};
 use crate::run::{self, Ctx};
 use crate::text::section;
@@ -70,7 +71,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     // Not told: the conversation goes on in the build.
     run::end(ctx, id)?;
     let title = crate::text::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
-    let child = ctx.store.create_kind(Some(id), &title, &seed, Some(id), &kind)?;
+    let child = create::create_kind(&ctx.store, Some(id), &title, &seed, Some(id), &kind)?;
     run::open(
         ctx,
         child.id,

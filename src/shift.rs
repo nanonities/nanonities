@@ -20,6 +20,7 @@
 
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
+use crate::create;
 use crate::nitty::{AGENTS, ASKING, NITTY, Nitty, Store, WAITING, without_header};
 use crate::notice;
 use crate::run::{self, Ctx};
@@ -522,9 +523,7 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
         crate::prompt::LINE,
         message.trim()
     );
-    let child = ctx
-        .store
-        .create_kind(Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
+    let child = create::create_kind(&ctx.store, Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
     let layer = crate::config::Layer {
         harness: n.meta.harness.clone(),
@@ -857,7 +856,7 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Res
         if note.is_empty() { "" } else { "\n" },
     );
     let parent = placement(ctx, n, about);
-    Ok(ctx.store.create_from(parent, &title_of(about), &seed, Some(n.id))?.id)
+    Ok(create::create_from(&ctx.store, parent, &title_of(about), &seed, Some(n.id))?.id)
 }
 
 /// The parent of a new subject: the most similar nitty anywhere in the tree,

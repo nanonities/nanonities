@@ -7,6 +7,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::config::Layer;
+use nanonities::create;
 use nanonities::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::{run, shift};
 use std::fs;
@@ -906,10 +907,8 @@ fn the_summary_of_earlier_chats_is_not_the_subject() {
     let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
     store.create(None, "Pasta recipes for dinner", dinner).unwrap();
     let seed = "New subject, from nitty 1 \"Pasta recipes for dinner\".\nParent: /p\n\nhow does the parser recover from a missing semicolon";
-    let n = store
-        .create_from(None, "Rust parser error recovery", seed, Some(1))
-        .unwrap();
-    let first = store.first_message(&n);
+    let n = create::create_from(store, None, "Rust parser error recovery", seed, Some(1)).unwrap();
+    let first = create::first_message(store, &n);
     assert!(first.contains(dinner), "{first}");
     let judge = |line: &str| {
         shift::judge(

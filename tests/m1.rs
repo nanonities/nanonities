@@ -5,6 +5,7 @@ mod common;
 
 use common::{args, args_file, wait_for};
 use nanonities::config::Layer;
+use nanonities::create;
 use nanonities::nitty::{RETURN, State};
 use nanonities::run::{self, Closed, Opened};
 use std::fs;
@@ -49,7 +50,7 @@ fn three_in_parallel_close_continue_reopen() {
     assert!(!ctx.tmux.live().unwrap().contains_key(&1));
 
     // A new one continues from it.
-    let next = store.continue_from(1, None).unwrap();
+    let next = create::continue_from(store, 1, None).unwrap();
     assert_eq!((next.id, next.parent()), (4, Some(1)));
     run::open(ctx, 4, Layer::default()).unwrap();
     wait_for("the continuation", || !args(store, 4).is_empty());

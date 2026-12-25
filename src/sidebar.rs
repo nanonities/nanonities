@@ -10,6 +10,7 @@
 //! panes. The title bar and the selected row light up only while this pane
 //! has the keyboard: otherwise moving here changes nothing visible.
 
+use crate::create;
 use crate::drive::Job;
 use crate::headless::{self, CONFIRM, Told};
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
@@ -1290,7 +1291,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         Action::Search => app.start_search(ctx.store.docs()?),
         Action::Close(id) => app.status = headless::ask_close(ctx, id).says(),
         Action::Continue(id) => {
-            let n = ctx.store.continue_from(id, None)?;
+            let n = create::continue_from(&ctx.store, id, None)?;
             app.cursor = Some(n.id);
             run::show(ctx, n.id, true)?;
         }

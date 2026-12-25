@@ -1122,6 +1122,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::create;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1433,7 +1434,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         for from in [None, Some(1), Some(2)] {
-            store.create_from(None, "t", "t", from).unwrap();
+            create::create_from(&store, None, "t", "t", from).unwrap();
         }
         let turns = vec![
             (1, vec![turn("T1", "one", "ONE"), turn("T3", "one again", "AGAIN")]),
@@ -1648,7 +1649,7 @@ mod tests {
             .create(None, "t", "New subject, from nitty 1 \"x\".\nParent: /p\n\nthe line")
             .unwrap();
         let user = |t: &str| ("T".to_string(), Entry::User(t.to_string()));
-        let first = format!("{}\n\nand more", store.first_message(&n));
+        let first = format!("{}\n\nand more", create::first_message(&store, &n));
         let t = turns(
             &n,
             vec![
@@ -1663,15 +1664,15 @@ mod tests {
         );
         assert_eq!(t[0].entries, [Entry::Tool("n8s asked for the return".into())]);
         assert_eq!(turns(&n, Vec::new())[0].prompt, "the line");
-        let on = store
-            .create_from(
-                None,
-                "u",
-                "New subject, from nitty 1 \"t\".\nParent: /p\n\nthe line",
-                Some(1),
-            )
-            .unwrap();
-        let first = store.first_message(&on);
+        let on = create::create_from(
+            &store,
+            None,
+            "u",
+            "New subject, from nitty 1 \"t\".\nParent: /p\n\nthe line",
+            Some(1),
+        )
+        .unwrap();
+        let first = create::first_message(&store, &on);
         assert!(first.contains("  > the line\n"), "{first}");
         assert_eq!(
             clean(&on, &format!("{first}\n\nand more")),
@@ -1679,7 +1680,7 @@ mod tests {
             "what was written before is not shown"
         );
         let same = store.create(None, "short", "short").unwrap();
-        assert_eq!(clean(&same, &store.first_message(&same)), "short");
+        assert_eq!(clean(&same, &create::first_message(&store, &same)), "short");
     }
 
     #[test]
