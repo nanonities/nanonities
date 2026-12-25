@@ -6,4 +6,4 @@ When a discussion has settled something to build:
 3. `## Next` holds the task for a session that never saw this one: its first line is a short title, then what to build, where, and how to check it. That session does not read the topic's file whole: name the sections of it that the task needs. If one of the project's own kinds, a file `nanonities/kinds/<name>.md` other than `talk` and `task`, fits the task, add a line `Kind: <name>`.
 4. If the user answers with a change instead, go on with the discussion.
 
-When the user asks for work directly, do it in this session: read the project's `nanonities/kinds/task.md` first if it exists, and keep file reads and command output short.
+When the user asks for work directly, do it in this session: read the project's `nanonities/kinds/task.md` first if it exists.
