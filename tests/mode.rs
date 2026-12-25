@@ -6,7 +6,7 @@ mod common;
 
 use common::{args, lines, wait_for};
 use nanonities::nitty::WAITING;
-use nanonities::{headless, run};
+use nanonities::{drive, headless, run};
 use std::fs;
 
 #[test]
@@ -63,7 +63,7 @@ fn alt_m_switches_the_project_and_its_running_chats() {
     wait_for("the turn's end", || waiting(1));
     t.keys(&ws.sidebar, &["M-R"]).unwrap();
     wait_for("its own screen", || {
-        !headless::driven(&store.get(1).unwrap()) && !args(store, 1).contains(&"-p".into())
+        !drive::driven(&store.get(1).unwrap()) && !args(store, 1).contains(&"-p".into())
     });
     let says = nanonities::mode::toggle(ctx).unwrap();
     assert_eq!(says, "auto mode is off; at its next start: 1");

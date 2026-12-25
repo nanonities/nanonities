@@ -15,7 +15,9 @@
 //! move`). A local topic takes the title of its first nitty until renamed.
 
 use crate::classify;
-use crate::nitty::{AGENTS, Nitty, Store};
+use crate::embedding;
+use crate::nitty::{AGENTS, Nitty};
+use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -247,7 +249,7 @@ impl Topics {
         for t in kept.list.iter_mut().filter(|t| t.id.is_shared()) {
             t.title = None;
         }
-        crate::nitty::replace(&path(store), &toml::to_string(&kept)?)
+        crate::store::replace(&path(store), &toml::to_string(&kept)?)
     }
 
     /// The topic a top-level nitty belongs to.
@@ -388,7 +390,7 @@ impl Topics {
         };
         let path = store.root.join(agents_rel(topic));
         let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        crate::nitty::replace(&path, &with_title(&text, if title.is_empty() { name } else { title }))
+        crate::store::replace(&path, &with_title(&text, if title.is_empty() { name } else { title }))
     }
 }
 
@@ -422,7 +424,7 @@ pub fn share(store: &Store, number: u32, name: &str) -> Result<Id> {
         fs::create_dir_all(&to)?;
     }
     if !to.join(AGENTS).exists() {
-        crate::nitty::replace(&to.join(AGENTS), &with_title("", &title))?;
+        crate::store::replace(&to.join(AGENTS), &with_title("", &title))?;
     }
     topic.id = id.clone();
     topics.save(store)?;
@@ -451,7 +453,7 @@ pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
     // Read again: a chat may have moved to or from the top meanwhile.
     let tops = tops_of(&store.all()?);
     ch = Topics::load(store)?;
-    let score = |text: &str, texts: &[String]| classify::scores(text, texts).ok();
+    let score = |text: &str, texts: &[String]| embedding::scores(text, texts).ok();
     if ch.assign(&tops, above, &score) {
         ch.save(store)?;
     }

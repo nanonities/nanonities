@@ -8,8 +8,8 @@
 //! for the user is an extension's dialog. An abort does not close an open
 //! dialog, and would wait for it: n8s cancels it too.
 
-use crate::drive::{Answer, Ask, Driver, Event, Question, command};
-use crate::thread::fold;
+use crate::driver::{Answer, Ask, Driver, Event, Question, command};
+use crate::entry::fold;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};

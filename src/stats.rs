@@ -7,23 +7,9 @@
 //! sidebar writes both on its one-second reread.
 
 use crate::clock;
+use crate::rows::Row;
 use crate::usage::{Usage, tokens};
 use std::collections::BTreeMap;
-
-/// One nitty's numbers, as the sidebar gathered them.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Row {
-    pub live: bool,
-    pub open: bool,
-    /// Live, and its last reply asks the user something: its row has the
-    /// mark `◆`.
-    pub waiting: bool,
-    pub harness: Option<String>,
-    pub llm: Option<String>,
-    pub usage: Option<Usage>,
-    /// Its processes' memory in kB, while live; 0 when not known.
-    pub memory: u64,
-}
 
 /// The shown nitty's line: harness and model, context, turns, cache reads,
 /// and how long it has run or been idle. `now` in seconds since the epoch.

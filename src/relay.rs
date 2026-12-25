@@ -10,24 +10,18 @@
 //! of the user's starts a new turn and removes it.
 
 use crate::config::{Layer, Settings};
-use crate::nitty::{NITTY, Nitty, State, Store, WAITING};
-use crate::run::{self, Ctx};
-use crate::shift::{HANDOFF, HANDOFF_WAIT, SHIFT};
+use crate::create;
+use crate::ctx::Ctx;
+use crate::held::{ASKED, HANDOFF, HANDOFF_WAIT, RELAY, SHIFT, STOPPED, state};
+use crate::nitty::{NITTY, Nitty, State, WAITING};
+use crate::run;
+use crate::store::Store;
 use crate::usage::Usage;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
-pub const RELAY: &str = "relay";
-/// The handoff was asked for.
-const ASKED: &str = "asked";
-/// Past the second limit: tools are refused.
-const STOPPED: &str = "stopped";
-/// The user refused the cut: the line about to be sent, then its turn.
-const STAY: &str = "stay";
-const STAYS: &str = "stays";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -72,26 +66,6 @@ impl Limits {
             Step::Go
         }
     }
-}
-
-fn state(n: &Nitty) -> Option<String> {
-    fs::read_to_string(n.file(RELAY)).ok()
-}
-
-/// A line of the user's went through: a new turn, which may be asked again,
-/// unless the user has just refused the cut for it.
-pub fn new_turn(n: &Nitty) -> Result<()> {
-    match state(n).as_deref() {
-        None => {}
-        Some(STAY) => fs::write(n.file(RELAY), STAYS)?,
-        Some(_) => fs::remove_file(n.file(RELAY))?,
-    }
-    Ok(())
-}
-
-/// The user keeps the next line in this session.
-pub fn stay(n: &Nitty) -> Result<()> {
-    Ok(fs::write(n.file(RELAY), STAY)?)
 }
 
 /// The request added after a tool call. The task's own words are in the
@@ -188,7 +162,7 @@ fn left(handoff: &str) -> Option<(&str, &str)> {
             .iter()
             .any(|s| name.to_lowercase().starts_with(s))
     };
-    crate::closing::section(handoff, is).filter(|(_, task)| {
+    crate::text::section(handoff, is).filter(|(_, task)| {
         let said = task
             .trim_start_matches(['-', '*', ' '])
             .trim_end_matches(['.', ' ', '\n'])
@@ -253,9 +227,7 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
     let shown = run::is_shown(ctx, id)?;
     // First: a child that fails to start is not tried again and again.
     fs::remove_file(n.file(RELAY))?;
-    let child = ctx
-        .store
-        .create_kind(Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
+    let child = create::create_kind(&ctx.store, Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
     run::open(
         ctx,
         child.id,
@@ -402,19 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn a_new_line_starts_over_and_a_refused_cut_holds_for_its_turn() {
-        let (_d, _s, n) = open();
-        fs::write(n.file(RELAY), STOPPED).unwrap();
-        new_turn(&n).unwrap();
-        assert_eq!(state(&n), None);
-        stay(&n).unwrap();
-        new_turn(&n).unwrap();
-        assert_eq!(state(&n).as_deref(), Some(STAYS));
-        new_turn(&n).unwrap();
-        assert_eq!(state(&n), None);
-    }
-
-    #[test]
     fn the_seed_holds_the_handoff_the_worktree_and_what_is_left() {
         let (d, store, n) = open();
         let tree = d.path().join("w");
@@ -433,7 +392,7 @@ mod tests {
             s.contains(&format!("Its worktree is {}: go on there", tree.display())),
             "{s}"
         );
-        let child = store.create_from(Some(1), "a build", &s, Some(1)).unwrap();
+        let child = create::create_from(&store, Some(1), "a build", &s, Some(1)).unwrap();
         assert_eq!(crate::prompt::prompt_of(&child), "The tests.");
         // Not named, or not there: the one with the chat's id, if any.
         assert_eq!(worktree(&store, &n, "Worktree: /not/there"), None);

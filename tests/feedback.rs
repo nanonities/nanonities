@@ -4,9 +4,15 @@
 mod common;
 
 use common::{Server, setup, wait_for};
+use nanonities::ctx::{self, Ctx};
+use nanonities::feedback;
+use nanonities::kind;
+use nanonities::launch;
 use nanonities::nitty::WAITING;
-use nanonities::run::{self, Ctx};
-use nanonities::{feedback, headless, kind, tmux};
+use nanonities::run;
+use nanonities::submit;
+use nanonities::target;
+use nanonities::tmux;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -38,7 +44,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     let config = env.ctx.global_path.clone().unwrap();
     // A project cannot turn it on.
     fs::write(store.config_path(), "contributions = true\n").unwrap();
-    assert!(!feedback::enabled(&env.ctx));
+    assert!(!ctx::enabled(&env.ctx));
     assert!(feedback::taken(&env.ctx, None, "/feedback x").is_err(), "no terminal");
     assert!(!store.dir().join(feedback::DRAFT).exists());
 
@@ -91,7 +97,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     shows("Feedback about n8s is off");
     key("Escape");
     closed();
-    assert!(!feedback::enabled(&env.ctx) && !sent.exists());
+    assert!(!ctx::enabled(&env.ctx) && !sent.exists());
     assert!(store.all().unwrap().is_empty());
     let draft = fs::read_to_string(store.dir().join(feedback::DRAFT)).unwrap();
     assert!(
@@ -105,7 +111,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     shows("Feedback about n8s is off");
     key("M-o");
     shows("Account: ada, with gh");
-    assert!(feedback::enabled(&env.ctx) && !sent.exists());
+    assert!(ctx::enabled(&env.ctx) && !sent.exists());
     key("M-y");
     shows("Sent: https://issue/1");
     assert!(
@@ -119,8 +125,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
 
     // A chat started now gets the instructions; an agent's draft comes up
     // when its turn ended, once, and again only if it changed.
-    let headless::Sent::New(id) =
-        headless::submit(&env.ctx, headless::Target::New { other: false }, "First talk").unwrap()
+    let submit::Sent::New(id) = submit::submit(&env.ctx, target::Target::New { other: false }, "First talk").unwrap()
     else {
         panic!("no chat")
     };
@@ -154,7 +159,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     assert_eq!(feedback::offered(&env.ctx).unwrap(), None);
     run::close(&env.ctx, id, true).unwrap();
     let ctx = Ctx::with(
-        nanonities::nitty::Store {
+        nanonities::store::Store {
             root: store.root.clone(),
         },
         tmux::Tmux {
@@ -165,6 +170,6 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
         env.ctx.exe.clone(),
     )
     .unwrap();
-    let (_, spec) = run::prepare(&ctx, id, Default::default(), None).unwrap();
+    let (_, spec) = launch::prepare(&ctx, id, Default::default(), None).unwrap();
     assert!(spec.argv.iter().any(|a| a == kind::instructions(kind::TALK, false)));
 }

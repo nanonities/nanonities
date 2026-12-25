@@ -4,9 +4,9 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
+use nanonities::held::HANDOFF_WAIT;
 use nanonities::nitty::{State, WAITING};
 use nanonities::run;
-use nanonities::shift::HANDOFF_WAIT;
 use std::fs;
 use std::io::Write;
 use std::time::Duration;
@@ -80,7 +80,7 @@ fn an_idle_process_ends_and_its_chat_goes_on() {
     assert_eq!(store.get(idle).unwrap().meta.state, State::Open);
     // The oldest of six: below the lines the sidebar shows.
     let row = || {
-        nanonities::sidebar::gather(&env.ctx)
+        nanonities::rows::gather(&env.ctx)
             .unwrap()
             .into_iter()
             .find(|r| r.id == idle)

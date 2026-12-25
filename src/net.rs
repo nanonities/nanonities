@@ -1,5 +1,5 @@
 //! The network traffic of each session: what its sockets sent and received
-//! since the last look, for `activity.rs`.
+//! since the last look, for `monitor.rs`.
 //!
 //! `ss` (iproute2, Linux) gives the bytes each TCP socket has sent and
 //! received, and the process that holds it; no root is needed for one's
@@ -11,7 +11,6 @@
 //! its own, not to the model's; that host is known by name, and looked up,
 //! since its address may change.
 
-use crate::activity::Watched;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::process::{Command, Stdio};
@@ -21,6 +20,18 @@ use std::time::Duration;
 /// Where harnesses send telemetry only: claude 2.1.358 (Datadog's intake).
 const TELEMETRY: [&str; 1] = ["http-intake.logs.us5.datadoghq.com"];
 const LOOKUP_EVERY: Duration = Duration::from_secs(600);
+
+/// A chat whose harness runs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Watched {
+    pub id: u32,
+    /// The process of its pane.
+    pub pane: u32,
+    /// The harness's own process; 0 when not known.
+    pub harness: u32,
+    /// In a turn, or with jobs in the background.
+    pub works: bool,
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct Socket {

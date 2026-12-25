@@ -4,8 +4,8 @@ mod common;
 
 use common::wait_for;
 use nanonities::lock::waiting;
-use nanonities::nitty::Store;
 use nanonities::run;
+use nanonities::store::Store;
 use std::fs;
 use std::os::unix::process::CommandExt;
 use std::path::Path;

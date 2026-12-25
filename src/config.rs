@@ -1,10 +1,8 @@
 //! Configuration in layers: global, project, nitty, command line.
 //! A later layer overrides an earlier one, key by key.
 
-use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 
 /// The harness used when no layer names one.
 pub const DEFAULT_HARNESS: &str = "pi";
@@ -139,6 +137,24 @@ impl IdleCfg {
     pub const QUIET: f64 = 5.0;
 }
 
+/// `[idle]` with its defaults applied, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct IdleLimits {
+    pub after: f64,
+    pub cap: usize,
+    pub quiet: f64,
+}
+
+impl From<&IdleCfg> for IdleLimits {
+    fn from(c: &IdleCfg) -> IdleLimits {
+        IdleLimits {
+            after: c.after.unwrap_or(IdleCfg::AFTER) * 60.0,
+            cap: c.cap.unwrap_or(IdleCfg::CAP),
+            quiet: c.quiet.unwrap_or(IdleCfg::QUIET) * 60.0,
+        }
+    }
+}
+
 /// The subject cut. `same_above`, `place_above`, `join_above` and
 /// `answer_above` were measured on real transcripts; the rest are starting
 /// values.
@@ -223,15 +239,6 @@ impl ShiftCfg {
 }
 
 impl Layer {
-    /// Reads a layer from a TOML file; a missing file is an empty layer.
-    pub fn load(path: &Path) -> Result<Layer> {
-        if !path.exists() {
-            return Ok(Layer::default());
-        }
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
-    }
-
     /// This layer with `top` laid over it.
     pub fn over(mut self, top: Layer) -> Layer {
         if top.harness.is_some() {
@@ -293,7 +300,7 @@ pub struct Settings {
     /// The same inside a turn: the handoff is asked for, then tools are refused.
     pub budget_relay: u64,
     pub budget_stop: u64,
-    pub idle: crate::idle::Limits,
+    pub idle: IdleLimits,
     pub connectors: bool,
     /// Tools a claude session does not get.
     pub without: Vec<String>,
@@ -362,18 +369,10 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
     }
 }
 
-/// `$N8S_CONFIG`, else `$XDG_CONFIG_HOME/nanonities/config.toml`, else
-/// `~/.config/nanonities/config.toml`.
-pub fn global_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os(CONFIG_ENV).filter(|p| !p.is_empty()) {
-        return Some(PathBuf::from(p));
-    }
-    let base = match std::env::var_os("XDG_CONFIG_HOME") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => PathBuf::from(std::env::var_os("HOME")?).join(".config"),
-    };
-    Some(base.join("nanonities").join("config.toml"))
-}
+pub const AUTO: &str = "auto";
+
+/// Written, not left out: it also wins over a global `auto`.
+pub const OFF: &str = "default";
 
 #[cfg(test)]
 mod tests {

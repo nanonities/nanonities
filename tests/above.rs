@@ -6,8 +6,11 @@ mod common;
 
 use common::{args, wait_for};
 use nanonities::config::Layer;
-use nanonities::flow::{CONVERSATION, Flows};
-use nanonities::{run, shift, thread};
+use nanonities::conversation::CONVERSATION;
+use nanonities::flow::Flows;
+use nanonities::run;
+use nanonities::shift;
+use nanonities::thread;
 use std::fs;
 
 #[test]
@@ -43,7 +46,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
 
         // The transcript the harness would write.
         let (path, lines) = if harness == "claude" {
-            let path = nanonities::usage::claude_transcript(&root, &session).unwrap();
+            let path = nanonities::thread::claude_transcript(&root, &session).unwrap();
             let lines = [
                 serde_json::json!({"type":"user","message":{"role":"user","content":"which parser"}}),
                 serde_json::json!({"type":"assistant","message":{"content":[{"type":"text","text":"Looking."},
