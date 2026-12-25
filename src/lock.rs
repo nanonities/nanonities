@@ -53,7 +53,9 @@ fn in_main_tree(start: &Path) -> Option<PathBuf> {
 fn check(name: &str) -> Result<()> {
     let ok = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
     if name.is_empty() || name.len() > NAME_MAX || name.starts_with(['.', '-']) || !name.chars().all(ok) {
-        bail!("bad lock name {name:?}: letters, digits, - _ . only, at most {NAME_MAX}, starting with a letter, a digit or _");
+        bail!(
+            "bad lock name {name:?}: letters, digits, - _ . only, at most {NAME_MAX}, starting with a letter, a digit or _"
+        );
     }
     Ok(())
 }
@@ -71,7 +73,9 @@ pub fn run(cwd: &Path, name: &str, command: &[OsString]) -> Result<i32> {
     let nitty = chat_of(&store);
     let mut lock = acquire(&store, name, nitty)?;
     // Only tells the others who holds it: the lock does not depend on it.
-    let _ = lock.set_len(0).and_then(|()| lock.write_all(holder(nitty, command).as_bytes()));
+    let _ = lock
+        .set_len(0)
+        .and_then(|()| lock.write_all(holder(nitty, command).as_bytes()));
     let code = supervise(Command::new(program).args(args));
     let _ = lock.set_len(0);
     match code {
@@ -96,8 +100,16 @@ fn chat_of(store: &Store) -> Option<u32> {
 }
 
 fn holder(nitty: Option<u32>, command: &[OsString]) -> String {
-    let line = command.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ");
-    let mut short: String = line.chars().map(|c| if c.is_control() { ' ' } else { c }).take(COMMAND_MAX).collect();
+    let line = command
+        .iter()
+        .map(|a| a.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut short: String = line
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(COMMAND_MAX)
+        .collect();
     if line.chars().count() > COMMAND_MAX {
         short.push('…');
     }
@@ -109,7 +121,12 @@ fn acquire(store: &Store, name: &str, nitty: Option<u32>) -> Result<File> {
     fs::create_dir_all(dir(store))?;
     let path = dir(store).join(format!("{name}.lock"));
     // Never deleted: a second file of the same name would be a second lock.
-    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&path);
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path);
     let file = file.with_context(|| format!("opening {}", path.display()))?;
     match file.try_lock() {
         Ok(()) => return Ok(file),
@@ -164,7 +181,9 @@ pub fn waiting(store: &Store) -> Vec<(u32, String)> {
         if entry.file_name().to_string_lossy().starts_with('.') {
             continue;
         }
-        let Ok(mut file) = File::open(entry.path()) else { continue };
+        let Ok(mut file) = File::open(entry.path()) else {
+            continue;
+        };
         if file.try_lock_shared().is_ok() {
             let _ = fs::remove_file(entry.path());
             continue;
@@ -203,7 +222,14 @@ extern "C" fn forward(sig: libc::c_int, info: *mut libc::siginfo_t, _: *mut libc
 /// Runs the command to its end with this process's terminal and files, and
 /// hands it the signals this process gets.
 fn supervise(command: &mut Command) -> std::io::Result<i32> {
-    for sig in [libc::SIGHUP, libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGUSR1, libc::SIGUSR2] {
+    for sig in [
+        libc::SIGHUP,
+        libc::SIGINT,
+        libc::SIGQUIT,
+        libc::SIGTERM,
+        libc::SIGUSR1,
+        libc::SIGUSR2,
+    ] {
         // SAFETY: plain sigaction calls on zeroed structs; `forward` only
         // uses atomics and kill.
         unsafe {
@@ -267,7 +293,9 @@ mod tests {
             assert!(check(good).is_ok(), "{good}");
         }
         let long = "a".repeat(NAME_MAX + 1);
-        for bad in ["", ".", "..", "../x", "a/b", "/etc", ".x", "-x", "a b", "a\n", "é", &long] {
+        for bad in [
+            "", ".", "..", "../x", "a/b", "/etc", ".x", "-x", "a b", "a\n", "é", &long,
+        ] {
             assert!(check(bad).is_err(), "{bad:?}");
         }
     }
@@ -288,8 +316,14 @@ mod tests {
 
     #[test]
     fn the_holder_is_one_short_line() {
-        let line = holder(Some(3), &["sh".into(), "-c".into(), format!("a\nb{}", "x".repeat(200)).into()]);
-        assert!(line.starts_with("chat 3, pid ") && line.contains(": sh -c a bxx") && line.ends_with('…'), "{line}");
+        let line = holder(
+            Some(3),
+            &["sh".into(), "-c".into(), format!("a\nb{}", "x".repeat(200)).into()],
+        );
+        assert!(
+            line.starts_with("chat 3, pid ") && line.contains(": sh -c a bxx") && line.ends_with('…'),
+            "{line}"
+        );
         assert!(!line.contains('\n'));
     }
 }

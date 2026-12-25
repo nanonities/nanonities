@@ -121,10 +121,22 @@ fn pi_chats_run_headless_too() {
     fs::write(&fake, FAKE).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let config = env.ctx.global_path.clone().unwrap();
-    fs::write(&config, format!("harness = \"pi\"\nheadless = true\n[commands]\npi = \"{}\"\n", fake.display())).unwrap();
+    fs::write(
+        &config,
+        format!(
+            "harness = \"pi\"\nheadless = true\n[commands]\npi = \"{}\"\n",
+            fake.display()
+        ),
+    )
+    .unwrap();
     let ctx = run::Ctx::with(
-        nanonities::nitty::Store { root: env.ctx.store.root.clone() },
-        nanonities::tmux::Tmux { socket: env.ctx.tmux.socket.clone(), session: env.ctx.tmux.session.clone() },
+        nanonities::nitty::Store {
+            root: env.ctx.store.root.clone(),
+        },
+        nanonities::tmux::Tmux {
+            socket: env.ctx.tmux.socket.clone(),
+            session: env.ctx.tmux.session.clone(),
+        },
         Some(config),
         env.ctx.exe.clone(),
     )
@@ -142,8 +154,17 @@ fn pi_chats_run_headless_too() {
     sees(&env, "→ First subject · pi");
     wait_for("the turn's end", || waiting(1));
     let a = args(store, 1);
-    assert!(a.starts_with(&["--mode".into(), "rpc".into()]) && a.contains(&"--session-id".into()) && !a.contains(&"--".into()), "{a:?}");
-    assert!(lines(store, 1)[1].contains("[nanonities] nitty 1"), "{:?}", lines(store, 1));
+    assert!(
+        a.starts_with(&["--mode".into(), "rpc".into()])
+            && a.contains(&"--session-id".into())
+            && !a.contains(&"--".into()),
+        "{a:?}"
+    );
+    assert!(
+        lines(store, 1)[1].contains("[nanonities] nitty 1"),
+        "{:?}",
+        lines(store, 1)
+    );
     t.type_line(&home, "go on").unwrap();
     sees(&env, "you said go on");
 
@@ -182,7 +203,11 @@ fn pi_chats_run_headless_too() {
     std::thread::sleep(std::time::Duration::from_millis(500));
     t.keys(&home, &["M-2"]).unwrap();
     sees(&env, "noted your drink");
-    assert!(lines(store, 1).iter().any(|l| l.contains(r#""id":"D2""#) && l.contains(r#""value":"Coffee""#)));
+    assert!(
+        lines(store, 1)
+            .iter()
+            .any(|l| l.contains(r#""id":"D2""#) && l.contains(r#""value":"Coffee""#))
+    );
 
     // A line pi does not take is kept, and goes with the next one.
     t.type_line(&home, "no key").unwrap();
@@ -204,7 +229,16 @@ fn pi_chats_run_headless_too() {
     sees(&env, "you said back again");
     assert!(args(store, 1).contains(&session));
     let runs = fs::read_to_string(file(1, "return.md.runs")).unwrap();
-    let kinds: Vec<&str> = runs.lines().map(|l| if l.starts_with("end") { "end" } else { l.rsplit(' ').next().unwrap() }).collect();
+    let kinds: Vec<&str> = runs
+        .lines()
+        .map(|l| {
+            if l.starts_with("end") {
+                "end"
+            } else {
+                l.rsplit(' ').next().unwrap()
+            }
+        })
+        .collect();
     assert_eq!(kinds, ["1", "end", "screen", "end", "1"]);
 
     // Over budget, by the usage file: a handoff, then the line's own chat.
@@ -212,9 +246,15 @@ fn pi_chats_run_headless_too() {
     sees(&env, "pi 95%");
     wait_for("the turn's end", || waiting(1));
     t.type_line(&home, "next step").unwrap();
-    wait_for("the handoff's child", || store.get(2).is_ok_and(|c| c.meta.state == State::Open));
+    wait_for("the handoff's child", || {
+        store.get(2).is_ok_and(|c| c.meta.state == State::Open)
+    });
     let c = store.get(2).unwrap();
-    assert!(c.seed.contains("handoff of 1") && c.seed.ends_with("next step"), "{}", c.seed);
+    assert!(
+        c.seed.contains("handoff of 1") && c.seed.ends_with("next step"),
+        "{}",
+        c.seed
+    );
     sees(&env, &format!("→ {}", c.meta.title));
 
     // It ends in the middle: said why, not by its first warning, and the line
@@ -239,21 +279,40 @@ fn pi_chats_run_headless_too() {
 
     // Left idle, its process ends; the next line resumes it.
     assert!(!file(1, shift::PASS).exists());
-    let limits = nanonities::idle::Limits { after: 60.0, cap: 0, quiet: 0.0 };
+    let limits = nanonities::idle::Limits {
+        after: 60.0,
+        cap: 0,
+        quiet: 0.0,
+    };
     let now = nanonities::clock::seconds();
     let mut idle = nanonities::idle::Idle::default();
-    let mut tick = |now| idle.tick(ctx, &nanonities::sidebar::gather(ctx).unwrap(), &Default::default(), limits, now).unwrap();
+    let mut tick = |now| {
+        idle.tick(
+            ctx,
+            &nanonities::sidebar::gather(ctx).unwrap(),
+            &Default::default(),
+            limits,
+            now,
+        )
+        .unwrap()
+    };
     assert_eq!(tick(now), [0u32; 0]);
     std::thread::sleep(std::time::Duration::from_millis(2100));
     assert_eq!(tick(now + 100), [1], "3 is shown");
     wait_for("the end", || !headless::driven(&store.get(1).unwrap()));
     headless::send(ctx, 1, "still here").unwrap();
-    wait_for("the resume", || lines(store, 1).iter().any(|l| l.contains("still here")));
+    wait_for("the resume", || {
+        lines(store, 1).iter().any(|l| l.contains("still here"))
+    });
 
     // Everything the user wrote is in the transcript once.
     wait_for("the turn's end", || waiting(1));
     let all = thread::of(&store.root, &store.get(1).unwrap());
     for line in ["go on", "then this", "no key", "now then", "back again", "still here"] {
-        assert_eq!(all.iter().filter(|e| **e == thread::Entry::User(line.into())).count(), 1, "{line} in {all:?}");
+        assert_eq!(
+            all.iter().filter(|e| **e == thread::Entry::User(line.into())).count(),
+            1,
+            "{line} in {all:?}"
+        );
     }
 }

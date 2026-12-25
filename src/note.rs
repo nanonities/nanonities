@@ -20,7 +20,11 @@ pub fn queue(n: &Nitty, text: &str) -> Result<()> {
     anyhow::ensure!(!text.is_empty(), "the note is empty");
     let _lock = notice::lock(n)?;
     let path = n.file(NOTES);
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(&path).with_context(|| format!("writing {}", path.display()))?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("writing {}", path.display()))?;
     f.write_all(format!("{}\n", serde_json::to_string(text)?).as_bytes())?;
     Ok(())
 }
@@ -66,7 +70,10 @@ mod tests {
         let note = take(&n).unwrap().unwrap();
         assert!(note.starts_with(MARK), "{note}");
         assert_eq!(note.matches(MARK).count(), 2);
-        assert!(note.find("first\nin two lines").unwrap() < note.find("second").unwrap(), "{note}");
+        assert!(
+            note.find("first\nin two lines").unwrap() < note.find("second").unwrap(),
+            "{note}"
+        );
         assert_eq!(take(&n).unwrap(), None);
         assert_eq!(notice::strip(&format!("go on\n\n{note}")), "go on");
     }
@@ -86,7 +93,10 @@ mod tests {
         }
         writer.join().unwrap();
         got.extend(take(&n).unwrap());
-        let ids: Vec<usize> = got.lines().filter_map(|l| l.strip_prefix("note-")?.split(';').next()?.parse().ok()).collect();
+        let ids: Vec<usize> = got
+            .lines()
+            .filter_map(|l| l.strip_prefix("note-")?.split(';').next()?.parse().ok())
+            .collect();
         assert_eq!(ids, (0..200).collect::<Vec<_>>());
     }
 }

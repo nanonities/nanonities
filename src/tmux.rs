@@ -98,7 +98,10 @@ impl Tmux {
             Ok(p) if !p.is_empty() => Socket::Path(p),
             _ => Socket::Name(SERVER.into()),
         };
-        Tmux { socket, session: session_name(root) }
+        Tmux {
+            socket,
+            session: session_name(root),
+        }
     }
 
     fn cmd(&self) -> Command {
@@ -114,9 +117,18 @@ impl Tmux {
     }
 
     fn run(&self, args: &[&str]) -> Result<String> {
-        let out = self.cmd().args(args).stdin(Stdio::null()).output().context("running tmux; is it installed?")?;
+        let out = self
+            .cmd()
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .context("running tmux; is it installed?")?;
         if !out.status.success() {
-            bail!("tmux {}: {}", args.first().unwrap_or(&""), String::from_utf8_lossy(&out.stderr).trim());
+            bail!(
+                "tmux {}: {}",
+                args.first().unwrap_or(&""),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
     }
@@ -144,22 +156,37 @@ impl Tmux {
 
     /// Whether a terminal shows the project's session now.
     pub fn attached(&self) -> bool {
-        self.run(&["list-clients", "-t", &self.target()]).is_ok_and(|clients| !clients.is_empty())
+        self.run(&["list-clients", "-t", &self.target()])
+            .is_ok_and(|clients| !clients.is_empty())
     }
 
     /// Runs `argv` in a popup over the terminal used last, without waiting for
     /// its end. tmux gives the popup neither the caller's environment nor
     /// its folder.
     pub fn popup(&self, argv: &[String], env: &[(String, String)], dir: &Path) -> Result<()> {
-        let clients = self.run(&["list-clients", "-t", &self.target(), "-F", "#{client_activity} #{client_name}"])?;
-        let last = clients.lines().filter_map(|l| l.split_once(' ')).max_by_key(|(at, _)| at.parse::<u64>().unwrap_or(0));
+        let clients = self.run(&[
+            "list-clients",
+            "-t",
+            &self.target(),
+            "-F",
+            "#{client_activity} #{client_name}",
+        ])?;
+        let last = clients
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .max_by_key(|(at, _)| at.parse::<u64>().unwrap_or(0));
         let (_, client) = last.context("no terminal shows the workspace")?;
         let mut c = self.cmd();
-        c.args(["display-popup", "-E", "-c", client, "-w", "80%", "-h", "80%", "-d"]).arg(dir);
+        c.args(["display-popup", "-E", "-c", client, "-w", "80%", "-h", "80%", "-d"])
+            .arg(dir);
         for (k, v) in env {
             c.arg("-e").arg(format!("{k}={v}"));
         }
-        c.arg("--").args(argv).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.arg("--")
+            .args(argv)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         let mut child = c.spawn().context("running tmux; is it installed?")?;
         // tmux stays until the popup closes.
         std::thread::spawn(move || child.wait());
@@ -178,7 +205,9 @@ impl Tmux {
             .lines()
             .filter_map(|l| {
                 let f: Vec<&str> = l.split('\t').collect();
-                let [id, window, nitty, role, state, activity, dead, pid, build, active] = f[..] else { return None };
+                let [id, window, nitty, role, state, activity, dead, pid, build, active] = f[..] else {
+                    return None;
+                };
                 Some(Pane {
                     id: id.into(),
                     window: window.into(),
@@ -207,24 +236,40 @@ impl Tmux {
 
     /// The nitty's pane, running or not.
     pub fn pane_of(&self, nitty: u32) -> Result<Option<Pane>> {
-        Ok(self.panes()?.into_iter().find(|p| p.nitty == Some(nitty) && p.role == "nitty"))
+        Ok(self
+            .panes()?
+            .into_iter()
+            .find(|p| p.nitty == Some(nitty) && p.role == "nitty"))
     }
 
     pub fn workspace(&self) -> Result<Option<Workspace>> {
         let panes = self.panes()?;
-        let Some(sidebar) = panes.iter().find(|p| p.role == "sidebar") else { return Ok(None) };
-        let here = || panes.iter().filter(|p| p.window == sidebar.window && p.id != sidebar.id);
+        let Some(sidebar) = panes.iter().find(|p| p.role == "sidebar") else {
+            return Ok(None);
+        };
+        let here = || {
+            panes
+                .iter()
+                .filter(|p| p.window == sidebar.window && p.id != sidebar.id)
+        };
         // "prompt": the prompt box of an older n8s, until the workspace is opened again.
         let Some(main) = here().find(|p| p.role != "prompt" && p.role != "timeline") else {
             return Ok(None);
         };
         let timeline = here().find(|p| p.role == "timeline").map(|p| p.id.clone());
-        Ok(Some(Workspace { window: sidebar.window.clone(), sidebar: sidebar.id.clone(), main: main.id.clone(), timeline }))
+        Ok(Some(Workspace {
+            window: sidebar.window.clone(),
+            sidebar: sidebar.id.clone(),
+            main: main.id.clone(),
+            timeline,
+        }))
     }
 
     /// The pane this process runs in, when it is one of this server's.
     fn me(&self) -> Option<String> {
-        std::env::var("TMUX_PANE").ok().filter(|p| !p.is_empty() && self.inside())
+        std::env::var("TMUX_PANE")
+            .ok()
+            .filter(|p| !p.is_empty() && self.inside())
     }
 
     /// Repairs what an older n8s left (The composer, point 13): restarts a
@@ -234,14 +279,22 @@ impl Tmux {
     /// is left alone: it cannot restart itself.
     fn tidy(&self, cwd: &str, own: &[(&str, &[String])], env: &[(String, String)]) -> Result<()> {
         let panes = self.panes()?;
-        let Some(window) = panes.iter().find(|p| p.role == "sidebar").map(|p| p.window.as_str()) else { return Ok(()) };
+        let Some(window) = panes.iter().find(|p| p.role == "sidebar").map(|p| p.window.as_str()) else {
+            return Ok(());
+        };
         // What else is in the main area. A pane without a role is being made.
-        let mut area: Vec<&Pane> = panes.iter().filter(|p| p.window == window && ["nitty", "blank", "home"].contains(&p.role.as_str())).collect();
+        let mut area: Vec<&Pane> = panes
+            .iter()
+            .filter(|p| p.window == window && ["nitty", "blank", "home"].contains(&p.role.as_str()))
+            .collect();
         // The one that stays: the timeline with the input, else where the
         // keyboard is, else the first.
         area.sort_by_key(|p| (p.role != "home", !p.active));
         let extra = area.get(1..).unwrap_or_default();
-        let orphans: Vec<&Pane> = panes.iter().filter(|p| p.role == "timeline" && p.window != window).collect();
+        let orphans: Vec<&Pane> = panes
+            .iter()
+            .filter(|p| p.role == "timeline" && p.window != window)
+            .collect();
         let build = own.first().and_then(|(_, argv)| build_of(&argv[0]));
         let old = |p: &Pane| build.as_ref().is_some_and(|b| *b != p.build);
         let outdated: Vec<(&Pane, &[String])> = own
@@ -260,7 +313,16 @@ impl Tmux {
         for p in extra {
             if p.role != "blank" {
                 let name = p.nitty.map_or("timeline".to_string(), |id| id.to_string());
-                self.run(&["break-pane", "-d", "-s", &p.id, "-n", &name, "-t", &format!("{}:", self.target())])?;
+                self.run(&[
+                    "break-pane",
+                    "-d",
+                    "-s",
+                    &p.id,
+                    "-n",
+                    &name,
+                    "-t",
+                    &format!("{}:", self.target()),
+                ])?;
             } else if other(p) {
                 self.kill(&p.id)?;
             }
@@ -277,7 +339,14 @@ impl Tmux {
     /// [`Tmux::tidy`] does. Removes an older n8s's prompt box. Sources
     /// `conf` each time, written to `conf_path`. The timeline is only there
     /// if `above`.
-    pub fn ensure_workspace(&self, cwd: &Path, [sidebar, blank, timeline, home]: [&[String]; 4], env: &[(String, String)], conf: (&Path, &str), above: bool) -> Result<Workspace> {
+    pub fn ensure_workspace(
+        &self,
+        cwd: &Path,
+        [sidebar, blank, timeline, home]: [&[String]; 4],
+        env: &[(String, String)],
+        conf: (&Path, &str),
+        above: bool,
+    ) -> Result<Workspace> {
         let cwd = cwd.display().to_string();
         let with = |mut args: Vec<String>, argv: &[String]| {
             for (k, v) in env {
@@ -288,7 +357,23 @@ impl Tmux {
             args
         };
         if !self.has_session() {
-            let args = ["new-session", "-d", "-s", &self.session, "-n", WORKSPACE, "-x", "200", "-y", "50", "-c", &cwd, "-P", "-F", "#{pane_id}"];
+            let args = [
+                "new-session",
+                "-d",
+                "-s",
+                &self.session,
+                "-n",
+                WORKSPACE,
+                "-x",
+                "200",
+                "-y",
+                "50",
+                "-c",
+                &cwd,
+                "-P",
+                "-F",
+                "#{pane_id}",
+            ];
             let pane = self.run_owned(with(args.map(String::from).to_vec(), blank))?;
             self.set(&pane, ROLE, "blank")?;
         }
@@ -298,19 +383,46 @@ impl Tmux {
         for p in self.panes()?.iter().filter(|p| p.role == "prompt") {
             self.run(&["kill-pane", "-t", &p.id])?;
         }
-        self.tidy(&cwd, &[("sidebar", sidebar), ("timeline", timeline), ("home", home)], env)?;
+        self.tidy(
+            &cwd,
+            &[("sidebar", sidebar), ("timeline", timeline), ("home", home)],
+            env,
+        )?;
         let build = build_of(&sidebar[0]).unwrap_or_default();
         let panes = self.panes()?;
         let sidebar_pane = match panes.iter().find(|p| p.role == "sidebar") {
             Some(p) if p.dead => {
-                self.run_owned(with(vec!["respawn-pane".into(), "-k".into(), "-t".into(), p.id.clone(), "-c".into(), cwd.clone()], sidebar))?;
+                self.run_owned(with(
+                    vec![
+                        "respawn-pane".into(),
+                        "-k".into(),
+                        "-t".into(),
+                        p.id.clone(),
+                        "-c".into(),
+                        cwd.clone(),
+                    ],
+                    sidebar,
+                ))?;
                 self.set(&p.id, BUILD, &build)?;
                 p.id.clone()
             }
             Some(p) => p.id.clone(),
             None => {
                 let width = SIDEBAR_WIDTH.to_string();
-                let args = vec!["split-window", "-hb", "-d", "-l", &width, "-t", &window, "-c", &cwd, "-P", "-F", "#{pane_id}"];
+                let args = vec![
+                    "split-window",
+                    "-hb",
+                    "-d",
+                    "-l",
+                    &width,
+                    "-t",
+                    &window,
+                    "-c",
+                    &cwd,
+                    "-P",
+                    "-F",
+                    "#{pane_id}",
+                ];
                 let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), sidebar))?;
                 self.set(&pane, BUILD, &build)?;
                 self.set(&pane, ROLE, "sidebar")?;
@@ -322,12 +434,37 @@ impl Tmux {
             // Back in its place: under the timeline, when that is still there.
             let above = panes.iter().find(|p| p.role == "timeline").map(|p| p.id.as_str());
             let (way, at) = above.map_or(("-h", sidebar_pane.as_str()), |t| ("-v", t));
-            let args = vec!["split-window", way, "-d", "-t", at, "-c", &cwd, "-P", "-F", "#{pane_id}"];
+            let args = vec![
+                "split-window",
+                way,
+                "-d",
+                "-t",
+                at,
+                "-c",
+                &cwd,
+                "-P",
+                "-F",
+                "#{pane_id}",
+            ];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), blank))?;
             self.set(&pane, ROLE, "blank")?;
         }
         if let Some(w) = self.workspace()?.filter(|w| above && w.timeline.is_none()) {
-            let args = vec!["split-window", "-v", "-b", "-d", "-l", TIMELINE_HEIGHT, "-t", &w.main, "-c", &cwd, "-P", "-F", "#{pane_id}"];
+            let args = vec![
+                "split-window",
+                "-v",
+                "-b",
+                "-d",
+                "-l",
+                TIMELINE_HEIGHT,
+                "-t",
+                &w.main,
+                "-c",
+                &cwd,
+                "-P",
+                "-F",
+                "#{pane_id}",
+            ];
             let pane = self.run_owned(with(args.into_iter().map(String::from).collect(), timeline))?;
             self.set(&pane, BUILD, &build)?;
             self.set(&pane, ROLE, "timeline")?;
@@ -346,11 +483,30 @@ impl Tmux {
 
     /// Starts `argv` in a new hidden window of the project's session, which
     /// must exist, and tags its pane. Returns the pane id.
-    pub fn launch(&self, name: &str, cwd: &Path, argv: &[String], env: &[(String, String)], tags: &[(&str, &str)]) -> Result<String> {
+    pub fn launch(
+        &self,
+        name: &str,
+        cwd: &Path,
+        argv: &[String],
+        env: &[(String, String)],
+        tags: &[(&str, &str)],
+    ) -> Result<String> {
         let cwd = cwd.display().to_string();
-        let mut args: Vec<String> = ["new-window", "-d", "-t", &format!("{}:", self.target()), "-n", name, "-c", &cwd, "-P", "-F", "#{pane_id}"]
-            .map(String::from)
-            .to_vec();
+        let mut args: Vec<String> = [
+            "new-window",
+            "-d",
+            "-t",
+            &format!("{}:", self.target()),
+            "-n",
+            name,
+            "-c",
+            &cwd,
+            "-P",
+            "-F",
+            "#{pane_id}",
+        ]
+        .map(String::from)
+        .to_vec();
         for (k, v) in env {
             args.extend(["-e".to_string(), format!("{k}={v}")]);
         }
@@ -365,9 +521,18 @@ impl Tmux {
 
     /// Ends the pane's process and starts `argv` in its place; the pane
     /// keeps its place, its id and its tags, which `tags` then updates.
-    pub fn respawn(&self, pane: &str, cwd: &Path, argv: &[String], env: &[(String, String)], tags: &[(&str, &str)]) -> Result<()> {
+    pub fn respawn(
+        &self,
+        pane: &str,
+        cwd: &Path,
+        argv: &[String],
+        env: &[(String, String)],
+        tags: &[(&str, &str)],
+    ) -> Result<()> {
         let cwd = cwd.display().to_string();
-        let mut args: Vec<String> = ["respawn-pane", "-k", "-t", pane, "-c", &cwd].map(String::from).to_vec();
+        let mut args: Vec<String> = ["respawn-pane", "-k", "-t", pane, "-c", &cwd]
+            .map(String::from)
+            .to_vec();
         for (k, v) in env {
             args.extend(["-e".to_string(), format!("{k}={v}")]);
         }
@@ -388,7 +553,8 @@ impl Tmux {
     /// Sets an option of the project's session.
     pub fn set_session(&self, key: &str, value: &str) -> Result<()> {
         // tmux 3.8 wants the colon after an exact session name here.
-        self.run(&["set-option", "-t", &format!("{}:", self.target()), key, value]).map(drop)
+        self.run(&["set-option", "-t", &format!("{}:", self.target()), key, value])
+            .map(drop)
     }
 
     /// Puts `pane` in the main area. The pane that was there takes its
@@ -400,7 +566,11 @@ impl Tmux {
         if ws.main == pane {
             return if focus { self.select(pane) } else { Ok(()) };
         }
-        let blank = self.panes()?.into_iter().find(|p| p.id == ws.main).is_some_and(|p| p.role == "blank");
+        let blank = self
+            .panes()?
+            .into_iter()
+            .find(|p| p.id == ws.main)
+            .is_some_and(|p| p.role == "blank");
         self.run(&["swap-pane", "-d", "-s", pane, "-t", &ws.main])?;
         if focus {
             self.select(pane)?;
@@ -418,9 +588,13 @@ impl Tmux {
 
     /// True when n8s itself runs inside this server.
     pub fn inside(&self) -> bool {
-        let Some(var) = std::env::var_os("TMUX") else { return false };
+        let Some(var) = std::env::var_os("TMUX") else {
+            return false;
+        };
         let var = var.to_string_lossy().into_owned();
-        let ours = self.run(&["display-message", "-p", "-t", &self.target(), "#{socket_path}"]).unwrap_or_default();
+        let ours = self
+            .run(&["display-message", "-p", "-t", &self.target(), "#{socket_path}"])
+            .unwrap_or_default();
         !ours.is_empty() && var.split(',').next() == Some(ours.as_str())
     }
 
@@ -433,7 +607,12 @@ impl Tmux {
             return self.run(&["switch-client", "-t", &self.target()]).map(drop);
         }
         // Inside the user's own tmux, n8s's server runs nested.
-        let status = self.cmd().args(["attach-session", "-t", &self.target()]).env_remove("TMUX").status().context("running tmux")?;
+        let status = self
+            .cmd()
+            .args(["attach-session", "-t", &self.target()])
+            .env_remove("TMUX")
+            .status()
+            .context("running tmux")?;
         if !status.success() {
             bail!("tmux attach-session failed");
         }
@@ -464,7 +643,8 @@ impl Tmux {
     /// Pastes `text` into the pane, bracketed if its program asked for it.
     pub fn paste(&self, pane: &str, text: &str) -> Result<()> {
         self.run(&["set-buffer", "-b", "n8s", "--", text])?;
-        self.run(&["paste-buffer", "-p", "-d", "-b", "n8s", "-t", pane]).map(drop)
+        self.run(&["paste-buffer", "-p", "-d", "-b", "n8s", "-t", pane])
+            .map(drop)
     }
 
     /// Sends tmux key names (`Enter`, `M-s`, `j`) to a pane.
@@ -511,11 +691,20 @@ pub fn session_name(root: &Path) -> String {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
         .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '-' })
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
         .take(24)
         .collect();
     // FNV-1a: stable across runs and Rust versions, unlike DefaultHasher.
-    let hash = root.to_string_lossy().bytes().fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
+    let hash = root
+        .to_string_lossy()
+        .bytes()
+        .fold(0x811c_9dc5u32, |h, b| (h ^ u32::from(b)).wrapping_mul(0x0100_0193));
     format!("n8s-{base}-{:04x}", hash & 0xffff)
 }
 

@@ -7,9 +7,9 @@
 //! session, tool calls folded to one line. Esc or `←` folds it back. One
 //! thread is open at a time. Nothing is sent to any session yet.
 
-use crate::topics::Topics;
 use crate::nitty::{Nitty, State, Store};
 use crate::thread::{self, Entry};
+use crate::topics::Topics;
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
@@ -50,7 +50,10 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
     let topic_of = |n: &Nitty| {
         topics.and_then(|ch| {
             let top = top_of(n);
-            ch.list.iter().position(|c| c.nitties.contains(&top)).map(|k| (k, &ch.list[k]))
+            ch.list
+                .iter()
+                .position(|c| c.nitties.contains(&top))
+                .map(|k| (k, &ch.list[k]))
         })
     };
     let mut sorted: Vec<&Nitty> = all.iter().collect();
@@ -80,17 +83,33 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
                 None => {
                     last = None;
                     let topic = top_of(n);
-                    let title = all.iter().find(|c| c.id == topic).map_or(String::new(), |c| c.meta.title.clone());
+                    let title = all
+                        .iter()
+                        .find(|c| c.id == topic)
+                        .map_or(String::new(), |c| c.meta.title.clone());
                     (format!("# {title}"), None)
                 }
             };
             if in_topic.is_none() {
-                for id in n.ancestors.iter().skip(1).copied().chain((n.ancestors.first().is_some()).then_some(n.id)) {
+                for id in n
+                    .ancestors
+                    .iter()
+                    .skip(1)
+                    .copied()
+                    .chain((!n.ancestors.is_empty()).then_some(n.id))
+                {
                     crumb.push_str(&format!(" › {id}"));
                 }
             }
             let level = n.level() + usize::from(in_topic.is_some());
-            Row { id: n.id, level, title: n.meta.title.clone(), closed: n.meta.state == State::Closed, crumb, heading }
+            Row {
+                id: n.id,
+                level,
+                title: n.meta.title.clone(),
+                closed: n.meta.state == State::Closed,
+                crumb,
+                heading,
+            }
         })
         .collect()
 }
@@ -192,17 +211,27 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Row], thread: &[Entry]) {
             if let Some(h) = &r.heading {
                 all.push(Line::from(format!("# {h}")).bold());
             }
-            let mut style = if r.closed { Style::default().dark_gray() } else { Style::default() };
+            let mut style = if r.closed {
+                Style::default().dark_gray()
+            } else {
+                Style::default()
+            };
             if i == app.cursor {
                 style = style.reversed();
                 at = all.len();
             }
-            all.push(Line::from(Span::styled(format!("{}{}", indent(r.level), r.title), style)));
+            all.push(Line::from(Span::styled(
+                format!("{}{}", indent(r.level), r.title),
+                style,
+            )));
         }
         let top = at.saturating_sub(height.saturating_sub(1));
         let lines: Vec<Line> = all.into_iter().skip(top).take(height).collect();
         f.render_widget(Paragraph::new(lines), body);
-        f.render_widget(Paragraph::new("↑↓ move   ↵/→ open the thread   q quit").style(hint), keys);
+        f.render_widget(
+            Paragraph::new("↑↓ move   ↵/→ open the thread   q quit").style(hint),
+            keys,
+        );
         return;
     };
     let [crumb, text] = Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(body);
@@ -216,7 +245,10 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Row], thread: &[Entry]) {
     app.scroll = app.scroll.min(last);
     let shown: Vec<Line> = lines.into_iter().skip(app.scroll).take(text.height as usize).collect();
     f.render_widget(Paragraph::new(shown), text);
-    f.render_widget(Paragraph::new("↑↓ scroll   esc/← fold back   g/G top/end   q quit").style(hint), keys);
+    f.render_widget(
+        Paragraph::new("↑↓ scroll   esc/← fold back   g/G top/end   q quit").style(hint),
+        keys,
+    );
 }
 
 pub fn run(store: &Store, join_above: f32) -> Result<()> {
@@ -230,7 +262,11 @@ pub fn run(store: &Store, join_above: f32) -> Result<()> {
                 let all = store.all()?;
                 let topics = crate::topics::sync(store, &all, join_above).ok();
                 rows = self::rows(&all, topics.as_ref());
-                thread = app.open.and_then(|id| all.iter().find(|n| n.id == id)).map(|n| thread::of(&store.root, n)).unwrap_or_default();
+                thread = app
+                    .open
+                    .and_then(|id| all.iter().find(|n| n.id == id))
+                    .map(|n| thread::of(&store.root, n))
+                    .unwrap_or_default();
                 loaded = Some(Instant::now());
             }
             terminal.draw(|f| draw(f, &mut app, &rows, &thread))?;
@@ -275,19 +311,33 @@ mod tests {
         assert_eq!(rows[0].crumb, "# topic");
         assert_eq!(rows[5].crumb, "# topic › 2 › 3 › 4 › 5 › 6");
 
-        let mut app = App { cursor: 5, ..App::default() };
+        let mut app = App {
+            cursor: 5,
+            ..App::default()
+        };
         let mut term = Terminal::new(TestBackend::new(40, 8)).unwrap();
         term.draw(|f| draw(f, &mut app, &rows, &[])).unwrap();
-        let line = |t: &Terminal<TestBackend>, y: u16| (0..40).map(|x| t.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
+        let line = |t: &Terminal<TestBackend>, y: u16| {
+            (0..40)
+                .map(|x| t.backend().buffer()[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
         assert!(line(&term, 5).starts_with("      ↳6 reply 6"), "{:?}", line(&term, 5));
 
         app.key(key(KeyCode::Enter), &rows, 5);
         assert_eq!(app.open, Some(6));
-        let entries = [Entry::User("the seed".into()), Entry::Tool("Bash: Build it".into()), Entry::Assistant("Done.".into())];
+        let entries = [
+            Entry::User("the seed".into()),
+            Entry::Tool("Bash: Build it".into()),
+            Entry::Assistant("Done.".into()),
+        ];
         term.draw(|f| draw(f, &mut app, &rows, &entries)).unwrap();
         assert_eq!(line(&term, 0).trim_end(), "# topic › 2 › 3 › 4 › 5 › 6");
         let all: String = (1..7).map(|y| line(&term, y)).collect::<Vec<_>>().join("\n");
-        assert!(all.contains("› the seed") && all.contains("⚙ Bash: Build it") && all.contains("Done."), "{all}");
+        assert!(
+            all.contains("› the seed") && all.contains("⚙ Bash: Build it") && all.contains("Done."),
+            "{all}"
+        );
         app.key(key(KeyCode::Esc), &rows, 5);
         assert_eq!((app.open, app.cursor, app.quit), (None, 5, false));
     }
@@ -305,21 +355,39 @@ mod tests {
         store.create(None, "pasta", "").unwrap();
         store.create(None, "rust lexer", "").unwrap();
         store.create(Some(1), "errors", "").unwrap();
-        let mut ch = Topics::default();
-        ch.list = vec![
-            crate::topics::Topic { id: crate::topics::Id::Local(1), title: None, nitties: vec![1, 3] },
-            crate::topics::Topic { id: crate::topics::Id::Local(2), title: Some("Food".into()), nitties: vec![2] },
+        let list = vec![
+            crate::topics::Topic {
+                id: crate::topics::Id::Local(1),
+                title: None,
+                nitties: vec![1, 3],
+            },
+            crate::topics::Topic {
+                id: crate::topics::Id::Local(2),
+                title: Some("Food".into()),
+                nitties: vec![2],
+            },
         ];
+        let ch = Topics { list };
         let rows = rows(&store.all().unwrap(), Some(&ch));
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 4, 3, 2]);
-        assert_eq!(rows.iter().map(|r| r.heading.as_deref()).collect::<Vec<_>>(), [Some("rust parser"), None, None, Some("Food")]);
+        assert_eq!(
+            rows.iter().map(|r| r.heading.as_deref()).collect::<Vec<_>>(),
+            [Some("rust parser"), None, None, Some("Food")]
+        );
         assert_eq!(rows[1].crumb, "# rust parser › 1 › 4");
         assert_eq!(rows[3].crumb, "# Food › 2");
 
-        let mut app = App { cursor: 3, ..App::default() };
+        let mut app = App {
+            cursor: 3,
+            ..App::default()
+        };
         let mut term = Terminal::new(TestBackend::new(30, 8)).unwrap();
         term.draw(|f| draw(f, &mut app, &rows, &[])).unwrap();
-        let line = |y: u16| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
+        let line = |y: u16| {
+            (0..30)
+                .map(|x| term.backend().buffer()[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
         assert_eq!(line(0).trim_end(), "# rust parser");
         assert_eq!(line(1).trim_end(), "  rust parser");
         assert_eq!(line(2).trim_end(), "    errors");

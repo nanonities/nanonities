@@ -52,10 +52,14 @@ impl Text {
         let start = at.saturating_sub(width / 4).min(n.saturating_sub(width));
         let end = (start + width).min(n);
         let mut out = self.chars[start..end].to_vec();
-        if start > 0 && let Some(c) = out.first_mut() {
+        if start > 0
+            && let Some(c) = out.first_mut()
+        {
             *c = '…';
         }
-        if end < n && let Some(c) = out.last_mut() {
+        if end < n
+            && let Some(c) = out.last_mut()
+        {
             *c = '…';
         }
         out.into_iter().collect()
@@ -73,13 +77,22 @@ pub struct Doc {
 
 impl Doc {
     pub fn new(id: u32, title: &str, seed: &str, ret: &str) -> Doc {
-        Doc { id, title: Text::new(title), seed: Text::new(seed), ret: Text::new(ret) }
+        Doc {
+            id,
+            title: Text::new(title),
+            seed: Text::new(seed),
+            ret: Text::new(ret),
+        }
     }
 
     /// Each word counts where it is found first; the chat matched in the
     /// last of these places, which is what the excerpt shows.
     fn matches(&self, words: &[Vec<char>], width: usize) -> Option<Hit> {
-        let fields = [(Field::Title, &self.title), (Field::Seed, &self.seed), (Field::Return, &self.ret)];
+        let fields = [
+            (Field::Title, &self.title),
+            (Field::Seed, &self.seed),
+            (Field::Return, &self.ret),
+        ];
         let mut last: Option<(Field, &Text, usize)> = None;
         for word in words {
             let found = fields.iter().find_map(|(f, t)| Some((*f, *t, t.find(word)?)))?;
@@ -88,7 +101,12 @@ impl Doc {
             }
         }
         let (field, text, at) = last?;
-        Some(Hit { id: self.id, title: self.title.chars.iter().collect(), field, excerpt: text.excerpt(at, width) })
+        Some(Hit {
+            id: self.id,
+            title: self.title.chars.iter().collect(),
+            field,
+            excerpt: text.excerpt(at, width),
+        })
     }
 }
 
@@ -104,7 +122,10 @@ pub struct Hit {
 /// title first, then in the seed, then in the return; the newest first in
 /// each. Nothing for an empty query.
 pub fn search(docs: &[Doc], query: &str, width: usize) -> Vec<Hit> {
-    let words: Vec<Vec<char>> = query.split_whitespace().map(|w| w.chars().map(lower).collect()).collect();
+    let words: Vec<Vec<char>> = query
+        .split_whitespace()
+        .map(|w| w.chars().map(lower).collect())
+        .collect();
     let mut hits: Vec<Hit> = docs.iter().filter_map(|d| d.matches(&words, width)).collect();
     hits.sort_by_key(|h| (h.field, std::cmp::Reverse(h.id)));
     hits
@@ -129,14 +150,20 @@ mod tests {
             Doc::new(6, "other", "other", "other"),
         ];
         use Field::*;
-        assert_eq!(found(&docs, "tmux"), [(5, Title), (1, Title), (4, Seed), (2, Seed), (3, Return)]);
+        assert_eq!(
+            found(&docs, "tmux"),
+            [(5, Title), (1, Title), (4, Seed), (2, Seed), (3, Return)]
+        );
         assert_eq!(found(&docs, "  "), []);
         assert_eq!(found(&docs, "nowhere"), []);
     }
 
     #[test]
     fn every_word_must_match_in_any_order_and_place() {
-        let docs = [Doc::new(1, "Rust build", "fix the linker", "done È"), Doc::new(2, "Rust", "", "")];
+        let docs = [
+            Doc::new(1, "Rust build", "fix the linker", "done È"),
+            Doc::new(2, "Rust", "", ""),
+        ];
         assert_eq!(found(&docs, "BUILD rust"), [(1, Field::Title)]);
         assert_eq!(found(&docs, "linker rust"), [(1, Field::Seed)]);
         assert_eq!(found(&docs, "è rust link"), [(1, Field::Return)]);
@@ -146,11 +173,18 @@ mod tests {
     #[test]
     fn the_excerpt_is_one_short_line_around_the_match() {
         let long = format!("{}\n\n  the Needle\n{}", "before ".repeat(30), "after ".repeat(30));
-        let docs = [Doc::new(1, "t", &long, ""), Doc::new(2, "t", "a\nneedle", ""), Doc::new(3, "t", &format!("{long} İend"), "")];
+        let docs = [
+            Doc::new(1, "t", &long, ""),
+            Doc::new(2, "t", "a\nneedle", ""),
+            Doc::new(3, "t", &format!("{long} İend"), ""),
+        ];
         let hits = search(&docs, "needle", 30);
         assert_eq!(hits[1].excerpt, "a needle");
         let e = &hits[2].excerpt;
-        assert!(e.contains("the Needle after") && e.starts_with('…') && e.ends_with('…'), "{e}");
+        assert!(
+            e.contains("the Needle after") && e.starts_with('…') && e.ends_with('…'),
+            "{e}"
+        );
         assert_eq!(e.chars().count(), 30);
         let end = &search(&docs, "end", 30)[0].excerpt;
         assert!(end.starts_with('…') && end.ends_with("İend"), "{end}");

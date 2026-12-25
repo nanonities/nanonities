@@ -43,7 +43,10 @@ fn the_mark_turns_while_bytes_flow() {
     run::open(ctx, n.id, Default::default()).unwrap();
     let mark = || {
         let screen = ctx.tmux.capture(&ws.sidebar).unwrap();
-        screen.lines().rfind(|l| l.contains("Streams")).and_then(|l| l.trim_start_matches(['›', ' ']).chars().next())
+        screen
+            .lines()
+            .rfind(|l| l.contains("Streams"))
+            .and_then(|l| l.trim_start_matches(['›', ' ']).chars().next())
     };
     let turns = |c: Option<char>| c.is_some_and(|c| ('\u{2800}'..='\u{28ff}').contains(&c));
     wait_for("a quiet running mark", || mark() == Some('●'));

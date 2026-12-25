@@ -14,7 +14,8 @@ use std::str::FromStr;
 const OPEN: &str = ">>>";
 const CLOSE: &str = "<<<";
 /// The seed's line that explains the marks, and tells that they are there.
-pub const NOTE: &str = "The line held several subjects: this chat is only about the text between >>> and <<<; other chats have the rest.";
+pub const NOTE: &str =
+    "The line held several subjects: this chat is only about the text between >>> and <<<; other chats have the rest.";
 
 /// Where a line's parts go, as indexes into [`parts`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,11 +39,19 @@ impl FromStr for Plan {
     type Err = anyhow::Error;
 
     fn from_str(s: &str) -> anyhow::Result<Plan> {
-        let list = |g: &str| g.split(',').filter(|i| !i.is_empty()).map(str::parse).collect::<Result<Vec<usize>, _>>();
+        let list = |g: &str| {
+            g.split(',')
+                .filter(|i| !i.is_empty())
+                .map(str::parse)
+                .collect::<Result<Vec<usize>, _>>()
+        };
         let mut groups = s.trim().split('|').map(list);
         let here = groups.next().transpose()?.unwrap_or_default();
         let new = groups.collect::<Result<Vec<_>, _>>()?;
-        anyhow::ensure!(!new.is_empty() && new.iter().all(|g| !g.is_empty()), "a split without a new part: {s}");
+        anyhow::ensure!(
+            !new.is_empty() && new.iter().all(|g| !g.is_empty()),
+            "a split without a new part: {s}"
+        );
         Ok(Plan { here, new })
     }
 }
@@ -61,7 +70,9 @@ pub fn parts(message: &str, min_words: usize) -> Vec<Range<usize>> {
             return Vec::new();
         }
         let last = marks[marks.len() - 1].0;
-        let end = paragraphs(&message[last..]).first().map_or(message.len(), |p| last + p.end);
+        let end = paragraphs(&message[last..])
+            .first()
+            .map_or(message.len(), |p| last + p.end);
         let ends = marks[1..].iter().map(|m| m.0).chain([end]);
         marks.iter().zip(ends).map(|(m, end)| trim(message, m.0..end)).collect()
     } else {
@@ -84,22 +95,32 @@ pub fn parts(message: &str, min_words: usize) -> Vec<Range<usize>> {
             }
         }
     }
-    if out.len() < 2 || out.len() > ShiftCfg::SPLIT_MAX_PARTS { Vec::new() } else { out }
+    if out.len() < 2 || out.len() > ShiftCfg::SPLIT_MAX_PARTS {
+        Vec::new()
+    } else {
+        out
+    }
 }
 
 /// Text the user did not type: code, a terminal's output, Markdown from a
 /// reply, wrapped or long prose.
 fn is_paste(message: &str) -> bool {
     if crate::classify::words(message) > ShiftCfg::SPLIT_MAX_WORDS
-        || ["```", "**", OPEN, CLOSE, "[Pasted", "[nanonities]"].iter().any(|s| message.contains(s))
-        || message.chars().any(|c| ('\u{2500}'..='\u{25ff}').contains(&c) || c == '⏺' || c == '❯')
+        || ["```", "**", OPEN, CLOSE, "[Pasted", "[nanonities]"]
+            .iter()
+            .any(|s| message.contains(s))
+        || message
+            .chars()
+            .any(|c| ('\u{2500}'..='\u{25ff}').contains(&c) || c == '⏺' || c == '❯')
     {
         return true;
     }
     let mut lines = message.lines().peekable();
     while let Some(l) = lines.next() {
         let wrapped = l.chars().count() >= ShiftCfg::SPLIT_WRAP
-            && lines.peek().is_some_and(|n| !n.trim().is_empty() && mark_at(n.trim_start()).is_none());
+            && lines
+                .peek()
+                .is_some_and(|n| !n.trim().is_empty() && mark_at(n.trim_start()).is_none());
         if wrapped || l.starts_with("    ") || l.starts_with(['\t', '>', '|', '#', '<', '/', '!', '$', '{', '}']) {
             return true;
         }
@@ -116,7 +137,11 @@ fn is_paste(message: &str) -> bool {
 fn mark_at(text: &str) -> Option<u32> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     let mut rest = text[digits..].chars();
-    if digits == 0 || digits > 2 || !matches!(rest.next(), Some('.' | ')')) || !rest.next().is_some_and(char::is_whitespace) {
+    if digits == 0
+        || digits > 2
+        || !matches!(rest.next(), Some('.' | ')'))
+        || !rest.next().is_some_and(char::is_whitespace)
+    {
         return None;
     }
     text[..digits].parse().ok()
@@ -169,10 +194,34 @@ fn paragraphs(message: &str) -> Vec<Range<usize>> {
 }
 
 /// A paragraph that opens with one of these goes on with the one before.
-const BACK: &[&str] = &["it", "its", "this", "that", "these", "those", "they", "them", "he", "she", "but", "so", "then", "because", "and", "or", "if", "which", "otherwise", "instead"];
+const BACK: &[&str] = &[
+    "it",
+    "its",
+    "this",
+    "that",
+    "these",
+    "those",
+    "they",
+    "them",
+    "he",
+    "she",
+    "but",
+    "so",
+    "then",
+    "because",
+    "and",
+    "or",
+    "if",
+    "which",
+    "otherwise",
+    "instead",
+];
 
 fn refers_back(text: &str) -> bool {
-    let first = text.split(|c: char| !c.is_alphanumeric()).find(|w| !w.is_empty()).unwrap_or_default();
+    let first = text
+        .split(|c: char| !c.is_alphanumeric())
+        .find(|w| !w.is_empty())
+        .unwrap_or_default();
     BACK.contains(&first.to_lowercase().as_str())
 }
 
@@ -189,7 +238,10 @@ pub fn plan(stays: &[bool], alike: impl Fn(usize, usize) -> bool) -> Plan {
             }
         }
     }
-    let mut out = Plan { here: Vec::new(), new: Vec::new() };
+    let mut out = Plan {
+        here: Vec::new(),
+        new: Vec::new(),
+    };
     for g in 0..stays.len() {
         let of: Vec<usize> = (0..stays.len()).filter(|&i| group[i] == g).collect();
         if of.iter().any(|&i| stays[i]) {
@@ -204,7 +256,12 @@ pub fn plan(stays: &[bool], alike: impl Fn(usize, usize) -> bool) -> Plan {
 
 /// The text of some parts alone.
 pub fn text(message: &str, parts: &[Range<usize>], group: &[usize]) -> String {
-    group.iter().filter_map(|&i| parts.get(i)).map(|r| &message[r.clone()]).collect::<Vec<_>>().join("\n")
+    group
+        .iter()
+        .filter_map(|&i| parts.get(i))
+        .map(|r| &message[r.clone()])
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What the current session gets: what is in no part, then its own parts,
@@ -240,14 +297,23 @@ pub fn marked(message: &str, parts: &[Range<usize>], group: &[usize]) -> String 
 /// The marked parts of a seed; none when it does not come from a split.
 pub fn own(seed: &str) -> Option<String> {
     let (_, line) = seed.split_once(NOTE)?;
-    let own: Vec<&str> = line.split(OPEN).skip(1).filter_map(|t| t.split(CLOSE).next()).map(str::trim).collect();
+    let own: Vec<&str> = line
+        .split(OPEN)
+        .skip(1)
+        .filter_map(|t| t.split(CLOSE).next())
+        .map(str::trim)
+        .collect();
     (!own.is_empty()).then(|| own.join("\n"))
 }
 
 /// A part's text without its number, for a title.
 pub fn unnumbered(text: &str) -> &str {
     match mark_at(text) {
-        Some(_) => text.trim_start_matches(|c: char| c.is_ascii_digit()).get(1..).unwrap_or_default().trim_start(),
+        Some(_) => text
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .get(1..)
+            .unwrap_or_default()
+            .trim_start(),
         None => text,
     }
 }
@@ -272,7 +338,10 @@ mod tests {
         );
         assert_eq!(
             texts("fix the parser error messages\nin the lexer too\n \nplan the trip to Rome, è bella\n"),
-            ["fix the parser error messages\nin the lexer too", "plan the trip to Rome, è bella"]
+            [
+                "fix the parser error messages\nin the lexer too",
+                "plan the trip to Rome, è bella"
+            ]
         );
     }
 
@@ -295,7 +364,10 @@ mod tests {
         assert!(texts("fix the parser error messages\n\nthanks a lot").is_empty());
         assert!(texts("hi there\n\nfix the parser error messages").is_empty());
         assert!(texts("fix the parser error messages\n\nIt should name the file and line").is_empty());
-        assert_eq!(texts("1. ok go\n2. fix the parser error messages\n3. plan the trip to Rome").len(), 2);
+        assert_eq!(
+            texts("1. ok go\n2. fix the parser error messages\n3. plan the trip to Rome").len(),
+            2
+        );
     }
 
     #[test]
@@ -321,17 +393,38 @@ mod tests {
     fn parts_about_one_subject_stay_together() {
         let pairs = |p: &'static [(usize, usize)]| move |a: usize, b: usize| p.contains(&(a, b));
         let p = plan(&[true, false, false, true], pairs(&[]));
-        assert_eq!(p, Plan { here: vec![0, 3], new: vec![vec![1], vec![2]] });
+        assert_eq!(
+            p,
+            Plan {
+                here: vec![0, 3],
+                new: vec![vec![1], vec![2]]
+            }
+        );
         let p = plan(&[false, false, false], pairs(&[(0, 1)]));
-        assert_eq!(p, Plan { here: vec![], new: vec![vec![0, 1], vec![2]] });
+        assert_eq!(
+            p,
+            Plan {
+                here: vec![],
+                new: vec![vec![0, 1], vec![2]]
+            }
+        );
         // Close to a part that stays, through another one.
         let p = plan(&[true, false, false], pairs(&[(0, 2), (1, 2)]));
-        assert_eq!(p, Plan { here: vec![0, 1, 2], new: vec![] });
+        assert_eq!(
+            p,
+            Plan {
+                here: vec![0, 1, 2],
+                new: vec![]
+            }
+        );
     }
 
     #[test]
     fn a_plan_reads_back() {
-        for (s, here, new) in [("0,2|1|3", vec![0, 2], vec![vec![1], vec![3]]), ("|0|1", vec![], vec![vec![0], vec![1]])] {
+        for (s, here, new) in [
+            ("0,2|1|3", vec![0, 2], vec![vec![1], vec![3]]),
+            ("|0|1", vec![], vec![vec![0], vec![1]]),
+        ] {
             let p: Plan = s.parse().unwrap();
             assert_eq!(p, Plan { here, new });
             assert_eq!(p.to_string(), s);
@@ -346,8 +439,14 @@ mod tests {
         let p = parts(m, 4);
         assert_eq!(kept(m, &p, &[0]), "For today: 1. fix the parser errors Be quick.");
         let line = marked(m, &p, &[1]);
-        assert_eq!(line, "For today:\n1. fix the parser errors\n>>> 2. plan the trip to Rome <<<\n\nBe quick.");
-        assert_eq!(own(&format!("head\n{NOTE}\n\n{line}")).as_deref(), Some("2. plan the trip to Rome"));
+        assert_eq!(
+            line,
+            "For today:\n1. fix the parser errors\n>>> 2. plan the trip to Rome <<<\n\nBe quick."
+        );
+        assert_eq!(
+            own(&format!("head\n{NOTE}\n\n{line}")).as_deref(),
+            Some("2. plan the trip to Rome")
+        );
         assert_eq!(own("a seed with >>> marks <<<"), None);
         assert_eq!(unnumbered("2. plan the trip"), "plan the trip");
         assert_eq!(unnumbered("plan 2. x"), "plan 2. x");

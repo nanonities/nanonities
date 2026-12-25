@@ -61,7 +61,8 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> Result<PathBuf> {
     let path = store.dir().join("claude-settings.json");
     let exe = sh_quote(&exe.display().to_string());
-    let hook = |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
+    let hook =
+        |sub: &str| serde_json::json!([ { "hooks": [ { "type": "command", "command": format!("{exe} {sub}") } ] } ]);
     let mut edited = hook("edited");
     edited[0]["matcher"] = "Edit|Write".into();
     // claude goes on when a hook fails: a gate that cannot run asks.
@@ -84,8 +85,14 @@ pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> R
 /// Whether this claude command has the settings with the hook that has some
 /// commands always asked, whatever claude's mode.
 pub fn gated(argv: &[String]) -> bool {
-    let file = argv.iter().position(|a| a == "--settings").and_then(|i| argv.get(i + 1));
-    let json = file.and_then(|f| fs::read_to_string(f).ok()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).unwrap_or_default();
+    let file = argv
+        .iter()
+        .position(|a| a == "--settings")
+        .and_then(|i| argv.get(i + 1));
+    let json = file
+        .and_then(|f| fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .unwrap_or_default();
     let list = |v: &serde_json::Value| v.as_array().cloned().unwrap_or_default();
     list(&json["hooks"]["PreToolUse"])
         .iter()
@@ -113,7 +120,11 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     // seed's first line: not what this one is about.
     let own = |l: &str| {
         let line = without_header(l);
-        if line.len() < l.len() { classify::about("", line) } else { line.to_string() }
+        if line.len() < l.len() {
+            classify::about("", line)
+        } else {
+            line.to_string()
+        }
     };
     let lines: Vec<String> = lines.iter().map(|l| own(notice::strip(l))).collect();
     let message = notice::strip(message);
@@ -143,7 +154,11 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         classify::score(message, &context).ok()
     };
     let over = over_budget(ctx, &n, settings.budget_cut);
-    let mut v = if answer { Verdict::Same } else { classify::verdict(message, &context, score, over, &cfg) };
+    let mut v = if answer {
+        Verdict::Same
+    } else {
+        classify::verdict(message, &context, score, over, &cfg)
+    };
     if v == Verdict::Shift
         && classify::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
     {
@@ -174,7 +189,10 @@ fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Resu
     if below <= 0.0 || parts.is_empty() || context.trim().is_empty() {
         return Ok(None);
     }
-    let texts: Vec<String> = parts.iter().map(|r| split::unnumbered(&message[r.clone()]).to_string()).collect();
+    let texts: Vec<String> = parts
+        .iter()
+        .map(|r| split::unnumbered(&message[r.clone()]).to_string())
+        .collect();
     let mut stays = Vec::new();
     let mut alike = Vec::new();
     for t in &texts {
@@ -252,7 +270,11 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
         through(&ctx.store, id, &s.prompt)?;
         return notice_context(ctx, id);
     }
-    let transcript = s.transcript_path.as_ref().and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+    let transcript = s
+        .transcript_path
+        .as_ref()
+        .and_then(|p| fs::read_to_string(p).ok())
+        .unwrap_or_default();
     let mut lines = claude_user_lines(&transcript);
     // The transcript may already hold this prompt.
     if lines.last().is_some_and(|l| l.trim() == text) {
@@ -284,7 +306,9 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
 /// The notice and the queued notes as claude's hook gives them: context added after the prompt.
 fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
     let n = ctx.store.get(id)?;
-    let Some(note) = notice::added(&ctx.store, &n)? else { return Ok(None) };
+    let Some(note) = notice::added(&ctx.store, &n)? else {
+        return Ok(None);
+    };
     let out = serde_json::json!({
         "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": note }
     });
@@ -311,7 +335,13 @@ fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a
     let start = entries[..end].iter().rposition(user).map_or(0, |i| i + 1);
     entries[start..end]
         .iter()
-        .filter_map(|e| if let Entry::Assistant(t) = e { Some(t.as_str()) } else { None })
+        .filter_map(|e| {
+            if let Entry::Assistant(t) = e {
+                Some(t.as_str())
+            } else {
+                None
+            }
+        })
         .collect()
 }
 
@@ -320,7 +350,9 @@ fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a
 pub fn claude_user_lines(transcript: &str) -> Vec<String> {
     let mut out = Vec::new();
     for line in transcript.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if v["type"] != "user" || v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
             continue;
         }
@@ -336,7 +368,8 @@ pub fn claude_user_lines(transcript: &str) -> Vec<String> {
             _ => continue,
         };
         let t = text.trim();
-        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::thread::from_agent(t) {
+        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::thread::from_agent(t)
+        {
             continue;
         }
         out.push(t.to_string());
@@ -345,7 +378,10 @@ pub fn claude_user_lines(transcript: &str) -> Vec<String> {
 }
 
 fn now_ms() -> u128 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
 }
 
 /// Holds `message` for [`WAIT`]. A second offer replaces the first.
@@ -390,11 +426,20 @@ fn pending(store: &Store) -> Result<Vec<Pending>> {
             continue;
         }
         let text = fs::read_to_string(&path)?;
-        let Some((head, message)) = text.split_once('\n') else { continue };
+        let Some((head, message)) = text.split_once('\n') else {
+            continue;
+        };
         let mut head = head.split_whitespace();
-        let Some(Ok(at)) = head.next().map(str::parse::<u128>) else { continue };
+        let Some(Ok(at)) = head.next().map(str::parse::<u128>) else {
+            continue;
+        };
         let budget = head.next() == Some("budget");
-        out.push(Pending { id: n.id, at, message: message.to_string(), budget });
+        out.push(Pending {
+            id: n.id,
+            at,
+            message: message.to_string(),
+            budget,
+        });
     }
     Ok(out)
 }
@@ -402,7 +447,13 @@ fn pending(store: &Store) -> Result<Vec<Pending>> {
 /// Nitties with a line still waiting: true for a budget cut.
 pub fn waiting_ids(store: &Store) -> Result<Vec<(u32, bool)>> {
     let mut out: Vec<(u32, bool)> = pending(store)?.into_iter().map(|p| (p.id, p.budget)).collect();
-    out.extend(store.all()?.into_iter().filter(|n| n.file(HANDOFF_WAIT).is_file()).map(|n| (n.id, true)));
+    out.extend(
+        store
+            .all()?
+            .into_iter()
+            .filter(|n| n.file(HANDOFF_WAIT).is_file())
+            .map(|n| (n.id, true)),
+    );
     Ok(out)
 }
 
@@ -470,9 +521,15 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
         crate::prompt::LINE,
         message.trim()
     );
-    let child = ctx.store.create_kind(Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
+    let child = ctx
+        .store
+        .create_kind(Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
-    let layer = crate::config::Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..crate::config::Layer::default() };
+    let layer = crate::config::Layer {
+        harness: n.meta.harness.clone(),
+        llm: n.meta.llm.clone(),
+        ..crate::config::Layer::default()
+    };
     run::open(ctx, child.id, layer)?;
     run::show(ctx, child.id, true)?;
     Ok(child.id)
@@ -505,7 +562,9 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
         return Ok(false);
     }
     let text = fs::read_to_string(&path)?;
-    let Some((head, message)) = text.split_once('\n') else { return Ok(false) };
+    let Some((head, message)) = text.split_once('\n') else {
+        return Ok(false);
+    };
     if head.ends_with(" budget") {
         crate::relay::stay(&n)?;
     }
@@ -534,12 +593,18 @@ fn is_claude(n: &crate::nitty::Nitty) -> bool {
 
 /// Gives n8s's own words, or a line that waited, to the running session.
 fn type_in(ctx: &Ctx, n: &crate::nitty::Nitty, pane: &str, text: &str) -> Result<()> {
-    if crate::headless::line(ctx, n, text)? { Ok(()) } else { ctx.tmux.type_line(pane, text) }
+    if crate::headless::line(ctx, n, text)? {
+        Ok(())
+    } else {
+        ctx.tmux.type_line(pane, text)
+    }
 }
 
 /// The waiting line of the shown nitty, if it is still waiting.
 pub fn waiting(store: &Store, id: u32) -> bool {
-    store.get(id).is_ok_and(|n| n.file(SHIFT).is_file() || n.file(HANDOFF_WAIT).is_file())
+    store
+        .get(id)
+        .is_ok_and(|n| n.file(SHIFT).is_file() || n.file(HANDOFF_WAIT).is_file())
 }
 
 /// Opens the child, or a split line's, and drops the waiting line.
@@ -609,7 +674,11 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
     }
     if left {
         // One conversation: the end of it is where the next line goes.
-        let at = if crate::headless::in_main(ctx)? { children.len() - 1 } else { 0 };
+        let at = if crate::headless::in_main(ctx)? {
+            children.len() - 1
+        } else {
+            0
+        };
         run::show(ctx, children[at], true)?;
     }
     Ok(children)
@@ -617,12 +686,20 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
 
 /// The nitty's pane, when its harness runs.
 fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
-    Ok(ctx.tmux.pane_of(n.id)?.filter(|p| p.state == "running" && !p.dead).map(|p| p.id))
+    Ok(ctx
+        .tmux
+        .pane_of(n.id)?
+        .filter(|p| p.state == "running" && !p.dead)
+        .map(|p| p.id))
 }
 
 /// Starts a new subject's session, on the harness of the nitty it came from.
 fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
-    let layer = crate::config::Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..crate::config::Layer::default() };
+    let layer = crate::config::Layer {
+        harness: n.meta.harness.clone(),
+        llm: n.meta.llm.clone(),
+        ..crate::config::Layer::default()
+    };
     run::open(ctx, child, layer).map(drop)
 }
 
@@ -639,8 +716,14 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
     if s.split_below <= 0.0 || parts.is_empty() {
         return Ok(None);
     }
-    let texts: Vec<String> = parts.iter().map(|r| split::unnumbered(&text[r.clone()]).to_string()).collect();
-    let alike = texts.iter().map(|t| classify::scores(t, &texts)).collect::<Result<Vec<_>>>()?;
+    let texts: Vec<String> = parts
+        .iter()
+        .map(|r| split::unnumbered(&text[r.clone()]).to_string())
+        .collect();
+    let alike = texts
+        .iter()
+        .map(|t| classify::scores(t, &texts))
+        .collect::<Result<Vec<_>>>()?;
     let plan = split::plan(&vec![false; texts.len()], |i, j| alike[i][j] >= s.split_below);
     Ok((plan.new.len() > 1).then_some(plan))
 }
@@ -650,7 +733,10 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
 /// the store has the text, before the chat is shown: that may end the pane
 /// this runs in.
 pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<Option<u32>> {
-    anyhow::ensure!(!new_waits(&ctx.store), "the prompt before this one still waits for its chats");
+    anyhow::ensure!(
+        !new_waits(&ctx.store),
+        "the prompt before this one still waits for its chats"
+    );
     // Without the model it is one chat.
     if let Ok(Some(plan)) = new_plan(ctx, text) {
         offer_new(&ctx.store, text, harness.as_deref(), &plan)?;
@@ -688,7 +774,12 @@ fn held_new(store: &Store) -> Result<Option<Held>> {
     let mut head = head.splitn(3, ' ');
     let at = head.next().and_then(|t| t.parse().ok()).unwrap_or(0);
     let harness = head.next().filter(|h| *h != "-").map(String::from);
-    Ok(Some(Held { at, harness, plan: head.next().unwrap_or_default().parse(), text: text.to_string() }))
+    Ok(Some(Held {
+        at,
+        harness,
+        plan: head.next().unwrap_or_default().parse(),
+        text: text.to_string(),
+    }))
 }
 
 fn open_new(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<u32> {
@@ -696,14 +787,23 @@ fn open_new(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce())
     // From here the chat holds the text.
     kept();
     let _ = fs::remove_file(ctx.store.dir().join(NEW_SPLIT));
-    run::open(ctx, n.id, crate::config::Layer { harness, ..crate::config::Layer::default() })?;
+    run::open(
+        ctx,
+        n.id,
+        crate::config::Layer {
+            harness,
+            ..crate::config::Layer::default()
+        },
+    )?;
     run::show(ctx, n.id, true)?;
     Ok(n.id)
 }
 
 /// Alt+Shift+s on a new prompt that waits: one chat has all of it.
 pub fn keep_new(ctx: &Ctx) -> Result<Option<u32>> {
-    let Some(h) = held_new(&ctx.store)? else { return Ok(None) };
+    let Some(h) = held_new(&ctx.store)? else {
+        return Ok(None);
+    };
     open_new(ctx, &h.text, h.harness, || {}).map(Some)
 }
 
@@ -711,7 +811,9 @@ pub fn keep_new(ctx: &Ctx) -> Result<Option<u32>> {
 /// ones, each seeded with the whole prompt and its own part marked. The
 /// first is shown.
 pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
-    let Some(h) = held_new(&ctx.store)? else { return Ok(None) };
+    let Some(h) = held_new(&ctx.store)? else {
+        return Ok(None);
+    };
     if now_ms().saturating_sub(h.at) < WAIT.as_millis() {
         return Ok(None);
     }
@@ -728,7 +830,14 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
     }
     fs::remove_file(ctx.store.dir().join(NEW_SPLIT))?;
     for &id in &ids {
-        run::open(ctx, id, crate::config::Layer { harness: h.harness.clone(), ..crate::config::Layer::default() })?;
+        run::open(
+            ctx,
+            id,
+            crate::config::Layer {
+                harness: h.harness.clone(),
+                ..crate::config::Layer::default()
+            },
+        )?;
     }
     run::show(ctx, ids[0], true)?;
     Ok(Some(ids))
@@ -755,11 +864,15 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Res
 /// follows meaning, not where the line was typed; the match only decides
 /// where the new nitty sits. Without the model it stays under `n`.
 pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u32> {
-    let Ok(mut all) = ctx.store.all() else { return Some(n.id) };
+    let Ok(mut all) = ctx.store.all() else {
+        return Some(n.id);
+    };
     // Shallow first, then by id: a tie goes to the deeper, then the newer.
     all.sort_by_key(|a| (a.level(), a.id));
     let texts: Vec<String> = all.iter().map(|a| classify::about(&a.meta.title, &a.seed)).collect();
-    let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
+    let above = ctx
+        .launch_settings()
+        .map_or(crate::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
     match classify::scores(message, &texts) {
         Ok(scores) => {
             let scored: Vec<(u32, f32)> = all.iter().map(|a| a.id).zip(scores).collect();
@@ -770,7 +883,11 @@ pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u3
 }
 
 pub fn title_of(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("untitled");
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("untitled");
     if line.chars().count() <= 60 {
         return line.to_string();
     }
@@ -833,12 +950,17 @@ mod tests {
         assert_eq!(off["hooks"], v["hooks"]);
         let cmd = &v["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"];
         assert_eq!(cmd, r#"'/opt/it'\''s/n8s' claude-submit"#);
-        assert_eq!(v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' claude-ask"#);
+        assert_eq!(
+            v["hooks"]["PermissionRequest"][0]["hooks"][0]["command"],
+            r#"'/opt/it'\''s/n8s' claude-ask"#
+        );
         assert_eq!(v["hooks"]["PreToolUse"][0]["matcher"], "Bash");
         let with = |f: &Path| gated(&["claude".into(), "--settings".into(), f.display().to_string()]);
         assert!(with(&store.dir().join("claude-settings.json")));
         fs::write(dir.path().join("old.json"), r#"{"hooks":{"Stop":[]}}"#).unwrap();
-        assert!(!with(&dir.path().join("old.json")) && !with(&dir.path().join("none.json")) && !gated(&["claude".into()]));
+        assert!(
+            !with(&dir.path().join("old.json")) && !with(&dir.path().join("none.json")) && !gated(&["claude".into()])
+        );
         // The binary is not there: the gate asks.
         let gate = v["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap();
         assert!(gate.starts_with(r#"'/opt/it'\''s/n8s' claude-gate || "#), "{gate}");
@@ -847,11 +969,21 @@ mod tests {
         assert!(out.status.success() && said["hookSpecificOutput"]["permissionDecision"] == "ask");
         assert_eq!(v["hooks"]["PostToolUse"][0]["matcher"], "Edit|Write");
         // The relay's run for every tool, beside those two.
-        for (event, i, sub) in [("PreToolUse", 1, "claude-before"), ("PostToolUse", 1, "claude-after"), ("PostToolUseFailure", 0, "claude-after")] {
+        for (event, i, sub) in [
+            ("PreToolUse", 1, "claude-before"),
+            ("PostToolUse", 1, "claude-after"),
+            ("PostToolUseFailure", 0, "claude-after"),
+        ] {
             let h = &v["hooks"][event][i];
-            assert!(h.get("matcher").is_none() && h["hooks"][0]["command"].as_str().unwrap().ends_with(sub), "{event}");
+            assert!(
+                h.get("matcher").is_none() && h["hooks"][0]["command"].as_str().unwrap().ends_with(sub),
+                "{event}"
+            );
         }
-        assert_eq!(v["hooks"]["PostToolUse"][0]["hooks"][0]["command"], r#"'/opt/it'\''s/n8s' edited"#);
+        assert_eq!(
+            v["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
+            r#"'/opt/it'\''s/n8s' edited"#
+        );
     }
 
     #[test]

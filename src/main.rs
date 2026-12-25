@@ -1,11 +1,11 @@
 use anyhow::Result;
 use clap::{Parser, Subcommand};
-use nanonities::topics::Id;
 use nanonities::classify::Verdict;
 use nanonities::config::Layer;
 use nanonities::nitty::{RETURN, State, Store};
-use nanonities::shift;
 use nanonities::run::{self, Closed, Ctx, Opened};
+use nanonities::shift;
+use nanonities::topics::Id;
 use nanonities::{pane, sidebar};
 
 /// A tree of short LLM agent sessions: one subject per session. Alone, opens
@@ -240,7 +240,11 @@ fn main() -> Result<()> {
             for n in all {
                 let indent = "  ".repeat(n.level() - 1);
                 let star = if live.contains_key(&n.id) { "*" } else { " " };
-                let ret = if n.meta.state == State::Open && n.file(RETURN).exists() { "  (return written)" } else { "" };
+                let ret = if n.meta.state == State::Open && n.file(RETURN).exists() {
+                    "  (return written)"
+                } else {
+                    ""
+                };
                 println!("{indent}{}{star}{:>3} {}{ret}", n.meta.state.mark(), n.id, n.meta.title);
             }
         }
@@ -251,17 +255,31 @@ fn main() -> Result<()> {
             if hits.is_empty() {
                 eprintln!("nothing found");
             }
-            let states: std::collections::BTreeMap<u32, State> = store.all()?.iter().map(|n| (n.id, n.meta.state)).collect();
+            let states: std::collections::BTreeMap<u32, State> =
+                store.all()?.iter().map(|n| (n.id, n.meta.state)).collect();
             for h in hits {
                 let state = states.get(&h.id).map_or("", |s| s.name());
                 // The title is already on the line.
-                let excerpt = if h.field == Field::Title { String::new() } else { format!(": {}", h.excerpt) };
+                let excerpt = if h.field == Field::Title {
+                    String::new()
+                } else {
+                    format!(": {}", h.excerpt)
+                };
                 println!("{:>3} {state:<8} {}  [{}{excerpt}]", h.id, h.title, h.field.name());
             }
         }
-        Cmd::Open { id, detached, harness, llm } => {
+        Cmd::Open {
+            id,
+            detached,
+            harness,
+            llm,
+        } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
-            let cli = Layer { harness, llm, ..Layer::default() };
+            let cli = Layer {
+                harness,
+                llm,
+                ..Layer::default()
+            };
             let (opened, _) = run::open(&ctx, id, cli)?;
             let what = match opened {
                 Opened::Started => "started",
@@ -312,21 +330,32 @@ fn main() -> Result<()> {
         Cmd::Classify { id } => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
             let raw = std::io::read_to_string(std::io::stdin())?;
-            let input: ClassifyIn = serde_json::from_str(&raw).unwrap_or(ClassifyIn { lines: Vec::new(), reply: String::new(), message: raw });
-            let v = shift::judge(&ctx, id, &input.lines, &input.reply, &input.message)?;
-            println!("{}", match v {
-                Verdict::Same => "same".to_string(),
-                Verdict::Shift => "shift".to_string(),
-                Verdict::Budget => "budget".to_string(),
-                Verdict::Split(plan) => format!("split {plan}"),
+            let input: ClassifyIn = serde_json::from_str(&raw).unwrap_or(ClassifyIn {
+                lines: Vec::new(),
+                reply: String::new(),
+                message: raw,
             });
+            let v = shift::judge(&ctx, id, &input.lines, &input.reply, &input.message)?;
+            println!(
+                "{}",
+                match v {
+                    Verdict::Same => "same".to_string(),
+                    Verdict::Shift => "shift".to_string(),
+                    Verdict::Budget => "budget".to_string(),
+                    Verdict::Split(plan) => format!("split {plan}"),
+                }
+            );
         }
         Cmd::ClaudeSubmit => {
             // A hook never stops the prompt by failing: any error lets it through.
             let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
             let out = (|| -> Result<Option<String>> {
-                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else { return Ok(None) };
-                let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else {
+                    return Ok(None);
+                };
+                let from = std::env::var_os("N8S_RETURN")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or(cwd.clone());
                 let ctx = Ctx::new(Store::find(&from)?)?;
                 shift::claude_submit(&ctx, id, &raw)
             })();
@@ -340,7 +369,10 @@ fn main() -> Result<()> {
             // Never fails the turn.
             // A driver marks the end itself, once no line is queued.
             if std::env::var_os(nanonities::drive::DRIVEN).is_none()
-                && let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                && let Some(dir) = std::env::var_os("N8S_RETURN")
+                    .map(std::path::PathBuf::from)
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            {
                 let _ = std::fs::remove_file(dir.join(nanonities::nitty::ASKING));
                 let _ = std::fs::write(dir.join(nanonities::nitty::WAITING), "");
             }
@@ -349,21 +381,31 @@ fn main() -> Result<()> {
             // Prints nothing: the decision stays the user's. A driver has the
             // questions of its own chat.
             if std::env::var_os(nanonities::drive::DRIVEN).is_none()
-                && let Some(dir) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| p.parent().map(|d| d.to_path_buf())) {
+                && let Some(dir) = std::env::var_os("N8S_RETURN")
+                    .map(std::path::PathBuf::from)
+                    .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+            {
                 let _ = std::fs::write(dir.join(nanonities::nitty::ASKING), "");
             }
         }
         Cmd::ClaudeGate => {
             // On any error the user is asked, or auto mode would run it.
-            let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+            let from = std::env::var_os("N8S_RETURN")
+                .map(std::path::PathBuf::from)
+                .unwrap_or(cwd.clone());
             let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
-            if let Some(json) = nanonities::approve::gate(&raw, Store::find(&from).ok().as_ref().map(|s| s.root.as_path())) {
+            if let Some(json) =
+                nanonities::approve::gate(&raw, Store::find(&from).ok().as_ref().map(|s| s.root.as_path()))
+            {
                 println!("{json}");
             }
         }
         Cmd::ClaudeBefore => {
             let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
-            if let Some(json) = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).and_then(|p| nanonities::relay::before_tool(p.parent()?, &raw)) {
+            if let Some(json) = std::env::var_os("N8S_RETURN")
+                .map(std::path::PathBuf::from)
+                .and_then(|p| nanonities::relay::before_tool(p.parent()?, &raw))
+            {
                 println!("{json}");
             }
         }
@@ -371,8 +413,12 @@ fn main() -> Result<()> {
             // Never fails the turn: at worst it is not handed over.
             let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
             let out = (|| -> Result<Option<String>> {
-                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else { return Ok(None) };
-                let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else {
+                    return Ok(None);
+                };
+                let from = std::env::var_os("N8S_RETURN")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or(cwd.clone());
                 nanonities::relay::after_tool(&Ctx::new(Store::find(&from)?)?, id, &raw)
             })();
             match out {
@@ -385,9 +431,15 @@ fn main() -> Result<()> {
             // Never fails the turn: at worst the edit is noted back.
             let raw = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
             let done = (|| -> Result<()> {
-                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else { return Ok(()) };
-                let Some((path, edit)) = nanonities::notice::parse_edit(&raw)? else { return Ok(()) };
-                let from = std::env::var_os("N8S_RETURN").map(std::path::PathBuf::from).unwrap_or(cwd.clone());
+                let Some(id) = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok()) else {
+                    return Ok(());
+                };
+                let Some((path, edit)) = nanonities::notice::parse_edit(&raw)? else {
+                    return Ok(());
+                };
+                let from = std::env::var_os("N8S_RETURN")
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or(cwd.clone());
                 let store = Store::find(&from)?;
                 nanonities::notice::own_edit(&store, &store.get(id)?, &path, &edit)
             })();
@@ -451,7 +503,10 @@ fn main() -> Result<()> {
                 }
                 TopicCmd::Share { topic, name } => {
                     let id = nanonities::topics::share(&ctx.store, topic, &name)?;
-                    println!("topic {topic} is now {id}: {}", nanonities::topics::agents_rel(&id).display());
+                    println!(
+                        "topic {topic} is now {id}: {}",
+                        nanonities::topics::agents_rel(&id).display()
+                    );
                 }
             }
         }

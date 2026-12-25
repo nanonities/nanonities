@@ -81,7 +81,9 @@ impl Id {
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
         let starts = name.starts_with(|c: char| c.is_ascii_alphanumeric());
         if !starts || !name.chars().all(plain) || name.chars().all(|c| c.is_ascii_digit()) {
-            bail!("\"{name}\" cannot name a topic: use letters, digits, `-`, `_` and `.`, starting with a letter or digit, not digits only");
+            bail!(
+                "\"{name}\" cannot name a topic: use letters, digits, `-`, `_` and `.`, starting with a letter or digit, not digits only"
+            );
         }
         Ok(Id::Shared(name.to_string()))
     }
@@ -146,7 +148,12 @@ fn move_old(store: &Store) -> Result<()> {
     if old_dir.is_dir() && !new_dir.exists() {
         rename_once(&old_dir, &new_dir)?;
     }
-    let olds = [new_dir.join(FILE), new_dir.join(OLD_FILE), old_dir.join(OLD_FILE), store.dir().join(OLD_FILE)];
+    let olds = [
+        new_dir.join(FILE),
+        new_dir.join(OLD_FILE),
+        old_dir.join(OLD_FILE),
+        store.dir().join(OLD_FILE),
+    ];
     match olds.iter().find(|p| p.is_file()) {
         Some(old) => rename_once(old, &path(store)),
         None => Ok(()),
@@ -164,7 +171,9 @@ fn rename_once(from: &Path, to: &Path) -> Result<()> {
 /// The shared topics, by name: the folders with a file of decisions. A link
 /// is not one, nor a folder with a number.
 fn shared(store: &Store) -> Vec<Id> {
-    let Ok(dir) = fs::read_dir(store.root.join(DIR)) else { return Vec::new() };
+    let Ok(dir) = fs::read_dir(store.root.join(DIR)) else {
+        return Vec::new();
+    };
     let mut names: Vec<String> = dir
         .flatten()
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.path().join(AGENTS).is_file())
@@ -176,7 +185,9 @@ fn shared(store: &Store) -> Vec<Id> {
 
 /// The title a shared topic's file gives: its first line with text.
 fn first_line(text: &str) -> Option<&str> {
-    text.lines().map(|l| l.trim_start_matches('#').trim()).find(|l| !l.is_empty())
+    text.lines()
+        .map(|l| l.trim_start_matches('#').trim())
+        .find(|l| !l.is_empty())
 }
 
 /// The file with `title` as its first line, in place of the heading there.
@@ -216,7 +227,11 @@ impl Topics {
     fn add_shared(&mut self, store: &Store) {
         for id in shared(store) {
             if self.get(&id).is_none() {
-                self.list.push(Topic { id, title: None, nitties: Vec::new() });
+                self.list.push(Topic {
+                    id,
+                    title: None,
+                    nitties: Vec::new(),
+                });
             }
         }
         for t in self.list.iter_mut().filter(|t| t.id.is_shared()) {
@@ -265,7 +280,10 @@ impl Topics {
     }
 
     fn next_id(&self) -> Id {
-        let numbers = self.list.iter().filter_map(|c| if let Id::Local(n) = c.id { Some(n) } else { None });
+        let numbers = self
+            .list
+            .iter()
+            .filter_map(|c| if let Id::Local(n) = c.id { Some(n) } else { None });
         Id::Local(numbers.max().unwrap_or(0) + 1)
     }
 
@@ -289,7 +307,9 @@ impl Topics {
                 .iter()
                 .enumerate()
                 .flat_map(|(k, c)| {
-                    c.nitties.iter().filter_map(move |m| tops.iter().find(|(t, _)| t == m).map(|(_, a)| (k, a.clone())))
+                    c.nitties
+                        .iter()
+                        .filter_map(move |m| tops.iter().find(|(t, _)| t == m).map(|(_, a)| (k, a.clone())))
                 })
                 .collect();
             let texts: Vec<String> = members.iter().map(|(_, a)| a.clone()).collect();
@@ -305,7 +325,11 @@ impl Topics {
             match best {
                 Some(k) => self.list[k].nitties.push(*id),
                 None => {
-                    let c = Topic { id: self.next_id(), title: None, nitties: vec![*id] };
+                    let c = Topic {
+                        id: self.next_id(),
+                        title: None,
+                        nitties: vec![*id],
+                    };
                     self.list.push(c);
                 }
             }
@@ -331,11 +355,20 @@ impl Topics {
             Some(to) => to,
             None => {
                 let id = self.next_id();
-                self.list.push(Topic { id: id.clone(), title: None, nitties: Vec::new() });
+                self.list.push(Topic {
+                    id: id.clone(),
+                    title: None,
+                    nitties: Vec::new(),
+                });
                 id
             }
         };
-        self.list.iter_mut().find(|c| c.id == to).expect("checked").nitties.push(nitty);
+        self.list
+            .iter_mut()
+            .find(|c| c.id == to)
+            .expect("checked")
+            .nitties
+            .push(nitty);
         self.prune();
         Ok(to)
     }
@@ -344,9 +377,15 @@ impl Topics {
     /// its file's first line. An empty title goes back to the default.
     pub fn rename(&mut self, store: &Store, topic: &Id, title: &str) -> Result<()> {
         let title = title.trim();
-        let c = self.list.iter_mut().find(|c| c.id == *topic).with_context(|| format!("no topic {topic}"))?;
+        let c = self
+            .list
+            .iter_mut()
+            .find(|c| c.id == *topic)
+            .with_context(|| format!("no topic {topic}"))?;
         c.title = (!title.is_empty()).then(|| title.to_string());
-        let Id::Shared(name) = topic else { return self.save(store) };
+        let Id::Shared(name) = topic else {
+            return self.save(store);
+        };
         let path = store.root.join(agents_rel(topic));
         let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         crate::nitty::replace(&path, &with_title(&text, if title.is_empty() { name } else { title }))
@@ -360,11 +399,21 @@ pub fn share(store: &Store, number: u32, name: &str) -> Result<Id> {
     let _lock = store.lock()?;
     let all = store.all()?;
     let mut topics = Topics::load(store)?;
-    let topic = topics.list.iter_mut().find(|t| t.id == Id::Local(number)).with_context(|| format!("no topic {number}"))?;
+    let topic = topics
+        .list
+        .iter_mut()
+        .find(|t| t.id == Id::Local(number))
+        .with_context(|| format!("no topic {number}"))?;
     let title = Topics::title(topic, &all);
-    let (from, to) = (store.root.join(DIR).join(number.to_string()), store.root.join(DIR).join(name));
+    let (from, to) = (
+        store.root.join(DIR).join(number.to_string()),
+        store.root.join(DIR).join(name),
+    );
     if fs::symlink_metadata(&to).is_ok() {
-        bail!("there is already a {}: choose another name, or move the chats there", to.display());
+        bail!(
+            "there is already a {}: choose another name, or move the chats there",
+            to.display()
+        );
     }
     let had = from.is_dir();
     if had {
@@ -390,7 +439,10 @@ pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
     let tops = tops_of(all);
     let mut ch = Topics::load(store)?;
     let settled = tops.iter().all(|(id, _)| ch.of(*id).is_some())
-        && ch.list.iter().all(|c| c.nitties.iter().all(|m| tops.iter().any(|(t, _)| t == m)));
+        && ch
+            .list
+            .iter()
+            .all(|c| c.nitties.iter().all(|m| tops.iter().any(|(t, _)| t == m)));
     if settled {
         return Ok(ch);
     }
@@ -430,11 +482,19 @@ mod tests {
     #[test]
     fn a_new_nitty_joins_the_nearest_topic_or_opens_one() {
         let mut ch = Topics::default();
-        let t = tops(&[(1, "rust parser"), (2, "cooking pasta"), (3, "rust lexer"), (4, "garden roses")]);
+        let t = tops(&[
+            (1, "rust parser"),
+            (2, "cooking pasta"),
+            (3, "rust lexer"),
+            (4, "garden roses"),
+        ]);
         assert!(ch.assign(&t, 0.5, &first_word));
         let groups: Vec<Vec<u32>> = ch.list.iter().map(|c| c.nitties.clone()).collect();
         assert_eq!(groups, [vec![1, 3], vec![2], vec![4]]);
-        assert_eq!(ch.list.iter().map(|c| c.id.clone()).collect::<Vec<_>>(), [1, 2, 3].map(Id::Local));
+        assert_eq!(
+            ch.list.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
+            [1, 2, 3].map(Id::Local)
+        );
         assert!(!ch.assign(&t, 0.5, &first_word), "nothing new, nothing changes");
     }
 
@@ -473,7 +533,11 @@ mod tests {
         ch.rename(&store, &new, "Parsers").unwrap();
         assert_eq!(ch.get(&new).unwrap().title.as_deref(), Some("Parsers"));
         ch.rename(&store, &new, " ").unwrap();
-        assert_eq!(ch.get(&new).unwrap().title, None, "an empty rename goes back to the first title");
+        assert_eq!(
+            ch.get(&new).unwrap().title,
+            None,
+            "an empty rename goes back to the first title"
+        );
     }
 
     #[test]
@@ -485,7 +549,11 @@ mod tests {
         let all = store.all().unwrap();
         let mut ch = Topics::default();
         let none = |_: &str, _: &[String]| None;
-        let t: Vec<(u32, String)> = all.iter().filter(|n| n.ancestors.is_empty()).map(|n| (n.id, n.meta.title.clone())).collect();
+        let t: Vec<(u32, String)> = all
+            .iter()
+            .filter(|n| n.ancestors.is_empty())
+            .map(|n| (n.id, n.meta.title.clone()))
+            .collect();
         ch.assign(&t, 0.5, &none);
         ch.save(&store).unwrap();
         let back = Topics::load(&store).unwrap();
@@ -497,7 +565,10 @@ mod tests {
         assert!(dir.path().join(".nanonities/topics.toml").is_file());
         assert!(!dir.path().join("nanonities").exists(), "nothing for git");
         let child = all.iter().find(|n| n.meta.title == "child").unwrap();
-        assert_eq!(agents_of(&store, child), Some(PathBuf::from("nanonities/topics/1/AGENTS.md")));
+        assert_eq!(
+            agents_of(&store, child),
+            Some(PathBuf::from("nanonities/topics/1/AGENTS.md"))
+        );
     }
 
     #[test]
@@ -516,9 +587,15 @@ mod tests {
         fs::create_dir_all(old.join("3")).unwrap();
         fs::write(old.join(OLD_FILE), "[[channel]]\nid = 3\nnitties = [1]\n").unwrap();
         fs::write(old.join("3/AGENTS.md"), "kept").unwrap();
-        assert_eq!(Topics::load(&store).unwrap().of(1).map(|c| c.id.clone()), Some(Id::Local(3)));
+        assert_eq!(
+            Topics::load(&store).unwrap().of(1).map(|c| c.id.clone()),
+            Some(Id::Local(3))
+        );
         assert!(!old.exists());
-        assert_eq!(fs::read_to_string(dir.path().join(agents_rel(&Id::Local(3)))).unwrap(), "kept");
+        assert_eq!(
+            fs::read_to_string(dir.path().join(agents_rel(&Id::Local(3)))).unwrap(),
+            "kept"
+        );
     }
 
     const GROUPS: &str = "[[topic]]\nid = 1\ntitle = \"n8s\"\nnitties = [1, 4]\n\n[[topic]]\nid = 2\nnitties = [2]\n\n[[topic]]\nid = 5\ntitle = \"Food\"\nnitties = [3]\n";
@@ -568,20 +645,47 @@ mod tests {
     fn a_fresh_clone_lists_the_shared_topics_and_stays_clean() {
         let dir = tempfile::tempdir().unwrap();
         let git = |args: &[&str]| {
-            let out = std::process::Command::new("git").current_dir(dir.path()).args(args).output().unwrap();
+            let out = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .output()
+                .unwrap();
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             String::from_utf8(out.stdout).unwrap()
         };
         fs::create_dir_all(dir.path().join("origin").join(DIR).join("n8s")).unwrap();
-        fs::write(dir.path().join("origin").join(agents_rel(&Id::Shared("n8s".into()))), "# How it is built\n").unwrap();
+        fs::write(
+            dir.path().join("origin").join(agents_rel(&Id::Shared("n8s".into()))),
+            "# How it is built\n",
+        )
+        .unwrap();
         git(&["init", "-q", "origin"]);
         git(&["-C", "origin", "add", "."]);
-        git(&["-C", "origin", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "commit", "-qm", "x"]);
+        git(&[
+            "-C",
+            "origin",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "x",
+        ]);
         git(&["clone", "-q", "origin", "clone"]);
 
         let store = Store::init(&dir.path().join("clone")).unwrap();
         let (all, mut ch) = load_synced(&store, 0.5).unwrap();
-        assert_eq!(ch.list, [Topic { id: Id::Shared("n8s".into()), title: Some("How it is built".into()), nitties: vec![] }]);
+        assert_eq!(
+            ch.list,
+            [Topic {
+                id: Id::Shared("n8s".into()),
+                title: Some("How it is built".into()),
+                nitties: vec![]
+            }]
+        );
         assert_eq!(Topics::title(&ch.list[0], &all), "How it is built");
         // A chat moved there: only the local file says so.
         let n = store.create(None, "a chat", "").unwrap();
@@ -589,7 +693,10 @@ mod tests {
         ch.move_to(n.id, Some(Id::Shared("n8s".into()))).unwrap();
         ch.save(&store).unwrap();
         assert_eq!(Topics::load(&store).unwrap(), ch);
-        assert_eq!(fs::read_to_string(path(&store)).unwrap(), "[[topic]]\nid = \"n8s\"\nnitties = [1]\n");
+        assert_eq!(
+            fs::read_to_string(path(&store)).unwrap(),
+            "[[topic]]\nid = \"n8s\"\nnitties = [1]\n"
+        );
         assert_eq!(git(&["-C", "clone", "status", "--porcelain"]), "");
     }
 
@@ -603,7 +710,12 @@ mod tests {
         assert!(store.root.join(DIR).join("n8s/HISTORY.md").is_file() && !store.root.join(DIR).join("1").exists());
         let food = share(&store, 5, "food").unwrap();
         assert_eq!(file(&store, &food), "# Food\n");
-        let groups: Vec<(Id, Vec<u32>)> = Topics::load(&store).unwrap().list.into_iter().map(|t| (t.id, t.nitties)).collect();
+        let groups: Vec<(Id, Vec<u32>)> = Topics::load(&store)
+            .unwrap()
+            .list
+            .into_iter()
+            .map(|t| (t.id, t.nitties))
+            .collect();
         assert_eq!(groups, [(n8s, vec![1, 4]), (Id::Local(2), vec![2]), (food, vec![3])]);
         for (number, name) in [(2, "n8s"), (2, "7"), (2, "a/b"), (9, "new")] {
             assert!(share(&store, number, name).is_err(), "{number} {name}");
@@ -614,18 +726,28 @@ mod tests {
     #[test]
     fn a_shared_topic_keeps_its_id_when_renamed_and_when_empty() {
         let (_d, store) = project("n8s/AGENTS.md", "# Old\n\ntext\n");
-        fs::write(path(&store), "[[topic]]\nid = \"n8s\"\nnitties = [1]\n\n[[topic]]\nid = 2\nnitties = [2, 3, 4]\n").unwrap();
+        fs::write(
+            path(&store),
+            "[[topic]]\nid = \"n8s\"\nnitties = [1]\n\n[[topic]]\nid = 2\nnitties = [2, 3, 4]\n",
+        )
+        .unwrap();
         let id = Id::Shared("n8s".into());
         let mut ch = Topics::load(&store).unwrap();
         ch.rename(&store, &id, "New title").unwrap();
         assert_eq!(file(&store, &id), "# New title\n\ntext\n");
         let mut ch = Topics::load(&store).unwrap();
-        assert_eq!((ch.of(1).unwrap().id.clone(), ch.of(1).unwrap().title.as_deref()), (id.clone(), Some("New title")));
+        assert_eq!(
+            (ch.of(1).unwrap().id.clone(), ch.of(1).unwrap().title.as_deref()),
+            (id.clone(), Some("New title"))
+        );
         ch.rename(&store, &id, "").unwrap();
         assert_eq!(file(&store, &id), "# n8s\n\ntext\n");
         ch.move_to(1, Some(Id::Local(2))).unwrap();
         ch.save(&store).unwrap();
-        assert!(Topics::load(&store).unwrap().get(&id).unwrap().nitties.is_empty(), "its folder is still there");
+        assert!(
+            Topics::load(&store).unwrap().get(&id).unwrap().nitties.is_empty(),
+            "its folder is still there"
+        );
         assert_eq!(with_title("no heading\n", "T"), "# T\n\nno heading\n");
     }
 }

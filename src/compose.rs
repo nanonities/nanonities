@@ -52,7 +52,13 @@ pub struct Editor {
 impl Editor {
     pub fn new(text: &str, default_harness: &str, other: bool) -> Editor {
         let text: Vec<char> = text.chars().collect();
-        Editor { at: text.len(), text, default_harness: default_harness.into(), other, ..Editor::default() }
+        Editor {
+            at: text.len(),
+            text,
+            default_harness: default_harness.into(),
+            other,
+            ..Editor::default()
+        }
     }
 
     pub fn text(&self) -> String {
@@ -63,7 +69,11 @@ impl Editor {
     fn harnesses(&self) -> (&str, &str) {
         let default = self.default_harness.as_str();
         let second = if default == "claude" { "pi" } else { "claude" };
-        if self.other { (second, default) } else { (default, second) }
+        if self.other {
+            (second, default)
+        } else {
+            (default, second)
+        }
     }
 
     /// The harness to ask for: none for the configured default.
@@ -161,7 +171,8 @@ pub fn draw(f: &mut Frame, ed: &Editor) {
     let (lines, row) = ed.lines(usize::from(area.width.saturating_sub(6)));
     let most = area.height.saturating_sub(4).max(3);
     let height = u16::try_from(lines.len() + 2).unwrap_or(most).min(most);
-    let [input, help, error] = Layout::vertical([Constraint::Length(height), Constraint::Length(2), Constraint::Min(0)]).areas(area);
+    let [input, help, error] =
+        Layout::vertical([Constraint::Length(height), Constraint::Length(2), Constraint::Min(0)]).areas(area);
 
     let (now, other) = ed.harnesses();
     let room = usize::from(height.saturating_sub(2));
@@ -174,8 +185,15 @@ pub fn draw(f: &mut Frame, ed: &Editor) {
         .take(room)
         .map(|(i, l)| Line::from(format!(" {} {l}", if i == 0 { ">" } else { " " })))
         .collect();
-    let edge = if ed.focused { Style::default().fg(Color::Cyan) } else { Style::default().dark_gray() };
-    let block = Block::bordered().border_type(BorderType::Rounded).border_style(edge).title_bottom(format!(" New prompt · {now} "));
+    let edge = if ed.focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().dark_gray()
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(edge)
+        .title_bottom(format!(" New prompt · {now} "));
     f.render_widget(Paragraph::new(body).block(block), input);
     let hint = vec![
         Line::from(format!("  ↵ start {now}   alt+↵ new line   esc back to the chat")),
@@ -183,7 +201,10 @@ pub fn draw(f: &mut Frame, ed: &Editor) {
     ];
     f.render_widget(Paragraph::new(hint).dark_gray(), help);
     if !ed.error.is_empty() {
-        f.render_widget(Paragraph::new(ed.error.clone()).wrap(Wrap { trim: true }).yellow(), error);
+        f.render_widget(
+            Paragraph::new(ed.error.clone()).wrap(Wrap { trim: true }).yellow(),
+            error,
+        );
     }
 }
 
@@ -214,7 +235,9 @@ fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
 
 /// Shows the chat selected in the sidebar, if there is one.
 fn leave(ctx: &Ctx) -> Result<()> {
-    let id = fs::read_to_string(prompt::selected_path(&ctx.store)).ok().and_then(|s| s.trim().parse().ok());
+    let id = fs::read_to_string(prompt::selected_path(&ctx.store))
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
     match id {
         Some(id) => run::show(ctx, id, true).map(drop),
         None => Ok(()),
@@ -280,7 +303,11 @@ mod tests {
     #[test]
     fn edits_at_the_cursor_and_sends() {
         let mut ed = Editor::new("", "pi", false);
-        assert_eq!(press(&mut ed, KeyCode::Enter, KeyModifiers::NONE), Action::None, "nothing to send");
+        assert_eq!(
+            press(&mut ed, KeyCode::Enter, KeyModifiers::NONE),
+            Action::None,
+            "nothing to send"
+        );
         ed.insert("hello wrld\r\nmore");
         for _ in 0..8 {
             press(&mut ed, KeyCode::Left, KeyModifiers::NONE);
@@ -317,10 +344,18 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
         let mut shown = |ed: &Editor| {
             term.draw(|f| draw(f, ed)).unwrap();
-            term.backend().buffer().content().iter().map(|c| c.symbol()).collect::<String>()
+            term.backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
         };
         let s = shown(&ed);
-        assert!(s.contains("New prompt · pi") && s.contains("the end▏") && s.contains("start pi"), "{s}");
+        assert!(
+            s.contains("New prompt · pi") && s.contains("the end▏") && s.contains("start pi"),
+            "{s}"
+        );
         press(&mut ed, KeyCode::Home, KeyModifiers::NONE);
         assert!(shown(&ed).contains("> ▏line"));
     }

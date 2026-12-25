@@ -65,7 +65,8 @@ fn change(store: &Store, with: impl FnOnce(&mut BTreeSet<String>) -> Result<()>)
     let mut s = read(&path)?;
     with(&mut s.commands)?;
     let tmp = path.with_extension("toml.new");
-    fs::write(&tmp, format!("{HEAD}{}", toml::to_string_pretty(&s)?)).with_context(|| format!("writing {}", tmp.display()))?;
+    fs::write(&tmp, format!("{HEAD}{}", toml::to_string_pretty(&s)?))
+        .with_context(|| format!("writing {}", tmp.display()))?;
     Ok(fs::rename(&tmp, &path)?)
 }
 
@@ -79,12 +80,23 @@ pub fn add(store: &Store, kinds: &[String]) -> Result<()> {
 /// Takes a kind out, as it is listed, with or without its `…`.
 pub fn remove(store: &Store, kind: &str) -> Result<()> {
     let kind = kind.trim().trim_end_matches('…').trim_end();
-    change(store, |all| if all.remove(kind) { Ok(()) } else { bail!("no approval `{kind}`") })
+    change(store, |all| {
+        if all.remove(kind) {
+            Ok(())
+        } else {
+            bail!("no approval `{kind}`")
+        }
+    })
 }
 
 impl Approvals {
     pub fn new(store: &Store) -> Approvals {
-        let mut a = Approvals { root: store.root.clone(), path: store.dir().join(FILE), stamp: None, commands: BTreeSet::new() };
+        let mut a = Approvals {
+            root: store.root.clone(),
+            path: store.dir().join(FILE),
+            stamp: None,
+            commands: BTreeSet::new(),
+        };
         a.refresh();
         a
     }
@@ -92,7 +104,9 @@ impl Approvals {
     /// Reads the file again if it changed; whether it did. One that cannot
     /// be read approves nothing.
     pub fn refresh(&mut self) -> bool {
-        let stamp = fs::metadata(&self.path).ok().map(|m| (m.ino(), m.len(), m.modified().ok()));
+        let stamp = fs::metadata(&self.path)
+            .ok()
+            .map(|m| (m.ino(), m.len(), m.modified().ok()));
         if stamp == self.stamp {
             return false;
         }
@@ -208,7 +222,10 @@ struct Parsed {
 impl Parsed {
     /// Each part, and those inside its substitutions.
     fn all(&self) -> Vec<&Part> {
-        self.parts.iter().flat_map(|p| std::iter::once(p).chain(p.inner.iter().flat_map(Parsed::all))).collect()
+        self.parts
+            .iter()
+            .flat_map(|p| std::iter::once(p).chain(p.inner.iter().flat_map(Parsed::all)))
+            .collect()
     }
 }
 
@@ -256,7 +273,12 @@ fn parse_at(text: &str, depth: usize) -> Option<Parsed> {
                 }
                 let at = p.parts.len();
                 // After `a |` the line goes on below.
-                let goes_on = c[from] == '\n' && part.words.is_empty() && !open.iter().any(|(n, _)| *n == at) && p.parts.last().is_some_and(|l| matches!(l.end, Op::Pipe | Op::And | Op::Or));
+                let goes_on = c[from] == '\n'
+                    && part.words.is_empty()
+                    && !open.iter().any(|(n, _)| *n == at)
+                    && p.parts
+                        .last()
+                        .is_some_and(|l| matches!(l.end, Op::Pipe | Op::And | Op::Or));
                 if !goes_on {
                     p.parts.push(close(&mut part, &mut inner, depth)?);
                 }
@@ -321,7 +343,10 @@ fn parse_at(text: &str, depth: usize) -> Option<Parsed> {
                 expands = known != (w.refs.len(), inner.len(), w.opaque) || w.opaque;
             }
             '<' if next == Some('<') => {
-                part.words.extend(word.take().filter(|w| w.dynamic || !w.text.chars().all(|c| c.is_ascii_digit())));
+                part.words.extend(
+                    word.take()
+                        .filter(|w| w.dynamic || !w.text.chars().all(|c| c.is_ascii_digit())),
+                );
                 let (h, end) = Heredoc::open(&c, i)?;
                 open.push((p.parts.len(), h));
                 i = end;
@@ -336,7 +361,10 @@ fn parse_at(text: &str, depth: usize) -> Option<Parsed> {
             }
             '<' | '>' | '&' => {
                 // The number before it is the stream's, not a word.
-                if word.as_ref().is_some_and(|w| w.dynamic || !w.text.chars().all(|c| c.is_ascii_digit())) {
+                if word
+                    .as_ref()
+                    .is_some_and(|w| w.dynamic || !w.text.chars().all(|c| c.is_ascii_digit()))
+                {
                     part.words.extend(word.take());
                 }
                 word = None;
@@ -351,11 +379,18 @@ fn parse_at(text: &str, depth: usize) -> Option<Parsed> {
                     i += 1;
                 }
                 let name = i + 1;
-                while c.get(i + 1).is_some_and(|c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | '<' | '>' | '(' | ')')) {
+                while c
+                    .get(i + 1)
+                    .is_some_and(|c| !c.is_whitespace() && !matches!(c, ';' | '&' | '|' | '<' | '>' | '(' | ')'))
+                {
                     i += 1;
                 }
                 let to: String = c[name..=i].iter().collect();
-                let harmless = if stream { !to.is_empty() && to.chars().all(|c| c.is_ascii_digit() || c == '-') } else { out && to == "/dev/null" };
+                let harmless = if stream {
+                    !to.is_empty() && to.chars().all(|c| c.is_ascii_digit() || c == '-')
+                } else {
+                    out && to == "/dev/null"
+                };
                 if !harmless {
                     odd = Some("a redirection to or from a file");
                 }
@@ -427,7 +462,11 @@ impl Heredoc {
         while matches!(c.get(at), Some(' ' | '\t')) {
             at += 1;
         }
-        let mut h = Heredoc { end: String::new(), quoted: false, tabs };
+        let mut h = Heredoc {
+            end: String::new(),
+            quoted: false,
+            tabs,
+        };
         while let Some(&x) = c.get(at) {
             match x {
                 '<' if h.end.is_empty() => return None,
@@ -458,7 +497,11 @@ impl Heredoc {
         while at < c.len() {
             let end = c[at..].iter().position(|c| *c == '\n').map_or(c.len(), |n| at + n);
             let line: String = c[at..end].iter().collect();
-            let line = if self.tabs { line.trim_start_matches('\t') } else { &line };
+            let line = if self.tabs {
+                line.trim_start_matches('\t')
+            } else {
+                &line
+            };
             if !joined && line == self.end {
                 return Some((text, (end + 1).min(c.len())));
             }
@@ -500,7 +543,11 @@ fn expansion(c: &[char], i: usize, quoted: bool, w: &mut Word, inner: &mut Vec<S
     }
     let mut refer = |name: &[char]| {
         w.dynamic = true;
-        w.refs.push(Ref { at: w.text.len(), name: name.iter().collect(), quoted });
+        w.refs.push(Ref {
+            at: w.text.len(),
+            name: name.iter().collect(),
+            quoted,
+        });
     };
     match next {
         Some('(') => {
@@ -524,7 +571,10 @@ fn expansion(c: &[char], i: usize, quoted: bool, w: &mut Word, inner: &mut Vec<S
         // Text with its own escapes.
         Some('\'' | '"') => None,
         Some(n) if n.is_ascii_alphabetic() || n == '_' => {
-            let end = i + c[i + 1..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == '_').count();
+            let end = i + c[i + 1..]
+                .iter()
+                .take_while(|c| c.is_ascii_alphanumeric() || **c == '_')
+                .count();
             refer(&c[i + 1..=end]);
             Some(end)
         }
@@ -590,15 +640,19 @@ fn base(program: &str) -> &str {
 }
 
 fn is_assignment(w: &str) -> bool {
-    w.split_once('=').is_some_and(|(n, _)| is_name(&n.chars().collect::<Vec<_>>()))
+    w.split_once('=')
+        .is_some_and(|(n, _)| is_name(&n.chars().collect::<Vec<_>>()))
 }
 
 /// Words of the shell's own that stand before a command.
-const KEYWORDS: [&str; 11] = ["if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time"];
+const KEYWORDS: [&str; 11] = [
+    "if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "time",
+];
 /// Programs that run what they are given.
 const RUNNERS: [&str; 37] = [
-    "sh", "bash", "zsh", "dash", "fish", "ksh", "eval", "exec", "command", "builtin", "source", ".", "env", "xargs", "nohup", "timeout", "nice", "ionice", "setsid",
-    "stdbuf", "script", "watch", "parallel", "find", "fd", "ssh", "su", "runuser", "chroot", "unshare", "docker", "podman", "kubectl", "tmux", "trap", "busybox", "flock",
+    "sh", "bash", "zsh", "dash", "fish", "ksh", "eval", "exec", "command", "builtin", "source", ".", "env", "xargs",
+    "nohup", "timeout", "nice", "ionice", "setsid", "stdbuf", "script", "watch", "parallel", "find", "fd", "ssh", "su",
+    "runuser", "chroot", "unshare", "docker", "podman", "kubectl", "tmux", "trap", "busybox", "flock",
 ];
 
 /// What in this command is asked whatever was approved: `git push`, `sudo`,
@@ -610,16 +664,34 @@ pub fn always_asked(text: &str, root: &Path) -> Option<String> {
 /// The same for a text run as commands, in `cwd` if that is known. Its
 /// variables are followed only if `follow`.
 fn check(text: &str, root: &Path, cwd: Option<PathBuf>, follow: bool, depth: usize) -> Option<String> {
-    let Some(p) = Some(depth).filter(|d| *d <= DEEP).and_then(|_| parse(text)) else { return loose(text) };
+    let Some(p) = Some(depth).filter(|d| *d <= DEEP).and_then(|_| parse(text)) else {
+        return loose(text);
+    };
     let set_once = if follow { set_once(&p) } else { BTreeSet::new() };
-    Walk { root, set_once, functions: functions(&p), whole: &p, depth }.run(&p, State { cwd, vars: BTreeMap::new() }, false)
+    Walk {
+        root,
+        set_once,
+        functions: functions(&p),
+        whole: &p,
+        depth,
+    }
+    .run(
+        &p,
+        State {
+            cwd,
+            vars: BTreeMap::new(),
+        },
+        false,
+    )
 }
 
 /// Words that open and close a block.
 const OPENERS: [&str; 7] = ["if", "while", "until", "for", "case", "select", "{"];
 const CLOSERS: [&str; 4] = ["fi", "done", "esac", "}"];
 /// Variables that change by themselves.
-const OWN: [&str; 9] = ["PWD", "OLDPWD", "RANDOM", "SECONDS", "LINENO", "REPLY", "OPTARG", "OPTIND", "_"];
+const OWN: [&str; 9] = [
+    "PWD", "OLDPWD", "RANDOM", "SECONDS", "LINENO", "REPLY", "OPTARG", "OPTIND", "_",
+];
 
 /// The variables whose only mention, apart from `$name`, is one assignment:
 /// their value does not depend on what ran.
@@ -629,13 +701,22 @@ fn set_once(p: &Parsed) -> BTreeSet<String> {
     let mut named: BTreeMap<&str, usize> = BTreeMap::new();
     for w in &words {
         let text = w.text.trim_start();
-        *named.entry(&text[..text.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(text.len())]).or_default() += 1;
+        *named
+            .entry(
+                &text[..text
+                    .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .unwrap_or(text.len())],
+            )
+            .or_default() += 1;
     }
     // Another way to split words, or parts that may not run.
     if named.contains_key("IFS") || words.iter().any(|w| w.is(&["case"])) {
         return BTreeSet::new();
     }
-    let set = words.iter().filter_map(|w| assigned(w)).filter(|n| named[n] == 1 && !OWN.contains(n));
+    let set = words
+        .iter()
+        .filter_map(|w| assigned(w))
+        .filter(|n| named[n] == 1 && !OWN.contains(n));
     set.map(str::to_string).collect()
 }
 
@@ -643,8 +724,15 @@ fn set_once(p: &Parsed) -> BTreeSet<String> {
 /// followed.
 fn functions(p: &Parsed) -> BTreeSet<String> {
     let parts = p.all();
-    let before_brackets = parts.windows(2).filter(|w| w[0].end == Op::Open && w[1].end == Op::Close && w[1].words.is_empty()).filter_map(|w| w[0].words.last());
-    let after_word = parts.iter().flat_map(|p| p.words.windows(2)).filter(|w| w[0].is(&["function"])).map(|w| &w[1]);
+    let before_brackets = parts
+        .windows(2)
+        .filter(|w| w[0].end == Op::Open && w[1].end == Op::Close && w[1].words.is_empty())
+        .filter_map(|w| w[0].words.last());
+    let after_word = parts
+        .iter()
+        .flat_map(|p| p.words.windows(2))
+        .filter(|w| w[0].is(&["function"]))
+        .map(|w| &w[1]);
     before_brackets.chain(after_word).map(|w| w.text.clone()).collect()
 }
 
@@ -686,7 +774,11 @@ impl State {
         if w.opaque || w.refs.is_empty() || !w.refs.iter().all(|r| self.vars.contains_key(&r.name)) {
             return vec![w.clone()];
         }
-        let plain = |text: &str| Word { text: text.into(), glob: w.glob, ..Word::default() };
+        let plain = |text: &str| Word {
+            text: text.into(),
+            glob: w.glob,
+            ..Word::default()
+        };
         let mut out: Vec<Word> = Vec::new();
         let mut last: Option<Word> = None;
         let mut at = 0;
@@ -716,7 +808,12 @@ impl State {
     /// words and the variables set for it.
     fn command(&self, part: &Part) -> Vec<Word> {
         let own = |w: &&Word| w.is(&KEYWORDS) || assigned(w).is_some();
-        part.words.iter().skip_while(own).flat_map(|w| self.expand(w)).skip_while(|w| own(&w)).collect()
+        part.words
+            .iter()
+            .skip_while(own)
+            .flat_map(|w| self.expand(w))
+            .skip_while(|w| own(&w))
+            .collect()
     }
 }
 
@@ -732,9 +829,13 @@ enum Runs {
 
 fn runs(words: &[Word]) -> Runs {
     const SHELLS: [&str; 8] = ["sh", "bash", "zsh", "dash", "ash", "fish", "ksh", "mksh"];
-    const ALWAYS: [&str; 17] =
-        ["eval", "ssh", "su", "sudo", "doas", "runuser", "xargs", "parallel", "chroot", "unshare", "script", "at", "batch", "docker", "podman", "kubectl", "trap"];
-    let Some((program, args)) = words.split_first() else { return Runs::No };
+    const ALWAYS: [&str; 17] = [
+        "eval", "ssh", "su", "sudo", "doas", "runuser", "xargs", "parallel", "chroot", "unshare", "script", "at",
+        "batch", "docker", "podman", "kubectl", "trap",
+    ];
+    let Some((program, args)) = words.split_first() else {
+        return Runs::No;
+    };
     let b = base(&program.text);
     let device = |w: &Word| w.dynamic || w.text.starts_with("/dev/") || w.text.starts_with("/proc/");
     if program.dynamic || ALWAYS.contains(&b) {
@@ -743,15 +844,24 @@ fn runs(words: &[Word]) -> Runs {
     if SHELLS.contains(&b) {
         // Given a file, it runs that one.
         let file = args.iter().find(|w| w.dynamic || !is_flag(&w.text));
-        return if file.is_some_and(|w| !w.text.starts_with(['-', '+']) && !device(w)) { Runs::No } else { Runs::Here };
+        return if file.is_some_and(|w| !w.text.starts_with(['-', '+']) && !device(w)) {
+            Runs::No
+        } else {
+            Runs::Here
+        };
     }
     let some = match b {
         "source" | "." => args.first().is_none_or(device),
         "tmux" if args.iter().any(|w| w.text == "-") => true,
         _ if RUNNERS.contains(&b) => {
-            let given = args.iter().find(|w| w.dynamic || w.text.starts_with(|c: char| c.is_alphabetic() || c == '/') && !is_assignment(&w.text));
+            let given = args.iter().find(|w| {
+                w.dynamic || w.text.starts_with(|c: char| c.is_alphabetic() || c == '/') && !is_assignment(&w.text)
+            });
             let unknown = !matches!(b, "find" | "fd") && given.is_some_and(|w| w.dynamic);
-            unknown || args.iter().any(|w| SHELLS.contains(&base(&w.text)) || ALWAYS.contains(&base(&w.text)))
+            unknown
+                || args
+                    .iter()
+                    .any(|w| SHELLS.contains(&base(&w.text)) || ALWAYS.contains(&base(&w.text)))
         }
         _ => false,
     };
@@ -760,7 +870,8 @@ fn runs(words: &[Word]) -> Runs {
 
 /// Short options of a shell that do not change where its commands come from.
 fn is_flag(w: &str) -> bool {
-    w.strip_prefix('-').is_some_and(|f| !f.is_empty() && f.chars().all(|c| matches!(c, 'e' | 'u' | 'x' | 'v' | 'n' | 'l' | 'i')))
+    w.strip_prefix('-')
+        .is_some_and(|f| !f.is_empty() && f.chars().all(|c| matches!(c, 'e' | 'u' | 'x' | 'v' | 'n' | 'l' | 'i')))
 }
 
 /// Goes through a command as the shell would, part by part.
@@ -800,10 +911,13 @@ impl Walk<'_> {
             }
             let piped = before == Op::Pipe || part.end == Op::Pipe;
             if !part.words.is_empty() && part.words.iter().all(|w| assigned(w).is_some()) {
-                let runs = blocks.is_empty() && matches!(before, Op::Semi | Op::And) && !matches!(part.end, Op::Pipe | Op::Open);
+                let runs = blocks.is_empty()
+                    && matches!(before, Op::Semi | Op::And)
+                    && !matches!(part.end, Op::Pipe | Op::Open);
                 for w in &part.words {
                     let name = assigned(w).unwrap_or_default();
-                    if runs && self.set_once.contains(name)
+                    if runs
+                        && self.set_once.contains(name)
                         && let Some(v) = st.value(w)
                     {
                         st.vars.insert(name.into(), v);
@@ -865,7 +979,9 @@ impl Walk<'_> {
             "rm" => removes(&args, st.cwd.as_deref(), self.root),
             "cd" | "pushd" | "popd" => {
                 st.cwd = match args[..] {
-                    [to] if !aside && !to.dynamic && !to.glob && !to.text.starts_with('-') => resolve(st.cwd.as_deref(), &to.text),
+                    [to] if !aside && !to.dynamic && !to.glob && !to.text.starts_with('-') => {
+                        resolve(st.cwd.as_deref(), &to.text)
+                    }
                     _ => None,
                 };
                 None
@@ -886,11 +1002,25 @@ impl Walk<'_> {
     /// parts, any shell in it may.
     fn body(&self, b: &Body, parts: &[Part], st: &State, nested: bool) -> Option<String> {
         let to = parts.iter().position(|p| p.end != Op::Pipe).unwrap_or(parts.len() - 1);
-        let how = parts[..=to].iter().map(|p| runs(&st.command(p))).find(|r| *r != Runs::No).unwrap_or(Runs::No);
+        let how = parts[..=to]
+            .iter()
+            .map(|p| runs(&st.command(p)))
+            .find(|r| *r != Runs::No)
+            .unwrap_or(Runs::No);
         let all = self.whole.all();
         let knotty = nested
-            || st.command(&parts[0]).first().is_some_and(|w| w.is(&["read", "mapfile", "readarray", "exec"]))
-            || all.iter().any(|p| !p.inner.is_empty() || p.end == Op::Open || p.words.iter().take_while(|w| w.is(&KEYWORDS) || w.is(&OPENERS)).any(|w| w.is(&OPENERS)));
+            || st
+                .command(&parts[0])
+                .first()
+                .is_some_and(|w| w.is(&["read", "mapfile", "readarray", "exec"]))
+            || all.iter().any(|p| {
+                !p.inner.is_empty()
+                    || p.end == Op::Open
+                    || p.words
+                        .iter()
+                        .take_while(|w| w.is(&KEYWORDS) || w.is(&OPENERS))
+                        .any(|w| w.is(&OPENERS))
+            });
         // The shell that opened it has already read its variables.
         let text = if b.quoted { b.text.clone() } else { unescaped(&b.text) };
         match how {
@@ -936,11 +1066,25 @@ pub fn gate(raw: &str, root: Option<&Path>) -> Option<String> {
 
 /// Whether this command only looks at a repository and commits in it.
 pub fn only_commits(text: &str) -> bool {
-    const GIT: [&str; 9] = ["add", "commit", "status", "diff", "log", "show", "rm", "mv", "rev-parse"];
+    const GIT: [&str; 9] = [
+        "add",
+        "commit",
+        "status",
+        "diff",
+        "log",
+        "show",
+        "rm",
+        "mv",
+        "rev-parse",
+    ];
     let commits = |part: &&Part| {
         let words: Vec<&str> = part.words.iter().map(|w| w.text.as_str()).collect();
         match words[..] {
-            ["cd" | "head" | "tail", ..] | ["git", "-C", _, ..] if words[0] != "git" || words.get(3).is_some_and(|c| GIT.contains(c)) => true,
+            ["cd" | "head" | "tail", ..] | ["git", "-C", _, ..]
+                if words[0] != "git" || words.get(3).is_some_and(|c| GIT.contains(c)) =>
+            {
+                true
+            }
             ["git", c, ..] => GIT.contains(&c),
             _ => false,
         }
@@ -956,14 +1100,20 @@ fn pushes(args: &[&Word]) -> Option<String> {
     let mut rest = args.iter();
     while let Some(w) = rest.next() {
         match w.text.as_str() {
-            _ if w.dynamic && !w.text.starts_with('-') => return Some("a git command that is not known before it runs".into()),
-            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path" | "--config-env" | "--super-prefix" => drop(rest.next()),
+            _ if w.dynamic && !w.text.starts_with('-') => {
+                return Some("a git command that is not known before it runs".into());
+            }
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" | "--exec-path" | "--config-env"
+            | "--super-prefix" => drop(rest.next()),
             o if o.starts_with('-') => {}
             "push" | "send-pack" => return Some("git push".into()),
             // `git subtree push`, `git submodule foreach git push`.
             "subtree" | "submodule" | "stash" | "lfs" | "svn" | "bisect" | "rebase" => {
                 // `git stash push` stays here.
-                let deeper = w.text != "stash" && args.iter().any(|a| a.text.split(|c: char| !c.is_ascii_alphanumeric()).any(|p| p == "push"));
+                let deeper = w.text != "stash"
+                    && args
+                        .iter()
+                        .any(|a| a.text.split(|c: char| !c.is_ascii_alphanumeric()).any(|p| p == "push"));
                 return deeper.then(|| "git push".into());
             }
             _ => return None,
@@ -992,7 +1142,8 @@ fn removes(args: &[&Word], cwd: Option<&Path>, root: &Path) -> Option<String> {
             past = true;
         } else if past || !w.text.starts_with('-') || w.dynamic {
             any = true;
-            let inside = !w.dynamic && resolve(cwd, &w.text).is_some_and(|p| is_inside(&p, root) || is_temporary(&p, root));
+            let inside =
+                !w.dynamic && resolve(cwd, &w.text).is_some_and(|p| is_inside(&p, root) || is_temporary(&p, root));
             if !inside {
                 return Some("rm -r outside the project".into());
             }
@@ -1018,7 +1169,11 @@ fn resolve(cwd: Option<&Path>, to: &str) -> Option<PathBuf> {
 
 /// Below `root`: not the root itself, nor a pattern that may be all of it.
 fn is_inside(path: &Path, root: &Path) -> bool {
-    path.strip_prefix(root).is_ok_and(|p| p.components().next().is_some_and(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '['])))
+    path.strip_prefix(root).is_ok_and(|p| {
+        p.components()
+            .next()
+            .is_some_and(|c| !c.as_os_str().to_string_lossy().contains(['*', '?', '[']))
+    })
 }
 
 /// Below `/tmp`, and not the project or what holds it.
@@ -1030,7 +1185,11 @@ fn is_temporary(path: &Path, root: &Path) -> bool {
 /// The same question for text that is not understood: words that look like
 /// it are enough.
 fn loose(text: &str) -> Option<String> {
-    let words: Vec<&str> = text.split(|c: char| !(c.is_alphanumeric() || "_-./".contains(c))).filter(|w| !w.is_empty()).map(base).collect();
+    let words: Vec<&str> = text
+        .split(|c: char| !(c.is_alphanumeric() || "_-./".contains(c)))
+        .filter(|w| !w.is_empty())
+        .map(base)
+        .collect();
     if words.iter().any(|w| matches!(*w, "sudo" | "doas")) {
         return Some("sudo".into());
     }
@@ -1038,16 +1197,42 @@ fn loose(text: &str) -> Option<String> {
     if after("git").is_some_and(|w| w.contains(&"push")) {
         return Some("git push".into());
     }
-    after("rm").is_some_and(|w| w.iter().any(|w| is_recursive(w))).then(|| "rm -r outside the project".into())
+    after("rm")
+        .is_some_and(|w| w.iter().any(|w| is_recursive(w)))
+        .then(|| "rm -r outside the project".into())
 }
 
 /// Programs whose first word after the name says what they do.
 const WITH_COMMANDS: [&str; 24] = [
-    "cargo", "git", "npm", "pnpm", "yarn", "bun", "go", "rustup", "gh", "docker", "podman", "kubectl", "pip", "pip3", "uv", "poetry", "brew", "systemctl", "apt", "pacman",
-    "dotnet", "mix", "terraform", "n8s",
+    "cargo",
+    "git",
+    "npm",
+    "pnpm",
+    "yarn",
+    "bun",
+    "go",
+    "rustup",
+    "gh",
+    "docker",
+    "podman",
+    "kubectl",
+    "pip",
+    "pip3",
+    "uv",
+    "poetry",
+    "brew",
+    "systemctl",
+    "apt",
+    "pacman",
+    "dotnet",
+    "mix",
+    "terraform",
+    "n8s",
 ];
 /// Programs that run the file they are given.
-const INTERPRETERS: [&str; 13] = ["python", "python3", "node", "ruby", "perl", "php", "lua", "deno", "bash", "sh", "zsh", "fish", "Rscript"];
+const INTERPRETERS: [&str; 13] = [
+    "python", "python3", "node", "ruby", "perl", "php", "lua", "deno", "bash", "sh", "zsh", "fish", "Rscript",
+];
 
 /// The kinds of command in `text`, one per part (`cargo test`), which alt+g
 /// approves together; or the part that cannot be approved for good, and why.
@@ -1063,12 +1248,21 @@ pub fn kinds(text: &str) -> Result<Vec<String>, String> {
     }
     let mut out: Vec<String> = Vec::new();
     for part in p.parts.iter().filter(|p| !p.words.is_empty()) {
-        let k = kind(&part.words).ok_or_else(|| shown(&part.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "), "too open: it can run anything"))?;
+        let k = kind(&part.words).ok_or_else(|| {
+            shown(
+                &part.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" "),
+                "too open: it can run anything",
+            )
+        })?;
         if !out.contains(&k) {
             out.push(k);
         }
     }
-    if out.is_empty() { Err("there is no command in it".into()) } else { Ok(out) }
+    if out.is_empty() {
+        Err("there is no command in it".into())
+    } else {
+        Ok(out)
+    }
 }
 
 fn kind(part: &[Word]) -> Option<String> {
@@ -1082,7 +1276,10 @@ fn kind(part: &[Word]) -> Option<String> {
     // A variable set for it can change what it does: part of the kind.
     let set = words.iter().take_while(|w| is_assignment(w)).count();
     let (program, args) = words[set..].split_first()?;
-    let name = |w: &&str| w.starts_with(|c: char| c.is_ascii_lowercase()) && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c));
+    let name = |w: &&str| {
+        w.starts_with(|c: char| c.is_ascii_lowercase())
+            && w.chars().all(|c| c.is_ascii_alphanumeric() || "-_:.".contains(c))
+    };
     let b = base(program);
     let mut kind: Vec<&str> = words[..=set].to_vec();
     if INTERPRETERS.contains(&b) {
@@ -1102,23 +1299,48 @@ fn kind(part: &[Word]) -> Option<String> {
         let first = args.first().filter(|w| name(w))?;
         kind.push(first);
         match (b, *first) {
-            ("npm" | "pnpm" | "yarn" | "bun", "run") | ("docker" | "podman", "compose") | ("gh", _) | ("git", "stash" | "remote" | "worktree") => {
+            ("npm" | "pnpm" | "yarn" | "bun", "run")
+            | ("docker" | "podman", "compose")
+            | ("gh", _)
+            | ("git", "stash" | "remote" | "worktree") => {
                 kind.push(args.get(1).filter(|w| name(w))?);
             }
             // These run a program of any kind.
-            ("docker" | "podman" | "kubectl", "run" | "exec") | ("uv" | "poetry", "run") | ("npm" | "pnpm" | "yarn", "exec" | "dlx") | ("git", "submodule" | "bisect" | "rebase") | ("n8s", "lock" | "approvals") => return None,
+            ("docker" | "podman" | "kubectl", "run" | "exec")
+            | ("uv" | "poetry", "run")
+            | ("npm" | "pnpm" | "yarn", "exec" | "dlx")
+            | ("git", "submodule" | "bisect" | "rebase")
+            | ("n8s", "lock" | "approvals") => return None,
             _ => {}
         }
     } else if b == "sed" && args.iter().any(|a| a.starts_with("-i") || a.starts_with("--in-place")) {
         kind.push("-i");
-    } else if b == "find" && !args.iter().any(|a| ["-exec", "-ok", "-delete", "-fprint", "-fls"].iter().any(|x| a.starts_with(x))) {
+    } else if b == "find"
+        && !args.iter().any(|a| {
+            ["-exec", "-ok", "-delete", "-fprint", "-fls"]
+                .iter()
+                .any(|x| a.starts_with(x))
+        })
+    {
         // It only looks.
-    } else if RUNNERS.contains(&b) || KEYWORDS.contains(program) || matches!(b, "sudo" | "doas" | "for" | "case" | "function" | "select" | "[[" | "alias" | "export" | "set") {
+    } else if RUNNERS.contains(&b)
+        || KEYWORDS.contains(program)
+        || matches!(
+            b,
+            "sudo" | "doas" | "for" | "case" | "function" | "select" | "[[" | "alias" | "export" | "set"
+        )
+    {
         return None;
     }
     // Written as it is typed, so that two kinds never look the same.
-    let safe = |w: &&str| !w.is_empty() && w.chars().all(|c| c.is_ascii_alphanumeric() || "_-./:+=@%,[".contains(c));
-    let globbed = part.iter().any(|w| w.glob && w.text != "[" && kind.contains(&w.text.as_str()));
+    let safe = |w: &&str| {
+        !w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_-./:+=@%,[".contains(c))
+    };
+    let globbed = part
+        .iter()
+        .any(|w| w.glob && w.text != "[" && kind.contains(&w.text.as_str()));
     (!globbed && kind.iter().all(safe)).then(|| kind.join(" "))
 }
 
@@ -1161,7 +1383,10 @@ mod tests {
 
     #[test]
     fn a_compound_command_has_the_kind_of_each_part() {
-        assert_eq!(k("cd a && cargo test 2>&1 | tail -5; cargo test --lib").as_deref(), Some("cd + cargo test + tail"));
+        assert_eq!(
+            k("cd a && cargo test 2>&1 | tail -5; cargo test --lib").as_deref(),
+            Some("cd + cargo test + tail")
+        );
         assert_eq!(k("ls\nrm b").as_deref(), Some("ls + rm"));
         assert_eq!(k("ls & rm b").as_deref(), Some("ls + rm"));
         assert_eq!(k("ls &>/dev/null").as_deref(), Some("ls"));
@@ -1171,10 +1396,56 @@ mod tests {
     #[test]
     fn what_is_not_understood_whole_has_no_kind() {
         for text in [
-            "", "echo $(rm b)", "echo `rm b`", "echo \"$(rm b)\"", "cat <(ls)", "ls $X", "ls \"$X\"", "$X test", "ls > out", "ls >> out", "ls >| out", "ls 2>err", "ls &> out", "wc < in",
-            "cat <<E\nx\nE", "echo 'open", "echo \"open", "(ls)", "if true; then ls; fi", "for i in a; do ls; done", "{ ls; }", "sh -c 'ls'", "bash -c ls", "eval ls", "env ls", "xargs ls",
-            "ssh h ls", "find . -delete", "find . -exec rm {} +", "sudo ls", "python3 -c 'x'", "python3", "python3 -", "cargo +nightly test", "git -c core.pager=x log", "docker run x", "uv run x",
-            "ca{r,t} x", "ls {a,b}", "c* x", "'my tool' x", "ls\r", "ls $'a'", "npx -y x", "time ls", "ls > /dev/nullx", "ls >& out", "ls 2>\"/dev/null\"x", "ls \\", "ls > /dev/null/../x",
+            "",
+            "echo $(rm b)",
+            "echo `rm b`",
+            "echo \"$(rm b)\"",
+            "cat <(ls)",
+            "ls $X",
+            "ls \"$X\"",
+            "$X test",
+            "ls > out",
+            "ls >> out",
+            "ls >| out",
+            "ls 2>err",
+            "ls &> out",
+            "wc < in",
+            "cat <<E\nx\nE",
+            "echo 'open",
+            "echo \"open",
+            "(ls)",
+            "if true; then ls; fi",
+            "for i in a; do ls; done",
+            "{ ls; }",
+            "sh -c 'ls'",
+            "bash -c ls",
+            "eval ls",
+            "env ls",
+            "xargs ls",
+            "ssh h ls",
+            "find . -delete",
+            "find . -exec rm {} +",
+            "sudo ls",
+            "python3 -c 'x'",
+            "python3",
+            "python3 -",
+            "cargo +nightly test",
+            "git -c core.pager=x log",
+            "docker run x",
+            "uv run x",
+            "ca{r,t} x",
+            "ls {a,b}",
+            "c* x",
+            "'my tool' x",
+            "ls\r",
+            "ls $'a'",
+            "npx -y x",
+            "time ls",
+            "ls > /dev/nullx",
+            "ls >& out",
+            "ls 2>\"/dev/null\"x",
+            "ls \\",
+            "ls > /dev/null/../x",
         ] {
             assert_eq!(k(text), None, "{text:?}");
         }
@@ -1183,39 +1454,198 @@ mod tests {
     #[test]
     fn git_push_sudo_and_rm_r_outside_are_always_asked() {
         for text in [
-            "git push", "git -C x push", "git -c a=b --no-pager push origin", "/usr/bin/git push", "g\\it push", "'git' \"push\"", "X=1 git push", "cargo test && git push", "ls; (git push)",
-            "echo $(git push)", "echo \"`git push`\"", "cat <(git push)", "if true; then git push; fi", "! git push", "git $X", "$X push", "sh -c 'git push'", "xargs git push", "timeout 5 git push",
-            "git subtree push", "git submodule foreach 'git push'", "cat <<E | sh\ngit push\nE", "sudo ls", "ls | sudo tee x", "env sudo ls", "FOO=1 sudo ls", "while true; do sudo ls; done",
-            "rm -r /etc/x", "rm -fr ../x", "rm -rf ~/x", "rm -rf $X", "rm -Rf \"$X/y\"", "rm --recursive /x", "rm --rec /x", "rm /x -r", "rm -v -f -r /x", "rm -rf", "rm -r -- /x", "rm -rf .",
-            "rm -rf /p", "rm -rf /p/", "rm -rf *", "rm -rf a/..", "rm -rf a /x", "rm -rf /pp/x", "\\rm -rf /x", "/bin/rm -rf /x", "cd / && rm -rf etc", "cd $X; rm -rf a", "cd && rm -rf a",
-            "find / -name x | xargs rm -rf", "find . -exec rm -r {} ;", "bash -c \"rm -rf /x\"", "rm $FLAGS /x", "rm {-rf,/x}",
+            "git push",
+            "git -C x push",
+            "git -c a=b --no-pager push origin",
+            "/usr/bin/git push",
+            "g\\it push",
+            "'git' \"push\"",
+            "X=1 git push",
+            "cargo test && git push",
+            "ls; (git push)",
+            "echo $(git push)",
+            "echo \"`git push`\"",
+            "cat <(git push)",
+            "if true; then git push; fi",
+            "! git push",
+            "git $X",
+            "$X push",
+            "sh -c 'git push'",
+            "xargs git push",
+            "timeout 5 git push",
+            "git subtree push",
+            "git submodule foreach 'git push'",
+            "cat <<E | sh\ngit push\nE",
+            "sudo ls",
+            "ls | sudo tee x",
+            "env sudo ls",
+            "FOO=1 sudo ls",
+            "while true; do sudo ls; done",
+            "rm -r /etc/x",
+            "rm -fr ../x",
+            "rm -rf ~/x",
+            "rm -rf $X",
+            "rm -Rf \"$X/y\"",
+            "rm --recursive /x",
+            "rm --rec /x",
+            "rm /x -r",
+            "rm -v -f -r /x",
+            "rm -rf",
+            "rm -r -- /x",
+            "rm -rf .",
+            "rm -rf /p",
+            "rm -rf /p/",
+            "rm -rf *",
+            "rm -rf a/..",
+            "rm -rf a /x",
+            "rm -rf /pp/x",
+            "\\rm -rf /x",
+            "/bin/rm -rf /x",
+            "cd / && rm -rf etc",
+            "cd $X; rm -rf a",
+            "cd && rm -rf a",
+            "find / -name x | xargs rm -rf",
+            "find . -exec rm -r {} ;",
+            "bash -c \"rm -rf /x\"",
+            "rm $FLAGS /x",
+            "rm {-rf,/x}",
             // A heredoc a shell reads, and what runs inside one.
-            "bash <<E\ngit push\nE", "bash -x -s <<'E'\nls\nrm -rf /x\nE", "sh <<-E\n\tgit push\n\tE", "timeout 5 bash <<E\ngit push\nE", "timeout -k 1 5 $S <<E\ngit push\nE", "env A=1 sh <<E\ngit push\nE", "ssh h <<E\nrm -rf /p/a\nE", "cat <<E |\ngit push\nE\nsh",
-            "cat <<E | tee x | bash\ngit push\nE", "cat <<A <<B | sh\nls\nA\ngit push\nB", "cat <<E\n$(git push)\nE", "cat <<E\na `git push`\nE", "cat <<E\n\\\\$(git push)\nE", "cat <<E && git push\nx\nE",
-            "cat <<E\nx\nE\ngit push", "cat <<E\nx\\\nE\nE\ngit push", "bash -c \"$(cat <<'E'\ngit push\nE\n)\"", "{ cat <<E; } | sh\ngit push\nE", "read -r X <<E; eval \"$X\"\ngit push\nE", "tee >(sh) <<E\ngit push\nE",
-            "bash <<E\n\\$X push\nE", "bash <<E\nX=ls\n$X push\nE", "bash /dev/stdin <<E\ngit push\nE", "sudo tee x <<E\na\nE", "bash <<< 'git push'", "cat <<E\ngit push", "S=sh; cat <<E | $S\ngit push\nE",
-            "cd /; bash <<E\nrm -rf p\nE", "echo \"$(cat <<'E'\ndon't )\nE\n)\"; git push",
+            "bash <<E\ngit push\nE",
+            "bash -x -s <<'E'\nls\nrm -rf /x\nE",
+            "sh <<-E\n\tgit push\n\tE",
+            "timeout 5 bash <<E\ngit push\nE",
+            "timeout -k 1 5 $S <<E\ngit push\nE",
+            "env A=1 sh <<E\ngit push\nE",
+            "ssh h <<E\nrm -rf /p/a\nE",
+            "cat <<E |\ngit push\nE\nsh",
+            "cat <<E | tee x | bash\ngit push\nE",
+            "cat <<A <<B | sh\nls\nA\ngit push\nB",
+            "cat <<E\n$(git push)\nE",
+            "cat <<E\na `git push`\nE",
+            "cat <<E\n\\\\$(git push)\nE",
+            "cat <<E && git push\nx\nE",
+            "cat <<E\nx\nE\ngit push",
+            "cat <<E\nx\\\nE\nE\ngit push",
+            "bash -c \"$(cat <<'E'\ngit push\nE\n)\"",
+            "{ cat <<E; } | sh\ngit push\nE",
+            "read -r X <<E; eval \"$X\"\ngit push\nE",
+            "tee >(sh) <<E\ngit push\nE",
+            "bash <<E\n\\$X push\nE",
+            "bash <<E\nX=ls\n$X push\nE",
+            "bash /dev/stdin <<E\ngit push\nE",
+            "sudo tee x <<E\na\nE",
+            "bash <<< 'git push'",
+            "cat <<E\ngit push",
+            "S=sh; cat <<E | $S\ngit push\nE",
+            "cd /; bash <<E\nrm -rf p\nE",
+            "echo \"$(cat <<'E'\ndon't )\nE\n)\"; git push",
             // Variables: what they hold is looked at, and only if it is certain.
-            "G=\"git push\"; $G", "G=git; $G push", "G=git; P=push; $G \"$P\"", "G=git\nH=\"$G push\"\n$H", "S=sudo && $S ls", "R=\"rm -rf\"; $R /x", "D=/x; rm -rf \"$D/y\"", "G=\"git push\"; \"$G\" x; $G",
-            "X=$(cat a); $X", "for X in ls; do $X; done", "X=ls; for X in a; do $X; done", "if a; then X=ls; fi; $X", "a && X=ls; $X", "a || X=ls; $X", "X=ls; X=git; $X push", "X=ls | a; $X", "X=ls & $X", "X=ls && a & $X",
-            "(X=ls); $X", "f() { X=ls; }; $X", "X=ls; read X; $X", "X=ls; unset X; $X", "X=ls; . a; $X", "X=ls $X", "X=; $X git push", "IFS=x; X=ls; $X", "case a in a) X=ls;; esac; $X", "X=~/a; rm -rf $X", "X=ls; X+=a; $X",
+            "G=\"git push\"; $G",
+            "G=git; $G push",
+            "G=git; P=push; $G \"$P\"",
+            "G=git\nH=\"$G push\"\n$H",
+            "S=sudo && $S ls",
+            "R=\"rm -rf\"; $R /x",
+            "D=/x; rm -rf \"$D/y\"",
+            "G=\"git push\"; \"$G\" x; $G",
+            "X=$(cat a); $X",
+            "for X in ls; do $X; done",
+            "X=ls; for X in a; do $X; done",
+            "if a; then X=ls; fi; $X",
+            "a && X=ls; $X",
+            "a || X=ls; $X",
+            "X=ls; X=git; $X push",
+            "X=ls | a; $X",
+            "X=ls & $X",
+            "X=ls && a & $X",
+            "(X=ls); $X",
+            "f() { X=ls; }; $X",
+            "X=ls; read X; $X",
+            "X=ls; unset X; $X",
+            "X=ls; . a; $X",
+            "X=ls $X",
+            "X=; $X git push",
+            "IFS=x; X=ls; $X",
+            "case a in a) X=ls;; esac; $X",
+            "X=~/a; rm -rf $X",
+            "X=ls; X+=a; $X",
             // /tmp itself, all of it, and what only looks like it.
-            "rm -rf /tmp", "rm -rf /tmp/", "rm -rf /tmp/*", "rm -rf /tmp/../x", "rm -rf /tmp/a/..", "rm -rf /tmpx/a", "rm -rf /tmp/a /x", "rm -rf /tmp/$X", "cd /tmp && rm -rf *", "D=/tmp; rm -rf $D", "D=\"/tmp/a /x\"; rm -rf $D",
-            "cd /; (cd /tmp/x); rm -rf etc", "cd /; cd /tmp/x | a; rm -rf etc", "cd /; if a; then cd /tmp/x; fi; rm -rf etc", "cd /; cd /tmp/x & rm -rf etc", "{ git push; }", "t() { env \"$@\"; }; t git push", "function t { git push; }", "function t { env \"$@\"; }; t sudo ls", "f() { git push; }; f",
+            "rm -rf /tmp",
+            "rm -rf /tmp/",
+            "rm -rf /tmp/*",
+            "rm -rf /tmp/../x",
+            "rm -rf /tmp/a/..",
+            "rm -rf /tmpx/a",
+            "rm -rf /tmp/a /x",
+            "rm -rf /tmp/$X",
+            "cd /tmp && rm -rf *",
+            "D=/tmp; rm -rf $D",
+            "D=\"/tmp/a /x\"; rm -rf $D",
+            "cd /; (cd /tmp/x); rm -rf etc",
+            "cd /; cd /tmp/x | a; rm -rf etc",
+            "cd /; if a; then cd /tmp/x; fi; rm -rf etc",
+            "cd /; cd /tmp/x & rm -rf etc",
+            "{ git push; }",
+            "t() { env \"$@\"; }; t git push",
+            "function t { git push; }",
+            "function t { env \"$@\"; }; t sudo ls",
+            "f() { git push; }; f",
         ] {
             assert!(asked(text), "{text:?}");
         }
         for text in [
-            "git status", "git commit -m 'git push later'", "git stash push", "git log push", "git -C push status", "echo sudo", "grep -rn 'rm -rf /' src", "rm a", "rm -f /x", "rm -rf target",
-            "rm -rf ./a/b /p/c", "rm -rf a/*", "cd a && rm -rf b", "cd a && rm -rf ../b", "cd /p/a; rm -r b", "ls $(pwd) > out", "cat <<E > doc\nhello\nE", "find . -name x", "for i in a b; do ls $i; done",
-            "sh -c 'ls -r'", "echo a#b; ls", "{ ls; }", "[ -f a ] && ls", "t() { cargo test \"$@\"; }; t --lib",
+            "git status",
+            "git commit -m 'git push later'",
+            "git stash push",
+            "git log push",
+            "git -C push status",
+            "echo sudo",
+            "grep -rn 'rm -rf /' src",
+            "rm a",
+            "rm -f /x",
+            "rm -rf target",
+            "rm -rf ./a/b /p/c",
+            "rm -rf a/*",
+            "cd a && rm -rf b",
+            "cd a && rm -rf ../b",
+            "cd /p/a; rm -r b",
+            "ls $(pwd) > out",
+            "cat <<E > doc\nhello\nE",
+            "find . -name x",
+            "for i in a b; do ls $i; done",
+            "sh -c 'ls -r'",
+            "echo a#b; ls",
+            "{ ls; }",
+            "[ -f a ] && ls",
+            "t() { cargo test \"$@\"; }; t --lib",
             // A heredoc's text is data.
-            "python3 - <<'E'\nos.system('rm -rf /x')\nE", "cat > doc <<'E' && ls\ndon't git push; sudo $(git push)\nE", "cat <<\\E\n`git push`\nE", "cat <<E\n\\$(git push) \\`sudo\\` $X\nE\nls", "cat <<-E\n\tgit push\n\tE\nls",
-            "git commit -m \"$(cat <<'E'\nDon't (git push)\nsudo\nE\n)\"", "cat <<A; cat <<'B' | head\ngit push\nA\nsudo ls\nB\nls", "cat > a.sh <<E; bash a.sh\ngit push\nE", "cat <<E | grep a; bash a.sh\nsudo ls\nE",
-            "bash <<E\nls\nrm -rf target\nE", "git commit -F - <<E 2>&1 | tail -3\nno git push\nE", "timeout 60 python3 - $X <<E\nsudo\nE", "for i in a; do find . -name $i; python3 - <<E; done\nsudo\nE",
+            "python3 - <<'E'\nos.system('rm -rf /x')\nE",
+            "cat > doc <<'E' && ls\ndon't git push; sudo $(git push)\nE",
+            "cat <<\\E\n`git push`\nE",
+            "cat <<E\n\\$(git push) \\`sudo\\` $X\nE\nls",
+            "cat <<-E\n\tgit push\n\tE\nls",
+            "git commit -m \"$(cat <<'E'\nDon't (git push)\nsudo\nE\n)\"",
+            "cat <<A; cat <<'B' | head\ngit push\nA\nsudo ls\nB\nls",
+            "cat > a.sh <<E; bash a.sh\ngit push\nE",
+            "cat <<E | grep a; bash a.sh\nsudo ls\nE",
+            "bash <<E\nls\nrm -rf target\nE",
+            "git commit -F - <<E 2>&1 | tail -3\nno git push\nE",
+            "timeout 60 python3 - $X <<E\nsudo\nE",
+            "for i in a; do find . -name $i; python3 - <<E; done\nsudo\nE",
             // Variables set to plain text.
-            "T=\"tmux -S x\"; $T ls", "T=\"tmux -S x\"\nfor i in 1 2; do $T ls; done", "T=tmux && $T ls && echo $($T ls)", "A=target; B=$A/debug; $B/n8s ls", "D=/tmp/x; rm -rf \"$D\" ${D}y", "D=a; cd /p; rm -rf $D", "a && X=ls && $X",
-            "rm -rf /tmp/x", "rm -r /tmp/a/b /tmp/c/* target", "cd /tmp/x && rm -rf y", "cd /tmp && rm -rf y", "cd $X; rm -rf /tmp/a", "cd /tmp/x || exit; rm -rf a",
+            "T=\"tmux -S x\"; $T ls",
+            "T=\"tmux -S x\"\nfor i in 1 2; do $T ls; done",
+            "T=tmux && $T ls && echo $($T ls)",
+            "A=target; B=$A/debug; $B/n8s ls",
+            "D=/tmp/x; rm -rf \"$D\" ${D}y",
+            "D=a; cd /p; rm -rf $D",
+            "a && X=ls && $X",
+            "rm -rf /tmp/x",
+            "rm -r /tmp/a/b /tmp/c/* target",
+            "cd /tmp/x && rm -rf y",
+            "cd /tmp && rm -rf y",
+            "cd $X; rm -rf /tmp/a",
+            "cd /tmp/x || exit; rm -rf a",
         ] {
             assert_eq!(always_asked(text, Path::new("/p")), None, "{text:?}");
         }
@@ -1224,12 +1654,18 @@ mod tests {
     #[test]
     fn the_gate_asks_or_says_nothing() {
         let root = Some(Path::new("/p"));
-        let call = |c: &str| serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": c } }).to_string();
+        let call = |c: &str| {
+            serde_json::json!({ "hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": { "command": c } })
+                .to_string()
+        };
         let why = |raw: &str, root| {
             gate(raw, root).map(|out| {
                 let v: serde_json::Value = serde_json::from_str(&out).unwrap();
                 let h = &v["hookSpecificOutput"];
-                assert_eq!((h["hookEventName"].as_str(), h["permissionDecision"].as_str()), (Some("PreToolUse"), Some("ask")));
+                assert_eq!(
+                    (h["hookEventName"].as_str(), h["permissionDecision"].as_str()),
+                    (Some("PreToolUse"), Some("ask"))
+                );
                 h["permissionDecisionReason"].as_str().unwrap().to_string()
             })
         };
@@ -1252,7 +1688,12 @@ mod tests {
     }
 
     fn marked(a: &Approvals, command: &str) -> Ask {
-        let mut ask = Ask { wants: "run a command".into(), command: Some(command.into()), lasting: true, ..Ask::default() };
+        let mut ask = Ask {
+            wants: "run a command".into(),
+            command: Some(command.into()),
+            lasting: true,
+            ..Ask::default()
+        };
         a.mark(&mut ask);
         ask
     }
@@ -1263,20 +1704,33 @@ mod tests {
         let store = Store::init(dir.path()).unwrap();
         let mut a = Approvals::new(&store);
         let test = marked(&a, "cargo test --lib");
-        assert_eq!((test.kinds.clone(), a.allows(&test, false), a.allows(&test, true)), (vec!["cargo test".to_string()], false, true));
+        assert_eq!(
+            (test.kinds.clone(), a.allows(&test, false), a.allows(&test, true)),
+            (vec!["cargo test".to_string()], false, true)
+        );
         assert!(!a.refresh());
         add(&store, &test.kinds).unwrap();
         add(&store, &["ls".to_string()]).unwrap();
         assert!(a.refresh() && !a.refresh());
         assert!(a.allows(&test, false) && a.allows(&marked(&a, "ls -l && cargo test"), false));
-        assert!(!a.allows(&marked(&a, "ls -l && cargo run"), false), "one part is not approved");
+        assert!(
+            !a.allows(&marked(&a, "ls -l && cargo run"), false),
+            "one part is not approved"
+        );
         assert!(!a.allows(&marked(&a, "ls $(cargo test)"), false));
         // Neither one covers what is always asked.
-        add(&store, &["git push".to_string(), "sudo".to_string(), "sudo ls".to_string()]).unwrap();
+        add(
+            &store,
+            &["git push".to_string(), "sudo".to_string(), "sudo ls".to_string()],
+        )
+        .unwrap();
         a.refresh();
         for text in ["ls && git push", "git push", "sudo ls"] {
             let ask = marked(&a, text);
-            assert!(ask.always_asked.is_some() && ask.kinds.is_empty() && !a.allows(&ask, true) && !a.allows(&ask, false), "{text}");
+            assert!(
+                ask.always_asked.is_some() && ask.kinds.is_empty() && !a.allows(&ask, true) && !a.allows(&ask, false),
+                "{text}"
+            );
         }
         assert_eq!(list(&store).unwrap().len(), 5);
         remove(&store, "cargo test …").unwrap();
@@ -1295,7 +1749,10 @@ mod tests {
         add(&store, &["cd".to_string()]).unwrap();
         let a = Approvals::new(&store);
         let ask = marked(&a, "cd x && cargo test");
-        assert_eq!((ask.kinds.len(), ask.new_kinds.clone(), ask.no_kind.clone()), (2, vec!["cargo test".to_string()], None));
+        assert_eq!(
+            (ask.kinds.len(), ask.new_kinds.clone(), ask.no_kind.clone()),
+            (2, vec!["cargo test".to_string()], None)
+        );
         for (text, why) in [
             ("cd x && ls $(pwd)", "`$(pwd)` is a variable or a substitution"),
             ("cd x; ls > out", "`> out` is a redirection to or from a file"),
@@ -1307,12 +1764,22 @@ mod tests {
             assert!(ask.kinds.is_empty() && ask.new_kinds.is_empty(), "{text}");
             assert_eq!(ask.no_kind.as_deref(), Some(why), "{text}");
         }
-        assert_eq!(marked(&a, "git push").no_kind, None, "it is always asked, which is said");
+        assert_eq!(
+            marked(&a, "git push").no_kind,
+            None,
+            "it is always asked, which is said"
+        );
     }
 
     #[test]
     fn a_small_project_in_tmp_is_not_temporary() {
-        for text in ["rm -rf /tmp/a/p", "rm -rf /tmp/a", "rm -rf ../../a", "rm -rf /tmp/a/p*", "rm -rf ."] {
+        for text in [
+            "rm -rf /tmp/a/p",
+            "rm -rf /tmp/a",
+            "rm -rf ../../a",
+            "rm -rf /tmp/a/p*",
+            "rm -rf .",
+        ] {
             assert!(always_asked(text, Path::new("/tmp/a/p")).is_some(), "{text}");
         }
         assert_eq!(always_asked("rm -rf x /tmp/b", Path::new("/tmp/a/p")), None);
@@ -1322,25 +1789,59 @@ mod tests {
     fn questions_and_plans_are_never_answered() {
         let dir = tempfile::tempdir().unwrap();
         let a = Approvals::new(&Store::init(dir.path()).unwrap());
-        let question = Ask { questions: vec![Question::default()], ..Ask::default() };
-        let plan = Ask { personal: true, ..Ask::default() };
+        let question = Ask {
+            questions: vec![Question::default()],
+            ..Ask::default()
+        };
+        let plan = Ask {
+            personal: true,
+            ..Ask::default()
+        };
         assert!(!a.allows(&question, true) && !a.allows(&plan, true));
-        let edit = Ask { wants: "edit /p/a".into(), detail: "+ git push".into(), ..Ask::default() };
+        let edit = Ask {
+            wants: "edit /p/a".into(),
+            detail: "+ git push".into(),
+            ..Ask::default()
+        };
         let mut e = edit.clone();
         a.mark(&mut e);
-        assert_eq!((&e, a.allows(&e, true), a.allows(&e, false)), (&edit, true, false), "an edit has no kind");
+        assert_eq!(
+            (&e, a.allows(&e, true), a.allows(&e, false)),
+            (&edit, true, false),
+            "an edit has no kind"
+        );
         // An extension's own dialog: only its text tells what it is about.
-        let mut dialog = Ask { title: "Run this?".into(), detail: "sudo ls".into(), ..Ask::default() };
+        let mut dialog = Ask {
+            title: "Run this?".into(),
+            detail: "sudo ls".into(),
+            ..Ask::default()
+        };
         a.mark(&mut dialog);
         assert!(!a.allows(&dialog, true));
     }
 
     #[test]
     fn a_command_that_only_commits() {
-        for yes in ["git add -A", "cd /w && git add src/a.rs && git commit -q -m 'a; b'", "git -C /w commit -m x", "git commit -q -F - <<'E'\nIt's $(x)\nE", "git status --short | head -5", "git commit -m x 2>&1 | tail -3"] {
+        for yes in [
+            "git add -A",
+            "cd /w && git add src/a.rs && git commit -q -m 'a; b'",
+            "git -C /w commit -m x",
+            "git commit -q -F - <<'E'\nIt's $(x)\nE",
+            "git status --short | head -5",
+            "git commit -m x 2>&1 | tail -3",
+        ] {
             assert!(only_commits(yes), "{yes}");
         }
-        for no in ["", "cargo test", "git push", "git add -A; make", "git -C /w push", "git commit -m \"$(cat x)\"", "git checkout .", "cd /w"] {
+        for no in [
+            "",
+            "cargo test",
+            "git push",
+            "git add -A; make",
+            "git -C /w push",
+            "git commit -m \"$(cat x)\"",
+            "git checkout .",
+            "cd /w",
+        ] {
             assert_eq!(only_commits(no), no == "cd /w", "{no}");
         }
     }

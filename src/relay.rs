@@ -39,7 +39,10 @@ pub struct Limits {
 
 impl From<&Settings> for Limits {
     fn from(s: &Settings) -> Limits {
-        Limits { ask: s.budget_relay, stop: s.budget_stop }
+        Limits {
+            ask: s.budget_relay,
+            stop: s.budget_stop,
+        }
     }
 }
 
@@ -121,7 +124,12 @@ pub fn after_tool(ctx: &Ctx, id: u32, raw: &str) -> Result<Option<String>> {
         return Ok(None);
     }
     let limits = Limits::from(&ctx.launch_settings()?);
-    let Some(path) = call["transcript_path"].as_str().filter(|_| limits != Limits { ask: 0, stop: 0 }) else { return Ok(None) };
+    let Some(path) = call["transcript_path"]
+        .as_str()
+        .filter(|_| limits != Limits { ask: 0, stop: 0 })
+    else {
+        return Ok(None);
+    };
     let u = crate::usage::claude(&fs::read_to_string(path)?, n.meta.llm.as_deref());
     match (limits.step(&u), at) {
         (Step::Stop, Some(_)) => {
@@ -130,7 +138,9 @@ pub fn after_tool(ctx: &Ctx, id: u32, raw: &str) -> Result<Option<String>> {
         }
         (Step::Ask | Step::Stop, None) => {
             // Tools that ran together end together: one of them asks.
-            let Ok(mut f) = fs::File::create_new(n.file(RELAY)) else { return Ok(None) };
+            let Ok(mut f) = fs::File::create_new(n.file(RELAY)) else {
+                return Ok(None);
+            };
             f.write_all(ASKED.as_bytes())?;
             let handoff = n.file(HANDOFF);
             if handoff.exists() {
@@ -173,9 +183,16 @@ pub fn before_tool(dir: &Path, raw: &str) -> Option<String> {
 /// None when nothing is left. A session may name the section its own way
 /// ("Next step", seen with a real claude): the work must not stop for that.
 fn left(handoff: &str) -> Option<(&str, &str)> {
-    let is = |name: &str| ["next", "what is left", "left to do", "remaining"].iter().any(|s| name.to_lowercase().starts_with(s));
+    let is = |name: &str| {
+        ["next", "what is left", "left to do", "remaining"]
+            .iter()
+            .any(|s| name.to_lowercase().starts_with(s))
+    };
     crate::closing::section(handoff, is).filter(|(_, task)| {
-        let said = task.trim_start_matches(['-', '*', ' ']).trim_end_matches(['.', ' ', '\n']).to_lowercase();
+        let said = task
+            .trim_start_matches(['-', '*', ' '])
+            .trim_end_matches(['.', ' ', '\n'])
+            .to_lowercase();
         !["nothing", "none", "nothing left", "nothing is left", "n/a"].contains(&said.as_str())
     })
 }
@@ -198,15 +215,25 @@ pub fn ready(store: &Store) -> Result<Vec<u32>> {
 
 /// The worktree the handoff names, or the one that has this chat's id.
 fn worktree(store: &Store, n: &Nitty, handoff: &str) -> Option<PathBuf> {
-    let named = handoff.lines().find_map(|l| l.trim_start_matches(['-', '*', ' ']).strip_prefix("Worktree:"));
+    let named = handoff
+        .lines()
+        .find_map(|l| l.trim_start_matches(['-', '*', ' ']).strip_prefix("Worktree:"));
     let named = named.map(|p| PathBuf::from(p.trim().trim_matches('`')));
-    named.into_iter().chain([store.dir().join("worktrees").join(n.id.to_string())]).find(|p| p.is_absolute() && p.is_dir())
+    named
+        .into_iter()
+        .chain([store.dir().join("worktrees").join(n.id.to_string())])
+        .find(|p| p.is_absolute() && p.is_dir())
 }
 
 fn seed(store: &Store, n: &Nitty, handoff: &str) -> Result<String> {
     let (done, task) = left(handoff).with_context(|| format!("nitty {}: its handoff leaves nothing to do", n.id))?;
     let place = worktree(store, n, handoff)
-        .map(|w| format!("Its worktree is {}: go on there, on the same branch, without creating another one.\n\n", w.display()))
+        .map(|w| {
+            format!(
+                "Its worktree is {}: go on there, on the same branch, without creating another one.\n\n",
+                w.display()
+            )
+        })
         .unwrap_or_default();
     Ok(format!(
         "Continues nitty {} \"{}\", whose context went over budget in the middle of its work. Its handoff:\n\n{done}\n\n{place}What it was asked, if the handoff leaves something unclear: {}\n\n{}\n\n{task}",
@@ -226,8 +253,18 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
     let shown = run::is_shown(ctx, id)?;
     // First: a child that fails to start is not tried again and again.
     fs::remove_file(n.file(RELAY))?;
-    let child = ctx.store.create_kind(Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
-    run::open(ctx, child.id, Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..Layer::default() })?;
+    let child = ctx
+        .store
+        .create_kind(Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
+    run::open(
+        ctx,
+        child.id,
+        Layer {
+            harness: n.meta.harness.clone(),
+            llm: n.meta.llm.clone(),
+            ..Layer::default()
+        },
+    )?;
     if shown {
         run::show(ctx, child.id, true)?;
     }
@@ -238,26 +275,44 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
 mod tests {
     use super::*;
 
-    const L: Limits = Limits { ask: 120_000, stop: 150_000 };
+    const L: Limits = Limits {
+        ask: 120_000,
+        stop: 150_000,
+    };
 
     fn usage(first: u64, context: u64, window: u64) -> Usage {
-        Usage { context, window, curve: vec![first, context], ..Usage::default() }
+        Usage {
+            context,
+            window,
+            curve: vec![first, context],
+            ..Usage::default()
+        }
     }
 
     #[test]
     fn the_limits_ask_then_stop() {
         let at = |c| L.step(&usage(20_000, c, 200_000));
-        assert_eq!([119_999, 120_000, 149_999, 150_000].map(at), [Step::Go, Step::Ask, Step::Ask, Step::Stop]);
+        assert_eq!(
+            [119_999, 120_000, 149_999, 150_000].map(at),
+            [Step::Go, Step::Ask, Step::Ask, Step::Stop]
+        );
         let with = |ask, stop, c| Limits { ask, stop }.step(&usage(20_000, c, 1_000_000));
         assert_eq!(with(0, 0, 900_000), Step::Go);
         assert_eq!(with(120_000, 0, 900_000), Step::Ask, "never refused");
-        assert_eq!((with(0, 150_000, 149_000), with(0, 150_000, 150_000)), (Step::Go, Step::Stop));
+        assert_eq!(
+            (with(0, 150_000, 149_000), with(0, 150_000, 150_000)),
+            (Step::Go, Step::Stop)
+        );
     }
 
     #[test]
     fn a_small_window_or_a_large_start_has_no_relay() {
         assert_eq!(L.step(&usage(20_000, 125_000, 128_000)), Step::Go);
-        assert_eq!(L.step(&usage(20_000, 155_000, 160_000)), Step::Ask, "only the second is too near the window's end");
+        assert_eq!(
+            L.step(&usage(20_000, 155_000, 160_000)),
+            Step::Ask,
+            "only the second is too near the window's end"
+        );
         assert_eq!(L.step(&usage(90_000, 160_000, 200_000)), Step::Go);
         assert_eq!(L.step(&Usage::default()), Step::Go);
     }
@@ -274,7 +329,9 @@ mod tests {
     fn past_the_second_limit_only_the_commit_and_the_handoff_run() {
         let (_d, _s, n) = open();
         let handoff = n.file(HANDOFF).display().to_string();
-        let denied = |tool: &str, input: Value| before_tool(&n.dir, &json!({ "tool_name": tool, "tool_input": input }).to_string());
+        let denied = |tool: &str, input: Value| {
+            before_tool(&n.dir, &json!({ "tool_name": tool, "tool_input": input }).to_string())
+        };
         assert_eq!(denied("Read", json!({ "file_path": "/x" })), None);
         fs::write(n.file(RELAY), ASKED).unwrap();
         assert_eq!(denied("Read", json!({ "file_path": "/x" })), None);
@@ -287,10 +344,19 @@ mod tests {
             ("Agent", json!({ "prompt": "go on" })),
         ] {
             let said: Value = serde_json::from_str(&denied(tool, input.clone()).unwrap()).unwrap();
-            assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "deny", "{tool} {input}");
+            assert_eq!(
+                said["hookSpecificOutput"]["permissionDecision"], "deny",
+                "{tool} {input}"
+            );
         }
         assert_eq!(denied("Write", json!({ "file_path": handoff })), None);
-        assert_eq!(denied("Bash", json!({ "command": "cd /w && git add -A && git commit -qm 'half done'" })), None);
+        assert_eq!(
+            denied(
+                "Bash",
+                json!({ "command": "cd /w && git add -A && git commit -qm 'half done'" })
+            ),
+            None
+        );
         let sub = json!({ "agent_id": "a", "tool_name": "Read", "tool_input": { "file_path": "/x" } });
         assert_eq!(before_tool(&n.dir, &sub.to_string()), None);
     }
@@ -301,7 +367,11 @@ mod tests {
         fs::write(n.file(RELAY), ASKED).unwrap();
         fs::write(n.file(WAITING), "").unwrap();
         assert!(!is_ready(&n), "the task was finished: no handoff");
-        for done in ["All built.", "Built.\n\n## Next\n\nNothing left.", "Built.\n\n## Next\n"] {
+        for done in [
+            "All built.",
+            "Built.\n\n## Next\n\nNothing left.",
+            "Built.\n\n## Next\n",
+        ] {
             fs::write(n.file(HANDOFF), done).unwrap();
             assert!(!is_ready(&n), "{done}");
         }
@@ -311,7 +381,12 @@ mod tests {
         assert!(is_ready(&n));
         let lock = fs::File::create(n.file(crate::drive::LOCK)).unwrap();
         lock.lock().unwrap();
-        crate::drive::Live { jobs: vec![Default::default()], ..Default::default() }.save(&n.dir).unwrap();
+        crate::drive::Live {
+            jobs: vec![Default::default()],
+            ..Default::default()
+        }
+        .save(&n.dir)
+        .unwrap();
         assert!(!is_ready(&n), "a job runs in the background");
         drop(lock);
         fs::write(n.file(WAITING), crate::nitty::RESUMED).unwrap();
@@ -344,9 +419,20 @@ mod tests {
         let (d, store, n) = open();
         let tree = d.path().join("w");
         fs::create_dir(&tree).unwrap();
-        let s = seed(&store, &n, &format!("Worktree: `{}`\nHalf.\n\n## Next\n\nThe tests.", tree.display())).unwrap();
-        assert!(s.starts_with("Continues nitty 1 \"a build\"") && s.contains("\nHalf.\n"), "{s}");
-        assert!(s.contains(&format!("Its worktree is {}: go on there", tree.display())), "{s}");
+        let s = seed(
+            &store,
+            &n,
+            &format!("Worktree: `{}`\nHalf.\n\n## Next\n\nThe tests.", tree.display()),
+        )
+        .unwrap();
+        assert!(
+            s.starts_with("Continues nitty 1 \"a build\"") && s.contains("\nHalf.\n"),
+            "{s}"
+        );
+        assert!(
+            s.contains(&format!("Its worktree is {}: go on there", tree.display())),
+            "{s}"
+        );
         let child = store.create_from(Some(1), "a build", &s, Some(1)).unwrap();
         assert_eq!(crate::prompt::prompt_of(&child), "The tests.");
         // Not named, or not there: the one with the chat's id, if any.

@@ -132,7 +132,14 @@ impl Nitty {
     /// before [`WROTE`]: a line that waited its turn has a later one than when
     /// it was written.
     pub fn last_open(&self, line: &str) -> String {
-        let read = |f| fs::read_to_string(self.file(f)).ok()?.trim().parse().ok().map(clock::stamp_ms);
+        let read = |f| {
+            fs::read_to_string(self.file(f))
+                .ok()?
+                .trim()
+                .parse()
+                .ok()
+                .map(clock::stamp_ms)
+        };
         let wrote = read(WROTE).unwrap_or_else(|| line.to_string());
         read(OPENED).map_or(wrote.clone(), |o| o.max(wrote))
     }
@@ -154,12 +161,20 @@ impl Nitty {
 
     fn parse(text: &str, id: u32, ancestors: Vec<u32>, dir: PathBuf) -> Result<Nitty> {
         let ctx = || dir.join(NITTY).display().to_string();
-        let rest = text.strip_prefix("+++\n").with_context(|| format!("{}: no front matter", ctx()))?;
+        let rest = text
+            .strip_prefix("+++\n")
+            .with_context(|| format!("{}: no front matter", ctx()))?;
         let (front, seed) = rest
             .split_once("\n+++\n")
             .with_context(|| format!("{}: front matter not closed", ctx()))?;
         let meta: Meta = toml::from_str(front).with_context(ctx)?;
-        Ok(Nitty { id, ancestors, meta, seed: seed.trim().to_string(), dir })
+        Ok(Nitty {
+            id,
+            ancestors,
+            meta,
+            seed: seed.trim().to_string(),
+            dir,
+        })
     }
 }
 
@@ -173,7 +188,9 @@ impl Store {
     pub fn find(start: &Path) -> Result<Store> {
         for dir in start.ancestors() {
             if dir.join(DIR).is_dir() {
-                return Ok(Store { root: dir.to_path_buf() });
+                return Ok(Store {
+                    root: dir.to_path_buf(),
+                });
             }
         }
         bail!("no {DIR}/ here or above; run `n8s init` at the project's root")
@@ -181,7 +198,9 @@ impl Store {
 
     /// Creates `.nanonities/` at `root`; it ignores itself in git.
     pub fn init(root: &Path) -> Result<Store> {
-        let store = Store { root: root.to_path_buf() };
+        let store = Store {
+            root: root.to_path_buf(),
+        };
         fs::create_dir_all(store.nitties_dir())?;
         write_if_missing(&store.dir().join(".gitignore"), "*\n")?;
         write_if_missing(&store.config_path(), PROJECT_CONFIG)?;
@@ -226,19 +245,25 @@ impl Store {
     }
 
     pub fn get(&self, id: u32) -> Result<Nitty> {
-        self.all()?.into_iter().find(|n| n.id == id).with_context(|| format!("no nitty {id}"))
+        self.all()?
+            .into_iter()
+            .find(|n| n.id == id)
+            .with_context(|| format!("no nitty {id}"))
     }
 
     /// The user wrote in the nitty: now.
     pub fn wrote(&self, n: &Nitty) -> Result<()> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
         fs::write(n.file(WROTE), now.to_string()).with_context(|| format!("writing in {}", n.dir.display()))
     }
 
     /// The user opened the chat, or writes in it: now.
     pub fn opened(&self, id: u32) -> Result<()> {
         let n = self.get(id)?;
-        fs::write(n.file(OPENED), clock::millis().to_string()).with_context(|| format!("writing in {}", n.dir.display()))
+        fs::write(n.file(OPENED), clock::millis().to_string())
+            .with_context(|| format!("writing in {}", n.dir.display()))
     }
 
     pub fn save(&self, n: &Nitty) -> Result<()> {
@@ -259,7 +284,14 @@ impl Store {
     }
 
     /// The same, of a kind other than a talk.
-    pub fn create_kind(&self, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>, kind: &str) -> Result<Nitty> {
+    pub fn create_kind(
+        &self,
+        parent: Option<u32>,
+        title: &str,
+        seed: &str,
+        from: Option<u32>,
+        kind: &str,
+    ) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
         let lock = self.lock()?;
         let (ancestors, base) = match parent {
@@ -360,8 +392,12 @@ impl Store {
         if n.meta.state != State::Closed {
             bail!("nitty {id} is not closed");
         }
-        let ret = n.read_return()?.with_context(|| format!("nitty {id} closed without a return"))?;
-        let title = title.map(str::to_string).unwrap_or_else(|| format!("{} (continued)", n.meta.title));
+        let ret = n
+            .read_return()?
+            .with_context(|| format!("nitty {id} closed without a return"))?;
+        let title = title
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("{} (continued)", n.meta.title));
         let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.meta.title);
         self.create_from(Some(n.id), &title, &seed, Some(n.id))
     }
@@ -376,7 +412,11 @@ impl Store {
             n.meta.title,
             n.file(RETURN).display()
         );
-        let kinds: Vec<_> = crate::kind::files(&n.meta.kind).iter().map(|f| self.root.join(f)).filter(|p| p.exists()).collect();
+        let kinds: Vec<_> = crate::kind::files(&n.meta.kind)
+            .iter()
+            .map(|f| self.root.join(f))
+            .filter(|p| p.exists())
+            .collect();
         if !kinds.is_empty() {
             out.push_str("Read first, the project's rules for this kind of nitty:\n");
             for k in kinds {
@@ -390,10 +430,17 @@ impl Store {
         // Only a talk reads the topic's file whole (Closing point 16).
         if let Some(rel) = crate::topics::agents_of(self, n) {
             let path = self.root.join(rel);
-            let text = if n.meta.kind == crate::kind::TALK { String::new() } else { fs::read_to_string(&path).unwrap_or_default() };
+            let text = if n.meta.kind == crate::kind::TALK {
+                String::new()
+            } else {
+                fs::read_to_string(&path).unwrap_or_default()
+            };
             let headings = crate::kind::headings(&text);
             if !headings.is_empty() {
-                sections = format!("The topic's file, {}: read only the sections you need. They start at these lines:\n", path.display());
+                sections = format!(
+                    "The topic's file, {}: read only the sections you need. They start at these lines:\n",
+                    path.display()
+                );
                 for (line, heading) in headings {
                     sections.push_str(&format!("- {line}: {heading}\n"));
                 }
@@ -477,7 +524,8 @@ pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
         entry.push_str(body.trim());
         entry.push_str("\n\n");
     }
-    f.write_all(entry.as_bytes()).with_context(|| format!("writing {}", path.display()))
+    f.write_all(entry.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 const PROJECT_CONFIG: &str = "\
@@ -516,7 +564,11 @@ mod tests {
         let n = store.create(None, "t", "t").unwrap();
         let ms = |t: u64| clock::stamp_ms(t);
         assert_eq!(ms(1_766_534_400_007), "2025-12-24T00:00:00.007Z");
-        assert_eq!(n.last_open("9"), ms(n.last_write()), "not when a line that waited was sent");
+        assert_eq!(
+            n.last_open("9"),
+            ms(n.last_write()),
+            "not when a line that waited was sent"
+        );
         fs::remove_file(n.file(WROTE)).unwrap();
         assert_eq!(n.last_open("2026-01-01T00:00:00Z"), "2026-01-01T00:00:00Z");
         fs::write(n.file(WROTE), "2000").unwrap();
@@ -524,7 +576,11 @@ mod tests {
         assert_eq!(n.last_open(""), ms(2000), "written in after it was opened");
         // A new process finds it.
         store.opened(1).unwrap();
-        let n = Store { root: dir.path().to_path_buf() }.get(1).unwrap();
+        let n = Store {
+            root: dir.path().to_path_buf(),
+        }
+        .get(1)
+        .unwrap();
         assert!(n.last_open("") > ms(2000) && n.last_write() == 2000);
     }
 
@@ -617,13 +673,20 @@ mod tests {
         assert_eq!(without_header("a line\n\nand more"), "a line\n\nand more");
 
         let mut ch = crate::topics::Topics::default();
-        ch.list.push(crate::topics::Topic { id: crate::topics::Id::Local(7), title: None, nitties: vec![1] });
+        ch.list.push(crate::topics::Topic {
+            id: crate::topics::Id::Local(7),
+            title: None,
+            nitties: vec![1],
+        });
         ch.save(&store).unwrap();
         let file = store.root.join("nanonities/topics/7/AGENTS.md");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "topic decisions").unwrap();
         let m = store.first_message(&reply);
-        let (at_topic, at_parent) = (m.find("topics/7/AGENTS.md\n").unwrap(), m.find("nitties/1/AGENTS.md\n").unwrap());
+        let (at_topic, at_parent) = (
+            m.find("topics/7/AGENTS.md\n").unwrap(),
+            m.find("nitties/1/AGENTS.md\n").unwrap(),
+        );
         assert!(at_topic < at_parent, "the topic's file comes first: {m}");
     }
 
@@ -632,7 +695,10 @@ mod tests {
         let (_d, store) = store();
         let n = store.create(None, "t", "").unwrap();
         assert_eq!(n.meta.kind, "talk");
-        assert!(!fs::read_to_string(n.file(NITTY)).unwrap().contains("kind"), "as before kinds");
+        assert!(
+            !fs::read_to_string(n.file(NITTY)).unwrap().contains("kind"),
+            "as before kinds"
+        );
         assert_eq!(store.get(n.id).unwrap().meta.kind, "talk");
         let n = store.create_kind(None, "t", "", None, "docs").unwrap();
         store.start(n.id, "S", "pi", None).unwrap();
@@ -648,12 +714,19 @@ mod tests {
             assert_eq!(store.first_message(n).lines().count(), 4, "nothing to read");
         }
         let mut t = crate::topics::Topics::default();
-        t.list.push(crate::topics::Topic { id: crate::topics::Id::Local(7), title: None, nitties: vec![1, 2, 3] });
+        t.list.push(crate::topics::Topic {
+            id: crate::topics::Id::Local(7),
+            title: None,
+            nitties: vec![1, 2, 3],
+        });
         t.save(&store).unwrap();
         let topic = store.root.join("nanonities/topics/7/AGENTS.md");
         fs::create_dir_all(topic.parent().unwrap()).unwrap();
         fs::write(&topic, "# All\n\ntext\n\n## Build\n").unwrap();
-        let sections = format!("The topic's file, {}: read only the sections you need. They start at these lines:\n- 1: # All\n- 5: ## Build\n", topic.display());
+        let sections = format!(
+            "The topic's file, {}: read only the sections you need. They start at these lines:\n- 1: # All\n- 5: ## Build\n",
+            topic.display()
+        );
         let kinds = store.root.join(crate::kind::DIR);
         let whole = format!("Read first, the summaries above this nitty:\n- {}\n", topic.display());
         assert!(store.first_message(&talk).contains(&whole));
@@ -666,7 +739,11 @@ mod tests {
             let m = store.first_message(n);
             assert_eq!(without_header(&m), "Do it.");
             let of = |k: &&str| m.contains(&format!("- {}\n", kinds.join(format!("{k}.md")).display()));
-            (["talk", "task", "docs"].into_iter().filter(of).collect::<Vec<_>>(), m.contains(&whole), m.contains(&sections))
+            (
+                ["talk", "task", "docs"].into_iter().filter(of).collect::<Vec<_>>(),
+                m.contains(&whole),
+                m.contains(&sections),
+            )
         };
         assert_eq!(given(&talk), (vec!["talk"], true, false));
         assert_eq!(given(&task), (vec!["task"], false, true));

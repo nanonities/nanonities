@@ -7,8 +7,8 @@
 
 use crate::config::{self, CONFIG_ENV, Layer, Settings};
 use crate::harness::{self, Harness, Launch, Spec};
-use crate::shift;
 use crate::nitty::{ASKING, Nitty, RESUMED, RETURN, State, Store, WAITING};
+use crate::shift;
 use crate::tmux::{self, ID, ROLE, STATE, Tmux, Workspace};
 use anyhow::{Result, bail};
 use std::fs;
@@ -33,7 +33,10 @@ impl Ctx {
         // Linux says so when the binary was built again since this process
         // started; what is at the path now is the one to run.
         let exe = std::env::current_exe()?;
-        let exe = exe.to_str().and_then(|e| e.strip_suffix(" (deleted)")).map_or(exe.clone(), PathBuf::from);
+        let exe = exe
+            .to_str()
+            .and_then(|e| e.strip_suffix(" (deleted)"))
+            .map_or(exe.clone(), PathBuf::from);
         Ctx::with(store, tmux, config::global_path(), exe)
     }
 
@@ -42,7 +45,13 @@ impl Ctx {
             Some(p) => Layer::load(p)?,
             None => Layer::default(),
         };
-        Ok(Ctx { store, tmux, global_path, global, exe })
+        Ok(Ctx {
+            store,
+            tmux,
+            global_path,
+            global,
+            exe,
+        })
     }
 
     /// What every pane needs to find the same server and configuration.
@@ -65,7 +74,10 @@ impl Ctx {
 
     /// Global and project settings, before a nitty's own pin.
     pub fn launch_settings(&self) -> Result<config::Settings> {
-        Ok(config::resolve_new([self.global.clone(), self.project()?], Layer::default()))
+        Ok(config::resolve_new(
+            [self.global.clone(), self.project()?],
+            Layer::default(),
+        ))
     }
 
     /// The settings for a nitty: global, project, what the nitty pinned,
@@ -77,7 +89,11 @@ impl Ctx {
         {
             bail!("nitty {} runs on {have}: a session stays with its harness", n.id);
         }
-        let pinned = Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..Layer::default() };
+        let pinned = Layer {
+            harness: n.meta.harness.clone(),
+            llm: n.meta.llm.clone(),
+            ..Layer::default()
+        };
         if n.meta.state == State::Proposed {
             return Ok(config::resolve_new([self.global.clone(), self.project()?, pinned], cli));
         }
@@ -85,7 +101,10 @@ impl Ctx {
             && have != "claude"
             && config::is_claude_model(llm)
         {
-            bail!("nitty {} runs on {have}: `{llm}` needs the claude harness; continue in a new nitty", n.id);
+            bail!(
+                "nitty {} runs on {have}: `{llm}` needs the claude harness; continue in a new nitty",
+                n.id
+            );
         }
         Ok(config::resolve([self.global.clone(), self.project()?, pinned, cli]))
     }
@@ -102,7 +121,10 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
     let path = ctx.store.dir().join("tmux.conf");
     let ws = ctx.tmux.ensure_workspace(
         &ctx.store.root,
-        ["sidebar", "pane", "timeline", crate::headless::HOME].map(|c| [ctx.exe(), c.into()]).each_ref().map(|a| a.as_slice()),
+        ["sidebar", "pane", "timeline", crate::headless::HOME]
+            .map(|c| [ctx.exe(), c.into()])
+            .each_ref()
+            .map(|a| a.as_slice()),
         &ctx.pane_env(),
         (&path, &conf),
         !settings.headless,
@@ -145,7 +167,10 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
     let n = ctx.store.get(id)?;
     let settings = ctx.settings(&n, cli)?;
     let h = Harness::parse(&settings.harness)?;
-    let program = settings.command.clone().unwrap_or_else(|| h.default_command().to_string());
+    let program = settings
+        .command
+        .clone()
+        .unwrap_or_else(|| h.default_command().to_string());
     let message = message.map(str::trim).filter(|m| !m.is_empty());
     let (resume, session, first) = match n.meta.state {
         State::Proposed => {
@@ -216,7 +241,9 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
     }
     let opened = match n.meta.state {
         State::Proposed => {
-            let n = ctx.store.start(id, &session, &settings.harness, settings.llm.as_deref())?;
+            let n = ctx
+                .store
+                .start(id, &session, &settings.harness, settings.llm.as_deref())?;
             crate::notice::snapshot(&ctx.store, &n)?;
             Opened::Started
         }
@@ -261,7 +288,9 @@ pub fn open_screen(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
             ctx.tmux.respawn(&p.id, &ctx.store.root, &argv, &env, &tags)?;
             p.id
         }
-        None => ctx.tmux.launch(&window_name(&ctx.store.get(id)?), &ctx.store.root, &argv, &env, &tags)?,
+        None => ctx
+            .tmux
+            .launch(&window_name(&ctx.store.get(id)?), &ctx.store.root, &argv, &env, &tags)?,
     };
     Ok((opened, pane))
 }
@@ -293,13 +322,23 @@ pub fn compose(ctx: &Ctx, other: bool) -> Result<()> {
     }
     if ctx.tmux.panes()?.iter().any(|p| p.id == ws.main && p.role == "blank") {
         ctx.tmux.select(&ws.main)?;
-        return if other { ctx.tmux.keys(&ws.main, &["M-H"]) } else { Ok(()) };
+        return if other {
+            ctx.tmux.keys(&ws.main, &["M-H"])
+        } else {
+            Ok(())
+        };
     }
     let mut argv = vec![ctx.exe(), "pane".into()];
     if other {
         argv.push("--other".into());
     }
-    let pane = ctx.tmux.launch("new prompt", &ctx.store.root, &argv, &ctx.pane_env(), &[(ROLE, "blank")])?;
+    let pane = ctx.tmux.launch(
+        "new prompt",
+        &ctx.store.root,
+        &argv,
+        &ctx.pane_env(),
+        &[(ROLE, "blank")],
+    )?;
     ctx.tmux.show(&pane, true)
 }
 
@@ -307,7 +346,13 @@ pub fn compose(ctx: &Ctx, other: bool) -> Result<()> {
 fn card(ctx: &Ctx, n: &Nitty) -> Result<String> {
     let argv = [ctx.exe(), "pane".into(), n.id.to_string()];
     let id = n.id.to_string();
-    ctx.tmux.launch(&window_name(n), &ctx.store.root, &argv, &ctx.pane_env(), &[(ID, &id), (ROLE, "nitty"), (STATE, "card")])
+    ctx.tmux.launch(
+        &window_name(n),
+        &ctx.store.root,
+        &argv,
+        &ctx.pane_env(),
+        &[(ID, &id), (ROLE, "nitty"), (STATE, "card")],
+    )
 }
 
 #[derive(Debug, PartialEq)]
@@ -366,7 +411,8 @@ pub fn end(ctx: &Ctx, id: u32) -> Result<()> {
             ctx.tmux.kill(&p.id)?;
         } else if main {
             let argv = [ctx.exe(), "pane".into(), id.to_string()];
-            ctx.tmux.respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])?;
+            ctx.tmux
+                .respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])?;
         } else {
             ctx.tmux.kill(&p.id)?;
         }

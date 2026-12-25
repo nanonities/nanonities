@@ -24,13 +24,36 @@ impl Terminals<'_> {
         let root = ctx.store.root.display().to_string();
         let exe = ctx.exe.display().to_string();
         let name = format!("t{}", std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos());
-        let args = ["-S", &self.server.0, "-f", "/dev/null", "new-session", "-d", "-s", &name, "-x", "200", "-y", "50", "-c", &root, "-e", &config, "-e", &socket, &exe];
+        let args = [
+            "-S",
+            &self.server.0,
+            "-f",
+            "/dev/null",
+            "new-session",
+            "-d",
+            "-s",
+            &name,
+            "-x",
+            "200",
+            "-y",
+            "50",
+            "-c",
+            &root,
+            "-e",
+            &config,
+            "-e",
+            &socket,
+            &exe,
+        ];
         assert!(Command::new("tmux").args(args).status().unwrap().success());
         wait_for("the workspace in a terminal", || self.clients() == before + 1);
     }
 
     fn clients(&self) -> usize {
-        let out = Command::new("tmux").args(["-S", &self.env.server.0, "list-clients"]).output().unwrap();
+        let out = Command::new("tmux")
+            .args(["-S", &self.env.server.0, "list-clients"])
+            .output()
+            .unwrap();
         String::from_utf8_lossy(&out.stdout).lines().count()
     }
 
@@ -42,7 +65,10 @@ impl Terminals<'_> {
 }
 
 fn screen(env: &Env) -> String {
-    env.ctx.tmux.capture(&env.ctx.tmux.workspace().unwrap().unwrap().main).unwrap()
+    env.ctx
+        .tmux
+        .capture(&env.ctx.tmux.workspace().unwrap().unwrap().main)
+        .unwrap()
 }
 
 /// The right side has all of `there` and none of `gone`.
@@ -63,7 +89,10 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     let Some(env) = common::setup() else { return };
     let (env, _) = common::headless(env);
     let (store, t) = (&env.ctx.store, &env.ctx.tmux);
-    let terms = Terminals { env: &env, server: Server(env.dir.path().join("terminals.sock").display().to_string()) };
+    let terms = Terminals {
+        env: &env,
+        server: Server(env.dir.path().join("terminals.sock").display().to_string()),
+    };
     let waiting = |id: u32| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
     let selected = || fs::read_to_string(prompt::selected_path(store)).unwrap_or_default();
     const LAST: &str = "alt+shift+↑ last conversation";
@@ -93,14 +122,31 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     t.select(&ws.sidebar).unwrap();
     terms.n8s();
     assert_eq!(t.workspace().unwrap().unwrap(), ws);
-    shows(&env, &["→ new chat · claude", "> half a line", "! 1 wants to run a command", LAST], &["2 · ", "1 · "]);
+    shows(
+        &env,
+        &[
+            "→ new chat · claude",
+            "> half a line",
+            "! 1 wants to run a command",
+            LAST,
+        ],
+        &["2 · ", "1 · "],
+    );
     let rows = || t.capture(&ws.sidebar).unwrap();
-    wait_for("no row selected", || selected().is_empty() && !rows().lines().any(|l| l.starts_with('›')));
+    wait_for("no row selected", || {
+        selected().is_empty() && !rows().lines().any(|l| l.starts_with('›'))
+    });
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert!(selected().is_empty(), "nor after the next reread");
-    assert!(rows().contains("First talk") && rows().contains("Second talk"), "the left pane lists them all");
+    assert!(
+        rows().contains("First talk") && rows().contains("Second talk"),
+        "the left pane lists them all"
+    );
     assert!(t.panes().unwrap().iter().any(|p| p.id == home && p.active));
-    assert!(headless::driven(&store.get(1).unwrap()) && headless::driven(&store.get(2).unwrap()), "nothing was stopped");
+    assert!(
+        headless::driven(&store.get(1).unwrap()) && headless::driven(&store.get(2).unwrap()),
+        "nothing was stopped"
+    );
 
     // The last conversation comes in; a second terminal changes nothing.
     t.keys(&home, &["M-S-Up"]).unwrap();
@@ -111,12 +157,22 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     shows(&env, &["→ Second talk", "2 · new chat"], &["1 · "]);
 
     // The timeline of another build is started again: the same is shown.
-    let pid = || t.panes().unwrap().into_iter().find(|p| p.id == home).and_then(|p| p.pid);
+    let pid = || {
+        t.panes()
+            .unwrap()
+            .into_iter()
+            .find(|p| p.id == home)
+            .and_then(|p| p.pid)
+    };
     let old = pid();
     t.set(&home, tmux::BUILD, "another").unwrap();
     run::workspace(&env.ctx).unwrap();
     assert_ne!(pid(), old);
-    shows(&env, &["→ Second talk", "2 · new chat", "> half a line"], &["1 · ", LAST]);
+    shows(
+        &env,
+        &["→ Second talk", "2 · new chat", "> half a line"],
+        &["1 · ", LAST],
+    );
 
     // Chosen in the left pane, the other one comes in too. It asks, so it
     // is above 2, which is finished.
@@ -148,5 +204,10 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     terms.n8s();
     std::thread::sleep(std::time::Duration::from_millis(1500));
     shows(&env, &["→ Third talk", "3 · new chat"], &["2 · "]);
-    assert_eq!(headless::target(&Store { root: store.root.clone() }), Some(headless::Target::Chat(3)));
+    assert_eq!(
+        headless::target(&Store {
+            root: store.root.clone()
+        }),
+        Some(headless::Target::Chat(3))
+    );
 }

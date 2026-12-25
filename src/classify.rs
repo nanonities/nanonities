@@ -35,7 +35,11 @@ pub fn verdict(message: &str, context: &str, score: Option<f32>, over: bool, cfg
     if words(message) < cfg.min_words() || context.trim().is_empty() {
         return Verdict::Same;
     }
-    let above = if over { cfg.same_above_over_budget() } else { cfg.same_above() };
+    let above = if over {
+        cfg.same_above_over_budget()
+    } else {
+        cfg.same_above()
+    };
     match score {
         Some(s) if s >= above => Verdict::Same,
         Some(_) => Verdict::Shift,
@@ -58,7 +62,10 @@ pub fn is_closing(message: &str) -> bool {
     if text.starts_with(crate::harness::HANDOFF_PREFIX) {
         return true;
     }
-    let has = |k: &str| text.split(|c: char| !c.is_alphanumeric()).any(|w| w.eq_ignore_ascii_case(k));
+    let has = |k: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .any(|w| w.eq_ignore_ascii_case(k))
+    };
     if has("write") && has("return") {
         return true;
     }
@@ -128,12 +135,27 @@ pub fn is_answer(message: &str, reply: &str) -> bool {
 
 /// The openings that say yes or no. "ok" is not one: it often only
 /// acknowledges, before a new subject.
-const YES_NO: &[&str] = &["y", "yes", "yeah", "yep", "n", "no", "nope", "agree", "agreed", "confirm", "confirmed"];
+const YES_NO: &[&str] = &[
+    "y",
+    "yes",
+    "yeah",
+    "yep",
+    "n",
+    "no",
+    "nope",
+    "agree",
+    "agreed",
+    "confirm",
+    "confirmed",
+];
 
 /// Whether `message` opens with a yes or a no ("y, build it", "I agree
 /// with 2") and `reply` asked a question. Such a line is never cut.
 pub fn is_yes_no(message: &str, reply: &str) -> bool {
-    let mut words = message.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase);
+    let mut words = message
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .map(str::to_lowercase);
     let mut first = words.next().unwrap_or_default();
     if first == "i" {
         first = words.next().unwrap_or_default();
@@ -163,7 +185,10 @@ pub fn question(reply: &str) -> Option<String> {
     let start = lines.iter().rposition(|l| l.trim().is_empty()).map_or(0, |i| i + 1);
     let words: Vec<&str> = lines[start..].iter().flat_map(|l| l.split_whitespace()).collect();
     let end = words.iter().rposition(|w| ends(w, &['?']))?;
-    let from = words[..end].iter().rposition(|w| ends(w, &['.', '!', '?'])).map_or(0, |i| i + 1);
+    let from = words[..end]
+        .iter()
+        .rposition(|w| ends(w, &['.', '!', '?']))
+        .map_or(0, |i| i + 1);
     let text = words[from..=end].join(" ").replace(['*', '`'], "");
     Some(text.trim_start_matches(['-', '#', '>', '_', ' ']).to_string())
 }
@@ -172,8 +197,12 @@ pub fn question(reply: &str) -> Option<String> {
 /// a long reply as a whole blurs the line that was answered. Lines under
 /// `min_words` are left out; 0 when none is left.
 pub fn reply_score(message: &str, reply: &str, min_words: usize) -> Result<f32> {
-    let lines: Vec<String> =
-        reply.lines().map(str::trim).filter(|l| words(l) >= min_words).map(str::to_string).collect();
+    let lines: Vec<String> = reply
+        .lines()
+        .map(str::trim)
+        .filter(|l| words(l) >= min_words)
+        .map(str::to_string)
+        .collect();
     if lines.is_empty() {
         return Ok(0.0);
     }
@@ -216,8 +245,8 @@ fn model() -> Result<&'static StaticModel> {
     if let Some(m) = MODEL_LOCK.get() {
         return Ok(m);
     }
-    let loaded = StaticModel::from_pretrained(MODEL, None, Some(true), None)
-        .with_context(|| format!("loading {MODEL}"))?;
+    let loaded =
+        StaticModel::from_pretrained(MODEL, None, Some(true), None).with_context(|| format!("loading {MODEL}"))?;
     Ok(MODEL_LOCK.get_or_init(|| loaded))
 }
 
@@ -251,7 +280,12 @@ pub fn about(title: &str, seed: &str) -> String {
     let seed = split.as_deref().unwrap_or(seed);
     let own: Vec<&str> = seed
         .lines()
-        .filter(|l| !(l.starts_with("New subject, from nitty") || l.starts_with("Parent: ") || l.starts_with("Continues nitty") || *l == crate::prompt::LINE))
+        .filter(|l| {
+            !(l.starts_with("New subject, from nitty")
+                || l.starts_with("Parent: ")
+                || l.starts_with("Continues nitty")
+                || *l == crate::prompt::LINE)
+        })
         .collect();
     let seed: String = own.join("\n").trim().chars().take(1500).collect();
     format!("{}\n{seed}", title.trim()).trim().to_string()
@@ -274,8 +308,14 @@ mod tests {
 
     #[test]
     fn a_short_line_or_an_empty_context_stays() {
-        assert_eq!(verdict("ok go on", "a long subject", Some(0.0), false, &cfg()), Verdict::Same);
-        assert_eq!(verdict("please rewrite the whole parser now", "  ", Some(0.0), false, &cfg()), Verdict::Same);
+        assert_eq!(
+            verdict("ok go on", "a long subject", Some(0.0), false, &cfg()),
+            Verdict::Same
+        );
+        assert_eq!(
+            verdict("please rewrite the whole parser now", "  ", Some(0.0), false, &cfg()),
+            Verdict::Same
+        );
     }
 
     #[test]
@@ -288,7 +328,15 @@ mod tests {
 
     #[test]
     fn over_budget_the_same_subject_takes_a_higher_score() {
-        let of = |score, over| verdict("please rewrite the whole parser now", "the parser", Some(score), over, &cfg());
+        let of = |score, over| {
+            verdict(
+                "please rewrite the whole parser now",
+                "the parser",
+                Some(score),
+                over,
+                &cfg(),
+            )
+        };
         for (score, under, over) in [
             (0.34, Verdict::Shift, Verdict::Shift),
             (0.37, Verdict::Same, Verdict::Shift),
@@ -297,14 +345,23 @@ mod tests {
         ] {
             assert_eq!((of(score, false), of(score, true)), (under, over), "{score}");
         }
-        assert_eq!(verdict("ok go on", "the parser", Some(0.0), true, &cfg()), Verdict::Same);
+        assert_eq!(
+            verdict("ok go on", "the parser", Some(0.0), true, &cfg()),
+            Verdict::Same
+        );
     }
 
     #[test]
     fn the_question_a_reply_ends_with() {
         for (reply, want) in [
-            ("Is it red?\n\nDone. **Which view\nfirst?** Say it.", Some("Which view first?")),
-            ("1. Kept.\n2. Shall I build it: the `list`?", Some("Shall I build it: the list?")),
+            (
+                "Is it red?\n\nDone. **Which view\nfirst?** Say it.",
+                Some("Which view first?"),
+            ),
+            (
+                "1. Kept.\n2. Shall I build it: the `list`?",
+                Some("Shall I build it: the list?"),
+            ),
             ("- red or blue?", Some("red or blue?")),
             ("Is it red?\n\nDone.", None),
         ] {
@@ -314,10 +371,19 @@ mod tests {
 
     #[test]
     fn a_reply_ends_asking_only_in_its_last_paragraph() {
-        for r in ["Done.\n\nShall I commit it?", "**Shall I build it: x?**\n", "Built.\n \nCommit and merge? It is on `w-x`.", "Which?\n1. a\n2. b"] {
+        for r in [
+            "Done.\n\nShall I commit it?",
+            "**Shall I build it: x?**\n",
+            "Built.\n \nCommit and merge? It is on `w-x`.",
+            "Which?\n1. a\n2. b",
+        ] {
             assert!(ends_asking(r), "{r}");
         }
-        for r in ["", "Why did it fail? The lock.\n\nIt is fixed now.", "See https://a.b/c?d=1 for more."] {
+        for r in [
+            "",
+            "Why did it fail? The lock.\n\nIt is fixed now.",
+            "See https://a.b/c?d=1 for more.",
+        ] {
             assert!(!ends_asking(r), "{r}");
         }
     }
@@ -328,8 +394,12 @@ mod tests {
         assert!(is_closing("OK we're done here, close it."));
         let prompt = crate::harness::handoff_prompt(std::path::Path::new("/a/handoff.md"));
         assert!(is_closing(&prompt));
-        assert!(is_closing("explain me what is the return, then yes, write the return to the file"));
-        assert!(!is_closing("please rewrite the parser so it returns early and add the tests for it"));
+        assert!(is_closing(
+            "explain me what is the return, then yes, write the return to the file"
+        ));
+        assert!(!is_closing(
+            "please rewrite the parser so it returns early and add the tests for it"
+        ));
         assert!(!is_closing("please rewrite the whole parser now"));
         assert!(!is_closing("returning early from the parser loop breaks the tests"));
         assert!(!is_closing(
@@ -341,7 +411,10 @@ mod tests {
     fn a_line_naming_the_last_replys_points_is_an_answer() {
         let reply = "Two ways.\n\n1. Keep it.\n2) Drop it.\n**3. Bold** point\n### 4. A heading\n- 5. in a bullet\nText with 6. inside.\n  10. indented";
         assert_eq!(points(reply), [1, 2, 3, 4, 5, 10]);
-        assert!(is_answer("4. without a proposal there are two. 8. your thoughts?", "x\n4. a\n8. b"));
+        assert!(is_answer(
+            "4. without a proposal there are two. 8. your thoughts?",
+            "x\n4. a\n8. b"
+        ));
         assert!(is_answer("commit the split, then start building 10", reply));
         assert!(is_answer("(2) yes, and drop the rest", reply));
         assert!(!is_answer("set the cosine to 0.55 and bump to 1.2.3", reply));
@@ -354,14 +427,25 @@ mod tests {
     #[test]
     fn a_yes_or_no_to_a_question_is_an_answer() {
         let reply = "It is not built.\n\n**Shall I build it here?**";
-        for m in ["y. also in parallel on a new nitty", "Yes, merge it into main", "I agree with all your thoughts", "no, drop the rest of it"] {
+        for m in [
+            "y. also in parallel on a new nitty",
+            "Yes, merge it into main",
+            "I agree with all your thoughts",
+            "no, drop the rest of it",
+        ] {
             assert!(is_yes_no(m, reply), "{m}");
         }
-        assert!(is_yes_no("I confirm all, write them", "Do you confirm? If so, I'll write."));
+        assert!(is_yes_no(
+            "I confirm all, write them",
+            "Do you confirm? If so, I'll write."
+        ));
         assert!(!is_yes_no("ok now plan the holiday trip", reply));
         assert!(!is_yes_no("I want a status bar", reply));
         assert!(!is_yes_no("yesterday the build broke again", reply));
-        assert!(!is_yes_no("yes, now plan the holiday trip", "Done. See https://a.b/c?d=1 for more."));
+        assert!(!is_yes_no(
+            "yes, now plan the holiday trip",
+            "Done. See https://a.b/c?d=1 for more."
+        ));
         assert!(!is_yes_no("", reply));
     }
 

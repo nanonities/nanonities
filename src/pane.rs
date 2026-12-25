@@ -14,14 +14,18 @@ use crate::prompt;
 use crate::run::{self, Ctx};
 use crate::tmux::STATE;
 use anyhow::Result;
-use ratatui::crossterm::event::{self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{
+    self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
+};
 use ratatui::crossterm::{execute, terminal};
 use std::io::{Write, stdout};
 use std::process::Command;
 
 pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result<()> {
     keep_on_signals();
-    let Some(id) = id else { return crate::compose::run(ctx, other) };
+    let Some(id) = id else {
+        return crate::compose::run(ctx, other);
+    };
     let me = std::env::var("TMUX_PANE").ok();
     let set_state = |s: &str| {
         if let Some(p) = &me {
@@ -33,10 +37,15 @@ pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result
     loop {
         if let Some(spec) = next.take() {
             set_state("running");
-            let status = Command::new(&spec.argv[0]).args(&spec.argv[1..]).envs(spec.env).status();
+            let status = Command::new(&spec.argv[0])
+                .args(&spec.argv[1..])
+                .envs(spec.env)
+                .status();
             reset_terminal();
             // Left in its own screen: back to the timeline, which goes on.
-            if status.as_ref().is_ok_and(|s| s.success()) && crate::headless::drives(ctx, &ctx.store.get(id)?, &Layer::default())? {
+            if status.as_ref().is_ok_and(|s| s.success())
+                && crate::headless::drives(ctx, &ctx.store.get(id)?, &Layer::default())?
+            {
                 set_state("ended");
                 if me.is_some() && ctx.tmux.workspace()?.map(|w| w.main) == me {
                     crate::headless::show(ctx, crate::headless::Target::Chat(id), true)?;
@@ -140,7 +149,11 @@ fn prompt() -> Result<String> {
 
 /// The prompt and the end of the line that fits.
 fn draw(line: &str) {
-    let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80).saturating_sub(3).max(1);
+    let width = terminal::size()
+        .map(|(w, _)| w as usize)
+        .unwrap_or(80)
+        .saturating_sub(3)
+        .max(1);
     let shown: String = line.replace('\n', "⏎");
     let count = shown.chars().count();
     let tail: String = shown.chars().skip(count.saturating_sub(width)).collect();
@@ -181,10 +194,18 @@ mod tests {
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "Topic", "Do the thing.").unwrap();
         let c = card(&n);
-        assert!(c.contains("chat 1\x1b[0m · proposed") && c.ends_with("Seed:\nDo the thing.\n"), "{c}");
+        assert!(
+            c.contains("chat 1\x1b[0m · proposed") && c.ends_with("Seed:\nDo the thing.\n"),
+            "{c}"
+        );
         store.start(1, "S", "pi", None).unwrap();
         std::fs::write(n.file(crate::nitty::RETURN), "- Decided: x").unwrap();
         let c = card(&store.close(1).unwrap());
-        assert!(c.contains("chat 1\x1b[0m · closed · pi") && c.contains("Prompt:\nDo the thing.") && c.ends_with("Return:\n- Decided: x\n"), "{c}");
+        assert!(
+            c.contains("chat 1\x1b[0m · closed · pi")
+                && c.contains("Prompt:\nDo the thing.")
+                && c.ends_with("Return:\n- Decided: x\n"),
+            "{c}"
+        );
     }
 }

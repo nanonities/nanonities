@@ -29,7 +29,10 @@ done
 fn setup(idle: &str) -> Option<Env> {
     let env = common::setup()?;
     fs::write(env.dir.path().join("fake-pi"), FAKE).unwrap();
-    let mut config = fs::OpenOptions::new().append(true).open(env.dir.path().join("config.toml")).unwrap();
+    let mut config = fs::OpenOptions::new()
+        .append(true)
+        .open(env.dir.path().join("config.toml"))
+        .unwrap();
     write!(config, "\n[idle]\n{idle}\n").unwrap();
     run::workspace(&env.ctx).unwrap();
     Some(env)
@@ -55,7 +58,9 @@ fn live(env: &Env) -> Vec<u32> {
 
 #[test]
 fn an_idle_process_ends_and_its_chat_goes_on() {
-    let Some(env) = setup("after = 0.05\ncap = 0") else { return };
+    let Some(env) = setup("after = 0.05\ncap = 0") else {
+        return;
+    };
     let store = &env.ctx.store;
     let idle = chat(&env, "Idle", "hi");
     let turn = chat(&env, "In a turn", "hi");
@@ -74,19 +79,29 @@ fn an_idle_process_ends_and_its_chat_goes_on() {
     assert_eq!(live(&env), [turn, draft, job, handoff, shown]);
     assert_eq!(store.get(idle).unwrap().meta.state, State::Open);
     // The oldest of six: below the lines the sidebar shows.
-    let row = || nanonities::sidebar::gather(&env.ctx).unwrap().into_iter().find(|r| r.id == idle).unwrap();
+    let row = || {
+        nanonities::sidebar::gather(&env.ctx)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == idle)
+            .unwrap()
+    };
     wait_for("the ended mark", || row().mark() == "◌");
 
     // Writing there resumes the session; out of the main area, the other ends.
     let pane = run::show(&env.ctx, idle, true).unwrap();
     env.ctx.tmux.type_line(&pane, "go on").unwrap();
-    wait_for("the resume", || args(store, idle).last().map(String::as_str) == Some("go on"));
+    wait_for("the resume", || {
+        args(store, idle).last().map(String::as_str) == Some("go on")
+    });
     wait_for("the other to end", || live(&env) == [idle, turn, draft, job, handoff]);
 }
 
 #[test]
 fn over_the_cap_the_longest_idle_ends_first() {
-    let Some(env) = setup("after = 0\ncap = 2\nquiet = 0.03") else { return };
+    let Some(env) = setup("after = 0\ncap = 2\nquiet = 0.03") else {
+        return;
+    };
     let first = chat(&env, "First", "hi");
     let second = chat(&env, "Second", "hi");
     turn_ended(&env, first);
