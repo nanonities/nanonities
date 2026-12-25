@@ -8,8 +8,8 @@
 //! Those arrive only with `--permission-prompt-tool stdio`, a value that
 //! `--help` does not list: without it claude denies what it would ask for.
 
-use crate::domain::entry::fold;
 use crate::domain::clock::Timestamp;
+use crate::domain::entry::fold;
 use crate::domain::limit::{Hit, UsageLimit};
 use crate::harness::driver::{Answer, Ask, Driver, Event, Job, Question, command};
 use serde_json::{Value, json};
@@ -458,8 +458,15 @@ mod tests {
         let since = |t: &str| t.parse::<Timestamp>().unwrap();
         let before = since("2026-12-24T16:26:00Z");
         let text = format!("half a line}}\n{failed}\n{{\"type\":\"system\"}}\n");
-        assert_eq!(last_limit(&text, before).map(|h| h.limit), UsageLimit::from_info(&info()));
-        assert_eq!(last_limit(&text, since("2026-12-24T16:27:00Z")), None, "an older turn's");
+        assert_eq!(
+            last_limit(&text, before).map(|h| h.limit),
+            UsageLimit::from_info(&info())
+        );
+        assert_eq!(
+            last_limit(&text, since("2026-12-24T16:27:00Z")),
+            None,
+            "an older turn's"
+        );
         assert_eq!(last_limit(&format!("{text}{user}\n"), before), None);
     }
 

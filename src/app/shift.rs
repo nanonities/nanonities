@@ -495,12 +495,7 @@ fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
 
 /// Starts a new subject's session, on the harness of the nitty it came from.
 pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: NittyId) -> Result<()> {
-    let layer = crate::domain::config::Layer {
-        harness: n.harness(),
-        llm: n.llm().map(String::from),
-        ..crate::domain::config::Layer::default()
-    };
-    run::open(ctx, child, layer).map(drop)
+    run::open(ctx, child, ctx.same_as(n)).map(drop)
 }
 
 /// A new prompt waiting to be split, under `.nanonities/`: when it was sent,

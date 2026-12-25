@@ -6,6 +6,7 @@ use super::perform::{ids_of, perform, place, select_main, stay_key};
 use super::{App, Place, foot};
 use crate::app::closing;
 use crate::app::ctx::Ctx;
+use crate::app::fallback;
 use crate::app::feedback;
 use crate::app::finished::Finished;
 use crate::app::home_pane::{self, Report};
@@ -348,6 +349,7 @@ impl<'a> Pane<'a> {
         self.offer_feedback();
         self.start_builds();
         self.start_relays();
+        self.start_fallbacks();
         // Last, so that nothing above is still pending.
         self.end_idle();
     }
@@ -402,6 +404,16 @@ impl<'a> Pane<'a> {
             self.came_of(match relay::start(self.ctx, id) {
                 Ok(child) => format!("{id}: over budget; {child} goes on."),
                 Err(e) => format!("{id}: the relay did not start: {e:#}"),
+            });
+        }
+    }
+
+    /// Claude is at its limit, and the user said yes to the fallback.
+    fn start_fallbacks(&mut self) {
+        for id in fallback::due(self.ctx).unwrap_or_default() {
+            self.came_of(match fallback::start(self.ctx, id) {
+                Ok(child) => format!("{id}: at claude's limit; {child} goes on."),
+                Err(e) => format!("{id}: the switch did not start: {e:#}"),
             });
         }
     }

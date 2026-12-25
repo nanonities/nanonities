@@ -7,7 +7,6 @@ use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::returns::split_next;
 use crate::app::run;
-use crate::domain::config::Layer;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{RETURN, State, WAITING};
 use crate::store::Store;
@@ -58,15 +57,7 @@ pub fn start_build(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     run::end(ctx, id)?;
     let title = crate::domain::text::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
     let child = create::create_kind(&ctx.store, Some(id), &title, &seed, Some(id), kind)?;
-    run::open(
-        ctx,
-        child.id,
-        Layer {
-            harness: n.harness(),
-            llm: n.llm().map(String::from),
-            ..Layer::default()
-        },
-    )?;
+    run::open(ctx, child.id, ctx.same_as(&n))?;
     if shown {
         run::show(ctx, child.id, true)?;
     }

@@ -4,6 +4,7 @@ pub mod closing;
 pub mod conversation;
 pub mod create;
 pub mod ctx;
+pub mod fallback;
 pub mod feedback;
 pub mod find;
 pub mod finished;

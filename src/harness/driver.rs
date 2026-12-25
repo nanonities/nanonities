@@ -1,8 +1,8 @@
 //! What n8s and a harness it drives without a terminal say to each other; each
 //! harness has its own driver (`drive_claude.rs`, `drive_pi.rs`).
 
-use crate::domain::limit::UsageLimit;
 use crate::domain::clock::Timestamp;
+use crate::domain::limit::UsageLimit;
 use serde::{Deserialize, Serialize};
 
 /// One harness, headless: its flags, and its protocol as lines on stdin and
