@@ -104,6 +104,12 @@ This is the relay (`src/app/relay.rs`, with its states in
    `relay::start`: a child goes on with it, in the same worktree if there is
    one.
 
+Before a tool runs, the read guard (`src/app/read_guard.rs`) refuses a large
+file read or a command that would dump a lot of text, and tells the model to
+read a small part. Claude's `PreToolUse` hook denies it, including a
+subagent's call. Pi blocks on `tool_call`, which is before the text exists.
+The sizes are a starting value, not a measurement (The slice, point 9).
+
 ### claude is at its usage limit
 
 With `[fallback]` configured, `src/app/fallback.rs` offers to go on elsewhere:

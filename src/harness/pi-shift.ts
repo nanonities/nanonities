@@ -4,6 +4,7 @@
 // for the sidebar and the status bar.
 // Driven (headless, `--mode rpc`), n8s judged the line before it sent it, and
 // its driver writes the `waiting` mark: one line may take several agent runs.
+// A large read or a dumping command is blocked on `tool_call`, before the text exists.
 
 export default function (pi) {
   const exe = process.env.N8S_EXE;
@@ -72,6 +73,21 @@ export default function (pi) {
         ctx.ui.notify(String(e), "error");
       }
     },
+  });
+
+  // Before the tool runs. `tool_result` is too late: the text is already stored.
+  // A nested call is checked too; its result is stored as well.
+  pi.on("tool_call", async (event, ctx) => {
+    if (event.toolName !== "read" && event.toolName !== "bash") return;
+    try {
+      const { spawnSync } = await import("node:child_process");
+      const payload = JSON.stringify({ tool_name: event.toolName, tool_input: event.input, cwd: ctx.cwd });
+      const ran = spawnSync(exe, ["read-guard"], { input: payload, encoding: "utf8" });
+      const reason = ran.status === 0 ? String(ran.stdout || "").trim() : "";
+      if (reason) return { block: true, reason };
+    } catch {
+      // At worst a large read is stored.
+    }
   });
 
   // The session's own edit of a file: n8s does not note it back to it.

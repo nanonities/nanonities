@@ -79,6 +79,7 @@ fn main() -> Result<()> {
         Cmd::ClaudeBefore => hooks::before_tool(),
         Cmd::ClaudeAfter => hooks::after_tool(&cwd),
         Cmd::Edited => hooks::edited(&cwd),
+        Cmd::ReadGuard => hooks::read_guard(),
     }
     Ok(())
 }

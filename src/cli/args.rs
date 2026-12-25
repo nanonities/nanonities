@@ -121,7 +121,7 @@ pub enum Cmd {
     #[command(hide = true)]
     ClaudeGate,
     /// Claude's PreToolUse hook for every tool: refused when the context is
-    /// past the relay's second limit.
+    /// past the relay's second limit, or by the read guard.
     #[command(hide = true)]
     ClaudeBefore,
     /// Claude's hook after every tool: the relay's request for a handoff.
@@ -131,6 +131,10 @@ pub enum Cmd {
     /// back to it. The tool call is JSON on stdin; the nitty is `N8S_NITTY`.
     #[command(hide = true)]
     Edited,
+    /// Before a read or a shell command: the reason to refuse a large read or
+    /// a dumping command, or nothing. Pi's `tool_call` calls it. JSON on stdin.
+    #[command(hide = true)]
+    ReadGuard,
     /// The popup of `/feedback`, on the draft of a chat or of a new prompt.
     /// With --take, takes the text on stdin as the draft and opens the popup;
     /// pi's own screen calls it.
@@ -326,6 +330,7 @@ mod tests {
             "claude-before",
             "claude-after",
             "edited",
+            "read-guard",
         ] {
             assert!(parse(&[name]).is_ok(), "{name}");
         }

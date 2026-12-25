@@ -83,6 +83,16 @@ pub fn before_tool() {
     answer(Ok(chat_dir().and_then(|dir| relay::before_tool(&dir, &raw))));
 }
 
+/// The reason to refuse a large read or a dumping command, or nothing. Pi's
+/// `tool_call` calls it before the tool runs. A failure lets the tool run.
+pub fn read_guard() {
+    let call: serde_json::Value = serde_json::from_str(&input()).unwrap_or_default();
+    let cwd = std::env::current_dir().unwrap_or_default();
+    if let Some(why) = nanonities::app::read_guard::refuse(&call, &cwd) {
+        println!("{why}");
+    }
+}
+
 /// At worst the chat is not handed over.
 pub fn after_tool(cwd: &Path) {
     let raw = input();

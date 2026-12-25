@@ -21,8 +21,9 @@ pub fn install_extension(store: &Store) -> Result<PathBuf> {
 /// The claude hook's settings, given with `--settings`: `n8s claude-submit`
 /// on every prompt, `n8s claude-stop` at the end of every turn,
 /// `n8s claude-ask` when it asks the user, `n8s claude-gate` before every
-/// shell command, `n8s edited` after every file edit, and the relay's
-/// `n8s claude-before` and `n8s claude-after` around every tool. With
+/// shell command, `n8s edited` after every file edit, and `n8s claude-before`
+/// and `n8s claude-after` around every tool. `claude-before` is the relay's
+/// refusal and the read guard. With
 /// `connectors` off, the claude.ai ones are not loaded. Written at each
 /// launch, since the path of the binary may change.
 pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> Result<PathBuf> {
@@ -123,5 +124,15 @@ mod tests {
             v["hooks"]["PostToolUse"][0]["hooks"][0]["command"],
             r#"'/opt/it'\''s/n8s' edited"#
         );
+    }
+
+    #[test]
+    fn the_pi_extension_blocks_a_large_read_before_the_tool() {
+        assert!(
+            EXTENSION.contains("read-guard") && EXTENSION.contains("tool_call") && EXTENSION.contains("block: true")
+        );
+        let call = EXTENSION.find("tool_call").unwrap();
+        let result = EXTENSION.find("tool_result").unwrap();
+        assert!(call < result, "the guard runs before the result exists");
     }
 }
