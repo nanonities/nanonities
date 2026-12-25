@@ -5,6 +5,7 @@
 use nanonities::app::{relay, shift};
 use nanonities::domain::nitty::Nitty;
 use nanonities::domain::nitty::NittyId;
+use nanonities::domain::shift::Cut;
 use nanonities::store::{Store, held};
 use std::fs;
 use std::path::Path;
@@ -285,8 +286,12 @@ fn read(n: &Nitty, name: &str) -> Option<String> {
 
 /// The lines that have waited long enough: each, and whether it is over budget.
 fn due(store: &Store) -> Vec<(String, bool)> {
-    let due = shift::due(store).unwrap();
-    due.into_iter().map(|(_, line, budget)| (line, budget)).collect()
+    let due = shift::due(store).unwrap().into_iter();
+    due.map(|id| {
+        let offer = held::offer(&store.get(id).unwrap()).unwrap().unwrap();
+        (offer.line, offer.cut == Cut::Budget)
+    })
+    .collect()
 }
 
 #[test]

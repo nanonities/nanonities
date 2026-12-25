@@ -3,6 +3,7 @@
 //! error is printed, and only once.
 
 use crate::domain::nitty::{DIR, NittyId, WrongState};
+use crate::store::held::BadOffer;
 use crate::store::record::BadRecord;
 use crate::store::topics::{BadTopicName, Id};
 use std::io;
@@ -25,6 +26,8 @@ pub enum Error {
     Move { from: PathBuf, to: PathBuf, why: io::Error },
     #[error("{}: {why}", .path.display())]
     Record { path: PathBuf, why: Box<BadRecord> },
+    #[error("{}: {why}", .path.display())]
+    Offer { path: PathBuf, why: BadOffer },
     #[error("{doing} {}: {why}", .path.display())]
     Toml {
         doing: &'static str,
