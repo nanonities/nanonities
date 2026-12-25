@@ -18,8 +18,7 @@ use std::path::Path;
 /// Moves chat `id` and its replies under `parent`, or to the top without
 /// one, in the topic it was in. Returns the chat at its new place.
 pub fn to(store: &Store, id: u32, parent: Option<u32>) -> Result<Nitty> {
-    let lock = fs::File::create(store.dir().join("lock"))?;
-    lock.lock()?;
+    let _lock = store.lock()?;
     let n = store.get(id)?;
     let base = match parent {
         None => store.nitties_dir(),
@@ -76,7 +75,7 @@ fn regroup(topics: &mut Topics, id: u32, old_top: Option<u32>, is_top: bool) -> 
         for t in &mut topics.list {
             t.nitties.retain(|m| *m != id);
         }
-        topics.list.retain(|t| !t.nitties.is_empty());
+        topics.prune();
     }
     *topics != before
 }
@@ -133,7 +132,7 @@ mod tests {
     #[test]
     fn the_topic_follows() {
         let (_d, store) = store();
-        let topic = |id, nitties| Topic { id, title: None, nitties };
+        let topic = |id, nitties| Topic { id: crate::topics::Id::Local(id), title: None, nitties };
         Topics { list: vec![topic(1, vec![1]), topic(2, vec![4])] }.save(&store).unwrap();
         to(&store, 3, None).unwrap();
         assert_eq!(Topics::load(&store).unwrap().list, [topic(1, vec![1, 3]), topic(2, vec![4])]);

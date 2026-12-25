@@ -2,7 +2,7 @@
 //!
 //! A nitty watches the project's `AGENTS.md`, the files of its kind
 //! (`kind.rs`), its topic's
-//! `nanonities/topics/<id>/AGENTS.md` and the `AGENTS.md` of each of its
+//! `nanonities/topics/<name>/AGENTS.md` and the `AGENTS.md` of each of its
 //! ancestors (Shared knowledge points 5 and 7): never a sibling's, never
 //! its own. `seen.json`, in the nitty's folder, holds the text of each
 //! watched file as the session last saw it. When the user sends the next
@@ -113,7 +113,12 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
         if not_given(path) {
             continue;
         }
-        let old = seen.get(path).or_else(|| before_move(&seen, path)).map(String::as_str).unwrap_or("");
+        let moved = if seen.contains_key(path) { None } else { before_share(store, &seen, path) };
+        if let Some((was, _)) = moved {
+            parts.push(format!("The topic's file {was} is now {path}."));
+        }
+        let old = seen.get(path).or(moved.map(|(_, text)| text)).or_else(|| before_move(&seen, path));
+        let old = old.map(String::as_str).unwrap_or("");
         if old != new {
             parts.push(file_note(path, old, new));
         }
@@ -135,6 +140,18 @@ fn before_move<'a>(seen: &'a Seen, path: &str) -> Option<&'a String> {
     let id = path.strip_prefix(&nitties)?.rsplit('/').nth(1)?;
     let end = format!("/{id}/{AGENTS}");
     seen.iter().find(|(p, _)| p.starts_with(&nitties) && p.ends_with(&end)).map(|(_, text)| text)
+}
+
+/// The topic's file the session saw before its folder got a name, as path
+/// and text: the old path is gone, or a link to the new one.
+fn before_share<'a>(store: &Store, seen: &'a Seen, path: &str) -> Option<(&'a String, &'a String)> {
+    let topics = Path::new(crate::topics::DIR);
+    let at = |p: &str| store.root.join(p).canonicalize().ok();
+    if !Path::new(path).starts_with(topics) {
+        return None;
+    }
+    let now = at(path)?;
+    seen.iter().find(|(p, text)| Path::new(p).starts_with(topics) && !text.is_empty() && at(p).is_none_or(|p| p == now))
 }
 
 /// All the hook adds after a line that goes through: the notice, then the
@@ -185,8 +202,9 @@ pub fn own_edit(store: &Store, n: &Nitty, path: &Path, edit: &Edit) -> Result<()
     let Some(mut seen) = load(n) else { return Ok(()) };
     let now = fs::read_to_string(&path)?;
     let key = key.display().to_string();
-    // A chat moved since its last line still has the text under its old path.
-    let before = before_move(&seen, &key).cloned().unwrap_or_default();
+    // A chat moved, or a topic shared, since its last line still has the text under its old path.
+    let shared = before_share(store, &seen, &key).map(|(_, text)| text);
+    let before = shared.or_else(|| before_move(&seen, &key)).cloned().unwrap_or_default();
     let text = seen.entry(key).or_insert(before);
     // A line sent in the middle of the turn may have noted the edit already.
     if *text == now {
@@ -419,7 +437,7 @@ mod tests {
 
         // The topic's file: watched by everyone in the topic.
         let mut ch = crate::topics::Topics::default();
-        ch.list.push(crate::topics::Topic { id: 2, title: None, nitties: vec![1] });
+        ch.list.push(crate::topics::Topic { id: crate::topics::Id::Local(2), title: None, nitties: vec![1] });
         ch.save(&store).unwrap();
         assert_eq!(watched(&store, &b)[2], PathBuf::from("nanonities/topics/2/AGENTS.md"));
         let file = store.root.join("nanonities/topics/2/AGENTS.md");
@@ -427,6 +445,32 @@ mod tests {
         fs::write(&file, "## n8s\nbuild in worktrees\n").unwrap();
         assert!(take(&store, &a2).unwrap().unwrap().contains("+build in worktrees"));
         assert!(take(&store, &b).unwrap().unwrap().contains("+build in worktrees"));
+    }
+
+    #[test]
+    fn a_topic_that_gets_a_name_is_not_news_but_its_changes_are() {
+        for link in [false, true] {
+            let (_d, store) = store();
+            let topics = store.root.join(crate::topics::DIR);
+            fs::create_dir_all(topics.join("1")).unwrap();
+            fs::write(topics.join("1/AGENTS.md"), "known\n").unwrap();
+            fs::write(crate::topics::path(&store), "[[topic]]\nid = 1\nnitties = [1]\n").unwrap();
+            let a = store.create(None, "a", "").unwrap();
+            let b = store.create(Some(a.id), "b", "").unwrap();
+            for n in [&a, &b] {
+                snapshot(&store, n).unwrap();
+            }
+            crate::topics::share(&store, 1, "n8s").unwrap();
+            if link {
+                std::os::unix::fs::symlink("n8s", topics.join("1")).unwrap();
+            }
+            let note = take(&store, &a).unwrap().unwrap();
+            assert_eq!(note, format!("{MARK} The topic's file nanonities/topics/1/AGENTS.md is now nanonities/topics/n8s/AGENTS.md."));
+            assert_eq!(take(&store, &a).unwrap(), None, "said once");
+            fs::write(topics.join("n8s/AGENTS.md"), "known\nnew\n").unwrap();
+            let note = take(&store, &b).unwrap().unwrap();
+            assert!(note.contains("is now") && note.contains("+new") && !note.contains("+known"), "{note}");
+        }
     }
 
     #[test]

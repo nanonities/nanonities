@@ -192,6 +192,13 @@ impl Store {
         self.root.join(DIR)
     }
 
+    /// Held while ids are given or the groups are read and changed.
+    pub(crate) fn lock(&self) -> Result<fs::File> {
+        let lock = fs::File::create(self.dir().join("lock"))?;
+        lock.lock()?;
+        Ok(lock)
+    }
+
     pub fn nitties_dir(&self) -> PathBuf {
         self.dir().join("nitties")
     }
@@ -254,8 +261,7 @@ impl Store {
     /// The same, of a kind other than a talk.
     pub fn create_kind(&self, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>, kind: &str) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
-        let lock = fs::File::create(self.dir().join("lock"))?;
-        lock.lock()?;
+        let lock = self.lock()?;
         let (ancestors, base) = match parent {
             None => (Vec::new(), self.nitties_dir()),
             Some(p) => {
@@ -611,7 +617,7 @@ mod tests {
         assert_eq!(without_header("a line\n\nand more"), "a line\n\nand more");
 
         let mut ch = crate::topics::Topics::default();
-        ch.list.push(crate::topics::Topic { id: 7, title: None, nitties: vec![1] });
+        ch.list.push(crate::topics::Topic { id: crate::topics::Id::Local(7), title: None, nitties: vec![1] });
         ch.save(&store).unwrap();
         let file = store.root.join("nanonities/topics/7/AGENTS.md");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -642,7 +648,7 @@ mod tests {
             assert_eq!(store.first_message(n).lines().count(), 4, "nothing to read");
         }
         let mut t = crate::topics::Topics::default();
-        t.list.push(crate::topics::Topic { id: 7, title: None, nitties: vec![1, 2, 3] });
+        t.list.push(crate::topics::Topic { id: crate::topics::Id::Local(7), title: None, nitties: vec![1, 2, 3] });
         t.save(&store).unwrap();
         let topic = store.root.join("nanonities/topics/7/AGENTS.md");
         fs::create_dir_all(topic.parent().unwrap()).unwrap();
