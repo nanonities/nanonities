@@ -1,3 +1,2 @@
-cargo build && tmux -L n8s kill-server; rm -r nanonities/channels; ./target/debug/n8s
-
-
+# Builds, then restarts this project's workspace.
+cd /home/v/nanonities && cargo build && sh ./restart.sh
