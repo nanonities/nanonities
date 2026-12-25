@@ -6,6 +6,7 @@
 
 use crate::app::ctx::Ctx;
 use crate::app::run;
+use crate::domain::harness::Harness;
 use crate::domain::text;
 use crate::store::Store;
 use crate::store::selected;
@@ -44,7 +45,7 @@ pub struct Editor {
     text: Vec<char>,
     /// Where the next character goes.
     at: usize,
-    default_harness: String,
+    default_harness: Harness,
     /// The other harness was chosen with Alt+Shift+h.
     other: bool,
     error: String,
@@ -52,12 +53,12 @@ pub struct Editor {
 }
 
 impl Editor {
-    pub fn new(text: &str, default_harness: &str, other: bool) -> Editor {
+    pub fn new(text: &str, default_harness: Harness, other: bool) -> Editor {
         let text: Vec<char> = text.chars().collect();
         Editor {
             at: text.len(),
             text,
-            default_harness: default_harness.into(),
+            default_harness,
             other,
             ..Editor::default()
         }
@@ -68,9 +69,9 @@ impl Editor {
     }
 
     /// The harness Enter starts, and the one Alt+Shift+h switches to.
-    fn harnesses(&self) -> (&str, &str) {
-        let default = self.default_harness.as_str();
-        let second = if default == "claude" { "pi" } else { "claude" };
+    fn harnesses(&self) -> (Harness, Harness) {
+        let default = self.default_harness;
+        let second = default.other();
         if self.other {
             (second, default)
         } else {
@@ -79,8 +80,8 @@ impl Editor {
     }
 
     /// The harness to ask for: none for the configured default.
-    fn chosen(&self) -> Option<String> {
-        self.other.then(|| self.harnesses().0.to_string())
+    fn chosen(&self) -> Option<Harness> {
+        self.other.then(|| self.harnesses().0)
     }
 
     /// The text, taken out of the input.
@@ -249,8 +250,8 @@ fn leave(ctx: &Ctx) -> Result<()> {
 /// The pane's loop.
 pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
     let draft = fs::read_to_string(draft_path(&ctx.store)).unwrap_or_default();
-    let default = ctx.default_harness().unwrap_or_else(|_| "pi".into());
-    let mut ed = Editor::new(&draft, &default, other);
+    let default = ctx.default_harness().unwrap_or_default();
+    let mut ed = Editor::new(&draft, default, other);
     ed.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableFocusChange, event::EnableBracketedPaste);
@@ -304,7 +305,7 @@ mod tests {
 
     #[test]
     fn edits_at_the_cursor_and_sends() {
-        let mut ed = Editor::new("", "pi", false);
+        let mut ed = Editor::new("", Harness::Pi, false);
         assert_eq!(
             press(&mut ed, KeyCode::Enter, KeyModifiers::NONE),
             Action::None,
@@ -330,18 +331,18 @@ mod tests {
     #[test]
     fn alt_shift_h_toggles_the_harness() {
         let alt = KeyModifiers::ALT | KeyModifiers::SHIFT;
-        let mut ed = Editor::new("", "pi", true);
-        assert_eq!(ed.chosen().as_deref(), Some("claude"));
+        let mut ed = Editor::new("", Harness::Pi, true);
+        assert_eq!(ed.chosen(), Some(Harness::Claude));
         press(&mut ed, KeyCode::Char('H'), alt);
-        assert_eq!((ed.chosen(), ed.harnesses().0), (None, "pi"));
-        let mut ed = Editor::new("", "claude", false);
+        assert_eq!((ed.chosen(), ed.harnesses().0), (None, Harness::Pi));
+        let mut ed = Editor::new("", Harness::Claude, false);
         press(&mut ed, KeyCode::Char('H'), alt);
-        assert_eq!(ed.chosen().as_deref(), Some("pi"));
+        assert_eq!(ed.chosen(), Some(Harness::Pi));
     }
 
     #[test]
     fn a_long_prompt_keeps_the_cursor_in_view() {
-        let mut ed = Editor::new(&"line\n".repeat(30), "pi", false);
+        let mut ed = Editor::new(&"line\n".repeat(30), Harness::Pi, false);
         ed.insert("the end");
         let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
         let mut shown = |ed: &Editor| {

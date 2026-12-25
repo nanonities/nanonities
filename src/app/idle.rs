@@ -13,6 +13,7 @@ use crate::app::screen::input_empty;
 use crate::app::tmux::Pane;
 use crate::domain::activity::Run;
 use crate::domain::config::IdleLimits;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{State, WAITING};
 use crate::harness::drive::{self, Live, Request, driven};
 use crate::store::held::{HANDOFF_WAIT, PASS, SHIFT};
@@ -30,7 +31,7 @@ const MEMORY_EVERY: Duration = Duration::from_secs(10);
 pub struct Idle {
     /// When each running chat was last seen shown or in a turn; when it was
     /// first seen, at the least.
-    busy: BTreeMap<u32, u64>,
+    busy: BTreeMap<NittyId, u64>,
     /// The harness processes already asked to end.
     asked: BTreeSet<u32>,
     looked: Option<Instant>,
@@ -42,10 +43,10 @@ impl Idle {
         &mut self,
         ctx: &Ctx,
         rows: &[Item],
-        moving: &BTreeSet<u32>,
+        moving: &BTreeSet<NittyId>,
         limits: IdleLimits,
         now: u64,
-    ) -> Result<Vec<u32>> {
+    ) -> Result<Vec<NittyId>> {
         let live: Vec<&Item> = rows.iter().filter(|r| r.run == Run::Running).collect();
         self.busy.retain(|id, _| live.iter().any(|r| r.id == *id));
         for r in &live {
@@ -62,8 +63,8 @@ impl Idle {
             .retain(|pid| fs::exists(format!("/proc/{pid}")).unwrap_or(false));
 
         let panes = ctx.tmux.panes()?;
-        let output: BTreeMap<u32, u64> = panes.iter().filter_map(|p| Some((p.nitty?, p.activity))).collect();
-        let mut idle: Vec<(u32, u64)> = live
+        let output: BTreeMap<NittyId, u64> = panes.iter().filter_map(|p| Some((p.nitty?, p.activity))).collect();
+        let mut idle: Vec<(NittyId, u64)> = live
             .iter()
             .filter(|r| r.waiting && !r.shown && !moving.contains(&r.id))
             // An older tmux does not say when a pane last printed.
@@ -114,10 +115,10 @@ fn due(secs: u64, live: usize, l: IdleLimits) -> bool {
 
 /// The harness process of a chat that nothing holds, read afresh: the rows
 /// are up to a second old.
-fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
+fn may_end(ctx: &Ctx, id: NittyId) -> Result<Option<u32>> {
     let n = ctx.store.get(id)?;
     let held = [SHIFT, PASS, HANDOFF_WAIT].iter().any(|f| n.file(f).exists());
-    if n.meta.state != State::Open
+    if n.state() != State::Open
         || !n.file(WAITING).exists()
         || held
         || crate::app::relay::is_ready(&n)
@@ -147,8 +148,8 @@ fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
         let live = Live::load(&n);
         return Ok((is_free(&live) && drive::requests(&n.dir, live.read).0.is_empty()).then_some(harness));
     }
-    let name = n.meta.harness.as_deref().unwrap_or_default();
-    Ok(input_empty(name, &ctx.tmux.capture_styled(&pane.id)?).then_some(harness))
+    let screen = ctx.tmux.capture_styled(&pane.id)?;
+    Ok(n.harness().is_some_and(|h| input_empty(h, &screen)).then_some(harness))
 }
 
 /// Whether a driven chat has nothing left to do or to ask.
@@ -170,7 +171,7 @@ fn children(pid: u32) -> Option<Vec<u32>> {
 #[derive(Default)]
 pub struct Memory {
     read: Option<Instant>,
-    of: BTreeMap<u32, u64>,
+    of: BTreeMap<NittyId, u64>,
 }
 
 impl Memory {

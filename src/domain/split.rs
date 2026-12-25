@@ -35,10 +35,18 @@ impl fmt::Display for Plan {
     }
 }
 
-impl FromStr for Plan {
-    type Err = anyhow::Error;
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BadPlan {
+    #[error(transparent)]
+    NotAPart(#[from] std::num::ParseIntError),
+    #[error("a split without a new part: {0}")]
+    NoNewPart(String),
+}
 
-    fn from_str(s: &str) -> anyhow::Result<Plan> {
+impl FromStr for Plan {
+    type Err = BadPlan;
+
+    fn from_str(s: &str) -> Result<Plan, BadPlan> {
         let list = |g: &str| {
             g.split(',')
                 .filter(|i| !i.is_empty())
@@ -48,10 +56,9 @@ impl FromStr for Plan {
         let mut groups = s.trim().split('|').map(list);
         let here = groups.next().transpose()?.unwrap_or_default();
         let new = groups.collect::<Result<Vec<_>, _>>()?;
-        anyhow::ensure!(
-            !new.is_empty() && new.iter().all(|g| !g.is_empty()),
-            "a split without a new part: {s}"
-        );
+        if new.is_empty() || new.iter().any(Vec::is_empty) {
+            return Err(BadPlan::NoNewPart(s.to_string()));
+        }
         Ok(Plan { here, new })
     }
 }

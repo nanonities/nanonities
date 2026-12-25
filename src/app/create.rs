@@ -1,25 +1,33 @@
 //! A new chat that comes out of another one, and the first message of a
 //! chat's session.
 
-use crate::domain::nitty::{AGENTS, Nitty, RETURN, State};
+use crate::domain::kind::Kind;
+use crate::domain::nitty::NittyId;
+use crate::domain::nitty::{Nitty, RETURN, State};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::fs;
 
 /// A new talk, for a chat that came out of chat `from`: it goes on with
 /// that conversation, so what was said there is written down for it.
-pub fn create_from(store: &Store, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>) -> Result<Nitty> {
-    create_kind(store, parent, title, seed, from, crate::domain::kind::TALK)
+pub fn create_from(
+    store: &Store,
+    parent: Option<NittyId>,
+    title: &str,
+    seed: &str,
+    from: Option<NittyId>,
+) -> Result<Nitty> {
+    create_kind(store, parent, title, seed, from, Kind::Talk)
 }
 
 /// The same, of a kind other than a talk.
 pub fn create_kind(
     store: &Store,
-    parent: Option<u32>,
+    parent: Option<NittyId>,
     title: &str,
     seed: &str,
-    from: Option<u32>,
-    kind: &str,
+    from: Option<NittyId>,
+    kind: Kind,
 ) -> Result<Nitty> {
     let n = store.create_kind(parent, title, seed, from, kind)?;
     if from.is_some() {
@@ -31,9 +39,9 @@ pub fn create_kind(
 
 /// Continue: a new nitty seeded with a closed nitty's return, as its
 /// child.
-pub fn continue_from(store: &Store, id: u32, title: Option<&str>) -> Result<Nitty> {
+pub fn continue_from(store: &Store, id: NittyId, title: Option<&str>) -> Result<Nitty> {
     let n = store.get(id)?;
-    if n.meta.state != State::Closed {
+    if n.state() != State::Closed {
         bail!("nitty {id} is not closed");
     }
     let ret = n
@@ -41,8 +49,8 @@ pub fn continue_from(store: &Store, id: u32, title: Option<&str>) -> Result<Nitt
         .with_context(|| format!("nitty {id} closed without a return"))?;
     let title = title
         .map(str::to_string)
-        .unwrap_or_else(|| format!("{} (continued)", n.meta.title));
-    let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.meta.title);
+        .unwrap_or_else(|| format!("{} (continued)", n.title));
+    let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.title);
     create_from(store, Some(n.id), &title, &seed, Some(n.id))
 }
 
@@ -53,10 +61,10 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
     let mut out = format!(
         "[nanonities] nitty {}: {}\nReturn file: {}\n",
         n.id,
-        n.meta.title,
+        n.title,
         n.file(RETURN).display()
     );
-    let kinds: Vec<_> = crate::domain::kind::files(&n.meta.kind)
+    let kinds: Vec<_> = crate::domain::kind::files(&n.kind)
         .iter()
         .map(|f| store.root.join(f))
         .filter(|p| p.exists())
@@ -67,14 +75,13 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
             out.push_str(&format!("- {}\n", k.display()));
         }
     }
-    let mut dir = store.nitties_dir();
-    let mut summaries = Vec::new();
+    let mut whole = None;
     let mut sections = String::new();
-    // The topic's file, then the ancestors' (Shared knowledge point 8).
+    // The topic's file, and nothing of the chats above ("The tree", a).
     // Only a talk reads the topic's file whole (Closing point 16).
     if let Some(rel) = crate::store::topics::agents_of(store, n) {
         let path = store.root.join(rel);
-        let text = if n.meta.kind == crate::domain::kind::TALK {
+        let text = if n.kind.is_talk() {
             String::new()
         } else {
             fs::read_to_string(&path).unwrap_or_default()
@@ -89,21 +96,11 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
                 sections.push_str(&format!("- {line}: {heading}\n"));
             }
         } else if path.exists() {
-            summaries.push(path);
+            whole = Some(path);
         }
     }
-    for a in &n.ancestors {
-        dir = dir.join(a.to_string());
-        let path = dir.join(AGENTS);
-        if path.exists() {
-            summaries.push(path);
-        }
-    }
-    if !summaries.is_empty() {
-        out.push_str("Read first, the summaries above this nitty:\n");
-        for s in summaries {
-            out.push_str(&format!("- {}\n", s.display()));
-        }
+    if let Some(path) = whole {
+        out.push_str(&format!("Read first, the topic's file:\n- {}\n", path.display()));
     }
     out.push_str(&sections);
     // Not in the seed, which placement and titles are made from.
@@ -116,6 +113,8 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
     use crate::domain::nitty::without_header;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -128,33 +127,42 @@ mod tests {
     fn continue_is_a_child_at_any_depth() {
         let (_d, store) = store();
         for (parent, title) in [(None, "a"), (Some(1), "b"), (Some(2), "c")] {
-            let n = store.create(parent, title, "").unwrap();
-            store.start(n.id, "S", "pi", None).unwrap();
+            let n = store.create(parent.map(NittyId), title, "").unwrap();
+            store
+                .start(n.id, Session::on(Harness::Pi, "S".parse().unwrap()))
+                .unwrap();
             fs::write(n.file(RETURN), format!("return of {title}")).unwrap();
             store.close(n.id).unwrap();
         }
-        let next = continue_from(&store, 1, None).unwrap();
-        assert_eq!((next.parent(), next.meta.title.as_str()), (Some(1), "a (continued)"));
+        let next = continue_from(&store, NittyId(1), None).unwrap();
+        assert_eq!(
+            (next.parent(), next.title.as_str()),
+            (Some(NittyId(1)), "a (continued)")
+        );
         assert!(next.seed.ends_with("return of a"));
-        let next = continue_from(&store, 3, Some("c2")).unwrap();
-        assert_eq!((next.parent(), next.level()), (Some(3), 4));
+        let next = continue_from(&store, NittyId(3), Some("c2")).unwrap();
+        assert_eq!((next.parent(), next.level()), (Some(NittyId(3)), 4));
         let deeper = store.create(Some(next.id), "d", "").unwrap();
         let read = store.get(deeper.id).unwrap();
-        assert_eq!((read.level(), read.ancestors), (5, vec![1, 2, 3, next.id]));
+        assert_eq!(
+            (read.level(), read.ancestors),
+            (5, vec![NittyId(1), NittyId(2), NittyId(3), next.id])
+        );
     }
 
     #[test]
-    fn the_first_message_points_to_the_summaries_above() {
+    fn the_first_message_points_to_the_topics_file_and_to_no_parents() {
         let (_d, store) = store();
         store.create(None, "topic", "").unwrap();
-        store.create(Some(1), "message", "").unwrap();
-        let reply = store.create(Some(2), "reply", "Do the thing.").unwrap();
-        fs::write(store.nitties_dir().join("1").join(AGENTS), "summary").unwrap();
+        store.create(Some(NittyId(1)), "message", "").unwrap();
+        let reply = store.create(Some(NittyId(2)), "reply", "Do the thing.").unwrap();
+        for above in ["1", "1/2"] {
+            fs::write(store.nitties_dir().join(above).join("AGENTS.md"), "summary").unwrap();
+        }
         let m = first_message(&store, &reply);
         assert!(m.starts_with("[nanonities] nitty 3: reply\nReturn file: "));
         assert!(m.contains("nitties/1/2/3/return.md\n"));
-        assert!(m.contains("nitties/1/AGENTS.md\n"));
-        assert!(!m.contains("nitties/1/2/AGENTS.md"));
+        assert!(!m.contains("AGENTS.md"), "{m}");
         assert!(m.ends_with("\n\nDo the thing."));
         assert!(!m.contains("nanonities/topics/"), "no topic file yet");
         assert!(!m.contains("goes on from"), "a parent is not where it came from");
@@ -165,24 +173,25 @@ mod tests {
         ch.list.push(crate::store::topics::Topic {
             id: crate::store::topics::Id::Local(7),
             title: None,
-            nitties: vec![1],
+            nitties: vec![NittyId(1)],
         });
         ch.save(&store).unwrap();
         let file = store.root.join("nanonities/topics/7/AGENTS.md");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "topic decisions").unwrap();
         let m = first_message(&store, &reply);
-        let (at_topic, at_parent) = (
-            m.find("topics/7/AGENTS.md\n").unwrap(),
-            m.find("nitties/1/AGENTS.md\n").unwrap(),
-        );
-        assert!(at_topic < at_parent, "the topic's file comes first: {m}");
+        assert!(m.contains("topics/7/AGENTS.md\n"), "{m}");
+        assert_eq!(m.matches("AGENTS.md").count(), 1, "{m}");
     }
 
     #[test]
     fn the_first_message_gives_each_kind_its_files() {
         let (_d, store) = store();
-        let of = |kind| store.create_kind(None, kind, "Do it.", None, kind).unwrap();
+        let of = |kind: &str| {
+            store
+                .create_kind(None, kind, "Do it.", None, kind.parse().unwrap())
+                .unwrap()
+        };
         let (talk, task, docs) = (of("talk"), of("task"), of("docs"));
         for n in [&talk, &task, &docs] {
             assert_eq!(first_message(&store, n).lines().count(), 4, "nothing to read");
@@ -191,7 +200,7 @@ mod tests {
         t.list.push(crate::store::topics::Topic {
             id: crate::store::topics::Id::Local(7),
             title: None,
-            nitties: vec![1, 2, 3],
+            nitties: vec![NittyId(1), NittyId(2), NittyId(3)],
         });
         t.save(&store).unwrap();
         let topic = store.root.join("nanonities/topics/7/AGENTS.md");
@@ -202,7 +211,7 @@ mod tests {
             topic.display()
         );
         let kinds = store.root.join(crate::domain::kind::DIR);
-        let whole = format!("Read first, the summaries above this nitty:\n- {}\n", topic.display());
+        let whole = format!("Read first, the topic's file:\n- {}\n", topic.display());
         assert!(first_message(&store, &talk).contains(&whole));
         assert!(first_message(&store, &task).contains(&sections), "without kind files");
         fs::create_dir_all(&kinds).unwrap();

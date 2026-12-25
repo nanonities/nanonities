@@ -1,6 +1,7 @@
 //! A chat's turns: each prompt of the user's, without what n8s added to it,
 //! with what followed.
 
+use crate::domain::clock::Timestamp;
 use crate::domain::entry::Entry;
 use crate::domain::nitty::{Nitty, without_header};
 use crate::domain::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX, prompt_of};
@@ -29,7 +30,8 @@ pub fn strip(line: &str) -> &str {
 /// A line of the user, and what followed it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
-    pub at: String,
+    /// Not known when the transcript does not say it.
+    pub at: Option<Timestamp>,
     pub prompt: String,
     pub entries: Vec<Entry>,
 }
@@ -55,8 +57,8 @@ pub(crate) fn clean(n: &Nitty, text: &str) -> String {
 }
 
 /// A chat's turns. Without entries, its seed alone.
-pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
-    let start = |at: String| Turn {
+pub fn turns(n: &Nitty, entries: Vec<(Option<Timestamp>, Entry)>) -> Vec<Turn> {
+    let start = |at: Option<Timestamp>| Turn {
         at,
         prompt: prompt_of(n).to_string(),
         entries: Vec::new(),
@@ -83,7 +85,7 @@ pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
         out.last_mut().expect("a turn").entries.push(e);
     }
     if out.is_empty() {
-        out.push(start(n.meta.created.clone()));
+        out.push(start(Some(n.created)));
     }
     out
 }
@@ -92,6 +94,7 @@ pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
 mod tests {
     use super::*;
     use crate::app::create;
+    use crate::domain::nitty::NittyId;
     use crate::store::Store;
 
     #[test]
@@ -101,7 +104,7 @@ mod tests {
         let n = store
             .create(None, "t", "New subject, from nitty 1 \"x\".\nParent: /p\n\nthe line")
             .unwrap();
-        let user = |t: &str| ("T".to_string(), Entry::User(t.to_string()));
+        let user = |t: &str| (None, Entry::User(t.to_string()));
         let first = format!("{}\n\nand more", create::first_message(&store, &n));
         let t = turns(
             &n,
@@ -122,7 +125,7 @@ mod tests {
             None,
             "u",
             "New subject, from nitty 1 \"t\".\nParent: /p\n\nthe line",
-            Some(1),
+            Some(NittyId(1)),
         )
         .unwrap();
         let first = create::first_message(&store, &on);

@@ -6,7 +6,7 @@
 //! A chat also knows the one its line was typed in (`from`), which can be
 //! anywhere in the tree and only says what the new chat goes on from.
 
-use crate::domain::nitty::{Nitty, State};
+use crate::domain::nitty::{Nitty, NittyId, State};
 use std::collections::BTreeMap;
 
 /// How the seed of a chat that came out of another one starts; the id
@@ -19,7 +19,7 @@ const SEEDS: [&str; 3] = [
 
 /// The chat this one came from. A chat made before `from` was stored says it
 /// in its seed. Always an older one, so there are no circles.
-pub fn from(n: &Nitty) -> Option<u32> {
+pub fn from(n: &Nitty) -> Option<NittyId> {
     let told = || {
         let line = n.seed.lines().next()?;
         SEEDS.iter().find_map(|s| {
@@ -31,17 +31,17 @@ pub fn from(n: &Nitty) -> Option<u32> {
                 .ok()
         })
     };
-    n.meta.from.or_else(told).filter(|f| *f < n.id)
+    n.from.or_else(told).filter(|f| *f < n.id)
 }
 
 /// The conversations, and which one each chat counts for.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flows {
     /// By end: the chats from the top one down to it.
-    paths: BTreeMap<u32, Vec<u32>>,
+    paths: BTreeMap<NittyId, Vec<NittyId>>,
     /// By chat: itself if it is an end, else the end below it that the user
     /// wrote in last.
-    of: BTreeMap<u32, u32>,
+    of: BTreeMap<NittyId, NittyId>,
 }
 
 impl Flows {
@@ -49,10 +49,10 @@ impl Flows {
     /// after that: it goes on by itself. A proposal has no session yet, so
     /// it continues nothing.
     pub fn new<'a>(all: impl IntoIterator<Item = &'a Nitty>) -> Flows {
-        let all: BTreeMap<u32, &Nitty> = all.into_iter().map(|n| (n.id, n)).collect();
+        let all: BTreeMap<NittyId, &Nitty> = all.into_iter().map(|n| (n.id, n)).collect();
         // By chat: when the last one under it was made.
-        let mut child: BTreeMap<u32, u64> = BTreeMap::new();
-        for n in all.values().filter(|n| n.meta.state != State::Proposed) {
+        let mut child: BTreeMap<NittyId, u64> = BTreeMap::new();
+        for n in all.values().filter(|n| n.state() != State::Proposed) {
             if let Some(up) = n.parent() {
                 let last = child.entry(up).or_default();
                 *last = n.born().max(*last);
@@ -60,16 +60,16 @@ impl Flows {
         }
         let mut out = Flows::default();
         // By chat above an end: the last line in an end under it, and that end.
-        let mut below: BTreeMap<u32, (u64, u32)> = BTreeMap::new();
+        let mut below: BTreeMap<NittyId, (u64, NittyId)> = BTreeMap::new();
         for n in all.values() {
             let wrote = n.last_write();
             if child.get(&n.id).is_some_and(|c| wrote <= *c) {
                 continue;
             }
-            let mut path: Vec<u32> = n.ancestors.iter().copied().filter(|a| all.contains_key(a)).collect();
-            if n.meta.state != State::Proposed {
+            let mut path: Vec<NittyId> = n.ancestors.iter().copied().filter(|a| all.contains_key(a)).collect();
+            if n.state() != State::Proposed {
                 for up in &path {
-                    let last = below.entry(*up).or_default();
+                    let last = below.entry(*up).or_insert((wrote, n.id));
                     *last = (wrote, n.id).max(*last);
                 }
             }
@@ -88,16 +88,16 @@ impl Flows {
     }
 
     /// The conversation a chat counts for: its end, where the next line goes.
-    pub fn of(&self, id: u32) -> u32 {
+    pub fn of(&self, id: NittyId) -> NittyId {
         self.of.get(&id).copied().unwrap_or(id)
     }
 
     /// The chats shown in the conversation that ends with `end`, top first.
-    pub fn path(&self, end: u32) -> Vec<u32> {
+    pub fn path(&self, end: NittyId) -> Vec<NittyId> {
         self.paths.get(&end).cloned().unwrap_or_else(|| vec![end])
     }
 
-    pub fn together(&self, a: u32, b: u32) -> bool {
+    pub fn together(&self, a: NittyId, b: NittyId) -> bool {
         self.of(a) == self.of(b)
     }
 }
@@ -117,6 +117,8 @@ pub(crate) fn before<'a>(all: &'a [Nitty], n: &Nitty) -> Vec<&'a Nitty> {
 mod tests {
     use super::*;
     use crate::app::create;
+    use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
     use crate::store::Store;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -143,15 +145,24 @@ mod tests {
             ("New subject, from nitty 99 \"x\".", None),
             ("about it\nNew subject, from nitty 1 \"x\".", None),
         ] {
-            assert_eq!(from(&store.create(None, "t", seed).unwrap()), want, "{seed}");
+            assert_eq!(
+                from(&store.create(None, "t", seed).unwrap()),
+                want.map(NittyId),
+                "{seed}"
+            );
         }
     }
 
+    fn open(store: &Store, id: NittyId) {
+        let session = format!("s{id}").parse().unwrap();
+        store.start(id, Session::on(Harness::Claude, session)).unwrap();
+    }
+
     /// A started chat, a moment after the one before.
-    fn chat(store: &Store, parent: Option<u32>, title: &str) -> u32 {
+    fn chat(store: &Store, parent: Option<NittyId>, title: &str) -> NittyId {
         std::thread::sleep(std::time::Duration::from_millis(2));
         let n = store.create(parent, title, title).unwrap();
-        store.start(n.id, &format!("s{}", n.id), "claude", None).unwrap();
+        open(store, n.id);
         n.id
     }
 
@@ -181,7 +192,7 @@ mod tests {
         assert_eq!(f().of(top), new);
         // A proposal does not go on from its parent.
         store.create(Some(new), "later", "later").unwrap();
-        assert_eq!((f().of(new), f().of(new + 1)), (new, new + 1));
+        assert_eq!((f().of(new), f().of(NittyId(new.0 + 1))), (new, NittyId(new.0 + 1)));
     }
 
     #[test]
@@ -189,13 +200,17 @@ mod tests {
         let (_d, store) = store();
         chat(&store, None, "one");
         chat(&store, None, "elsewhere");
-        let two = create::create_from(&store, Some(2), "two", "two", Some(1)).unwrap();
-        store.start(two.id, "s", "claude", None).unwrap();
+        let two = create::create_from(&store, Some(NittyId(2)), "two", "two", Some(NittyId(1))).unwrap();
+        open(&store, two.id);
         let f = Flows::new(&store.all().unwrap());
-        assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 3, 3]);
-        assert_eq!(from(&store.get(3).unwrap()), Some(1), "stored, and read back");
+        assert_eq!([1, 2, 3].map(|id| f.of(NittyId(id)).0), [1, 3, 3]);
+        assert_eq!(
+            from(&store.get(NittyId(3)).unwrap()),
+            Some(NittyId(1)),
+            "stored, and read back"
+        );
         assert!(
-            !std::fs::read_to_string(store.get(1).unwrap().file(crate::domain::nitty::NITTY))
+            !std::fs::read_to_string(store.get(NittyId(1)).unwrap().file(crate::domain::nitty::NITTY))
                 .unwrap()
                 .contains("from")
         );
@@ -205,8 +220,8 @@ mod tests {
     fn a_chat_of_before_the_time_was_kept_continues_its_parent() {
         let (_d, store) = store();
         chat(&store, None, "one");
-        let two = chat(&store, Some(1), "two");
+        let two = chat(&store, Some(NittyId(1)), "two");
         std::fs::remove_file(store.get(two).unwrap().file(crate::domain::nitty::BORN)).unwrap();
-        assert_eq!(Flows::new(&store.all().unwrap()).of(1), two);
+        assert_eq!(Flows::new(&store.all().unwrap()).of(NittyId(1)), two);
     }
 }

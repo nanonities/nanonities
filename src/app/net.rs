@@ -11,6 +11,7 @@
 //! its own, not to the model's; that host is known by name, and looked up,
 //! since its address may change.
 
+use crate::domain::nitty::NittyId;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr, ToSocketAddrs};
 use std::process::{Command, Stdio};
@@ -24,7 +25,7 @@ const LOOKUP_EVERY: Duration = Duration::from_secs(600);
 /// A chat whose harness runs.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Watched {
-    pub id: u32,
+    pub id: NittyId,
     /// The process of its pane.
     pub pane: u32,
     /// The harness's own process; 0 when not known.
@@ -80,7 +81,7 @@ impl Net {
     }
 
     /// The traffic of the chats since the last call; none without `ss`.
-    pub fn look(&mut self, chats: &[Watched]) -> Option<BTreeMap<u32, Traffic>> {
+    pub fn look(&mut self, chats: &[Watched]) -> Option<BTreeMap<NittyId, Traffic>> {
         Some(self.update(&sockets()?, chats, parent))
     }
 
@@ -89,10 +90,10 @@ impl Net {
         sockets: &[Socket],
         chats: &[Watched],
         parent: impl Fn(u32) -> Option<u32>,
-    ) -> BTreeMap<u32, Traffic> {
+    ) -> BTreeMap<NittyId, Traffic> {
         let panes: BTreeMap<u32, &Watched> = chats.iter().map(|w| (w.pane, w)).collect();
         let telemetry = self.telemetry.lock().unwrap();
-        let mut delta: BTreeMap<u32, Traffic> = BTreeMap::new();
+        let mut delta: BTreeMap<NittyId, Traffic> = BTreeMap::new();
         let mut seen = HashMap::new();
         for s in sockets {
             seen.insert(s.name.clone(), (s.sent, s.received));
@@ -189,7 +190,7 @@ mod tests {
         }
     }
 
-    fn chat(id: u32, pane: u32, harness: u32) -> Watched {
+    fn chat(id: NittyId, pane: u32, harness: u32) -> Watched {
         Watched {
             id,
             pane,
@@ -219,7 +220,7 @@ mod tests {
 
     #[test]
     fn a_socket_belongs_to_the_pane_above_its_process() {
-        let (a, b) = (chat(1, 10, 0), chat(2, 20, 0));
+        let (a, b) = (chat(NittyId(1), 10, 0), chat(NittyId(2), 20, 0));
         let panes = BTreeMap::from([(10, &a), (20, &b)]);
         let parent = |p| {
             BTreeMap::from([(12, 11), (11, 10), (10, 5), (20, 5), (30, 5), (5, 1)])
@@ -227,7 +228,7 @@ mod tests {
                 .copied()
         };
         let of = |p| owner(p, &panes, parent).map(|w| w.id);
-        assert_eq!((of(12), of(20), of(30)), (Some(1), Some(2), None));
+        assert_eq!((of(12), of(20), of(30)), (Some(NittyId(1)), Some(NittyId(2)), None));
     }
 
     #[test]
@@ -235,7 +236,7 @@ mod tests {
         let mut net = Net::default();
         net.telemetry.lock().unwrap().insert("9.9.9.9".parse().unwrap());
         // 11 is the harness of chat 1, 12 a command below it.
-        let chats = [chat(1, 10, 11), chat(2, 20, 21)];
+        let chats = [chat(NittyId(1), 10, 11), chat(NittyId(2), 20, 21)];
         let parent = |p: u32| match p {
             12 => Some(11),
             11 => Some(10),
@@ -259,7 +260,7 @@ mod tests {
         assert_eq!(
             t,
             BTreeMap::from([(
-                1,
+                NittyId(1),
                 Traffic {
                     sent: 100,
                     received: 5010,

@@ -8,6 +8,7 @@
 //! thread is open at a time. Nothing is sent to any session yet.
 
 use crate::domain::entry::Entry;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State};
 use crate::harness::thread;
 use crate::store::Store;
@@ -23,7 +24,7 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
-    pub id: u32,
+    pub id: NittyId,
     pub level: usize,
     pub title: String,
     pub closed: bool,
@@ -62,7 +63,11 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
     sorted.sort_by_key(|n| {
         // A topic's nitties together, in the order they joined it.
         let group = topic_of(n).map_or((1, 0, top_of(n)), |(k, c)| {
-            (0, k, c.nitties.iter().position(|t| *t == top_of(n)).unwrap_or(0) as u32)
+            (
+                0,
+                k,
+                NittyId(c.nitties.iter().position(|t| *t == top_of(n)).unwrap_or(0) as u32),
+            )
         });
         (group, [n.ancestors.as_slice(), &[n.id]].concat())
     });
@@ -88,7 +93,7 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
                     let title = all
                         .iter()
                         .find(|c| c.id == topic)
-                        .map_or(String::new(), |c| c.meta.title.clone());
+                        .map_or(String::new(), |c| c.title.clone());
                     (format!("# {title}"), None)
                 }
             };
@@ -107,8 +112,8 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
             Row {
                 id: n.id,
                 level,
-                title: n.meta.title.clone(),
-                closed: n.meta.state == State::Closed,
+                title: n.title.clone(),
+                closed: n.state() == State::Closed,
                 crumb,
                 heading,
             }
@@ -120,7 +125,7 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
 pub struct App {
     pub cursor: usize,
     /// The open thread, and its first line on screen.
-    pub open: Option<u32>,
+    pub open: Option<NittyId>,
     pub scroll: usize,
     /// Scroll to the end at the next draw.
     pub to_end: bool,
@@ -304,12 +309,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         store.create(None, "topic", "").unwrap();
-        store.create(Some(1), "message", "").unwrap();
+        store.create(Some(NittyId(1)), "message", "").unwrap();
         for p in 2..=5 {
-            store.create(Some(p), &format!("reply {}", p + 1), "the seed").unwrap();
+            store
+                .create(Some(NittyId(p)), &format!("reply {}", p + 1), "the seed")
+                .unwrap();
         }
         let rows = rows(&store.all().unwrap(), None);
-        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [NittyId(1), NittyId(2), NittyId(3), NittyId(4), NittyId(5), NittyId(6)]
+        );
         assert_eq!(rows[0].crumb, "# topic");
         assert_eq!(rows[5].crumb, "# topic › 2 › 3 › 4 › 5 › 6");
 
@@ -327,7 +337,7 @@ mod tests {
         assert!(line(&term, 5).starts_with("      ↳6 reply 6"), "{:?}", line(&term, 5));
 
         app.key(key(KeyCode::Enter), &rows, 5);
-        assert_eq!(app.open, Some(6));
+        assert_eq!(app.open, Some(NittyId(6)));
         let entries = [
             Entry::User("the seed".into()),
             Entry::Tool("Bash: Build it".into()),
@@ -356,22 +366,25 @@ mod tests {
         store.create(None, "rust parser", "").unwrap();
         store.create(None, "pasta", "").unwrap();
         store.create(None, "rust lexer", "").unwrap();
-        store.create(Some(1), "errors", "").unwrap();
+        store.create(Some(NittyId(1)), "errors", "").unwrap();
         let list = vec![
             crate::store::topics::Topic {
                 id: crate::store::topics::Id::Local(1),
                 title: None,
-                nitties: vec![1, 3],
+                nitties: vec![NittyId(1), NittyId(3)],
             },
             crate::store::topics::Topic {
                 id: crate::store::topics::Id::Local(2),
                 title: Some("Food".into()),
-                nitties: vec![2],
+                nitties: vec![NittyId(2)],
             },
         ];
         let ch = Topics { list };
         let rows = rows(&store.all().unwrap(), Some(&ch));
-        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 4, 3, 2]);
+        assert_eq!(
+            rows.iter().map(|r| r.id).collect::<Vec<_>>(),
+            [NittyId(1), NittyId(4), NittyId(3), NittyId(2)]
+        );
         assert_eq!(
             rows.iter().map(|r| r.heading.as_deref()).collect::<Vec<_>>(),
             [Some("rust parser"), None, None, Some("Food")]

@@ -12,6 +12,7 @@
 //! for as long as it waits: a file nobody locks is left over from a killed
 //! process, and is not shown.
 
+use crate::domain::nitty::NittyId;
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::ffi::OsString;
@@ -35,7 +36,7 @@ pub fn store(start: &Path) -> Result<Store> {
     {
         return Ok(store);
     }
-    Store::find(start)
+    Ok(Store::find(start)?)
 }
 
 /// Where `start` would be in the main working tree, when it is in a linked
@@ -88,7 +89,7 @@ pub fn run(cwd: &Path, name: &str, command: &[OsString]) -> Result<i32> {
 }
 
 /// The chat this process runs in, if it is one of this project's.
-fn chat_of(store: &Store) -> Option<u32> {
+fn chat_of(store: &Store) -> Option<NittyId> {
     let id = std::env::var("N8S_NITTY").ok()?.parse().ok()?;
     if let Some(ret) = std::env::var_os("N8S_RETURN") {
         let theirs = Path::new(&ret).parent()?.canonicalize().ok()?;
@@ -99,7 +100,7 @@ fn chat_of(store: &Store) -> Option<u32> {
     Some(id)
 }
 
-fn holder(nitty: Option<u32>, command: &[OsString]) -> String {
+fn holder(nitty: Option<NittyId>, command: &[OsString]) -> String {
     let line = command
         .iter()
         .map(|a| a.to_string_lossy())
@@ -117,7 +118,7 @@ fn holder(nitty: Option<u32>, command: &[OsString]) -> String {
     format!("{who}pid {}: {short}", std::process::id())
 }
 
-fn acquire(store: &Store, name: &str, nitty: Option<u32>) -> Result<File> {
+fn acquire(store: &Store, name: &str, nitty: Option<NittyId>) -> Result<File> {
     fs::create_dir_all(dir(store))?;
     let path = dir(store).join(format!("{name}.lock"));
     // Never deleted: a second file of the same name would be a second lock.
@@ -153,7 +154,7 @@ struct Mark {
 }
 
 impl Mark {
-    fn new(store: &Store, nitty: u32, name: &str) -> Result<Mark> {
+    fn new(store: &Store, nitty: NittyId, name: &str) -> Result<Mark> {
         let dir = dir(store).join("waiting");
         fs::create_dir_all(&dir)?;
         let id = uuid::Uuid::new_v4().to_string();
@@ -175,7 +176,7 @@ impl Drop for Mark {
 
 /// The chats that wait now, each with the lock's name. Removes the files
 /// killed processes left.
-pub fn waiting(store: &Store) -> Vec<(u32, String)> {
+pub fn waiting(store: &Store) -> Vec<(NittyId, String)> {
     let mut out = Vec::new();
     for entry in fs::read_dir(dir(store).join("waiting")).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with('.') {
@@ -305,10 +306,10 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let store = Store::init(tmp.path()).unwrap();
         assert!(waiting(&store).is_empty());
-        let mark = Mark::new(&store, 7, "db").unwrap();
+        let mark = Mark::new(&store, NittyId(7), "db").unwrap();
         let left = dir(&store).join("waiting/left-over");
         fs::write(&left, "8 db").unwrap();
-        assert_eq!(waiting(&store), [(7, "db".to_string())]);
+        assert_eq!(waiting(&store), [(NittyId(7), "db".to_string())]);
         assert!(!left.exists());
         drop(mark);
         assert!(waiting(&store).is_empty());
@@ -317,7 +318,7 @@ mod tests {
     #[test]
     fn the_holder_is_one_short_line() {
         let line = holder(
-            Some(3),
+            Some(NittyId(3)),
             &["sh".into(), "-c".into(), format!("a\nb{}", "x".repeat(200)).into()],
         );
         assert!(

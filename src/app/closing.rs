@@ -8,6 +8,7 @@ use crate::app::ctx::Ctx;
 use crate::app::returns::next;
 use crate::app::run;
 use crate::domain::config::Layer;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{RETURN, State, WAITING};
 use crate::store::Store;
 use anyhow::{Context, Result};
@@ -17,11 +18,11 @@ use std::fs;
 /// turn that has just ended. A return older than the user's last line is
 /// from before a change of mind, and a turn cut short never ends. The build
 /// closes the chat, so it waits for the jobs in the background.
-pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
+pub fn builds_ready(store: &Store) -> Result<Vec<NittyId>> {
     let mut out = Vec::new();
     for n in store.all()? {
         let ended = || fs::metadata(n.file(WAITING)).is_ok_and(|m| m.len() == 0);
-        if n.meta.state != State::Open || !n.file(RETURN).is_file() || !ended() {
+        if n.state() != State::Open || !n.file(RETURN).is_file() || !ended() {
             continue;
         }
         let written = fs::metadata(n.file(RETURN))?.modified()?;
@@ -42,27 +43,27 @@ pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
 /// model, as a task or the kind it names. The build takes the main area only from the chat it came from.
 /// Closed first: a build that fails to start is never tried twice, and the
 /// return stays to continue from.
-pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
+pub fn start_build(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let ret = n.read_return()?.unwrap_or_default();
     let (settled, task) = next(&ret).with_context(|| format!("nitty {id}: no `Next` in its return"))?;
     let (kind, task) = crate::store::of_task(&ctx.store.root, task);
     let seed = format!(
         "The user said yes to building what nitty {id} \"{}\" settled. Its return:\n\n{settled}\n\n{}\n\n{task}",
-        n.meta.title,
+        n.title,
         crate::domain::prompt::BUILD,
     );
     let shown = run::is_shown(ctx, id)?;
     // Not told: the conversation goes on in the build.
     run::end(ctx, id)?;
     let title = crate::domain::text::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
-    let child = create::create_kind(&ctx.store, Some(id), &title, &seed, Some(id), &kind)?;
+    let child = create::create_kind(&ctx.store, Some(id), &title, &seed, Some(id), kind)?;
     run::open(
         ctx,
         child.id,
         Layer {
-            harness: n.meta.harness.clone(),
-            llm: n.meta.llm.clone(),
+            harness: n.harness(),
+            llm: n.llm().map(String::from),
             ..Layer::default()
         },
     )?;
@@ -75,13 +76,17 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
 
     #[test]
     fn a_build_is_ready_only_when_its_own_turn_ended() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "t", "").unwrap();
-        store.start(n.id, "S", "claude", None).unwrap();
+        store
+            .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
         let ready = || builds_ready(&store).unwrap() == [n.id];
         fs::write(n.file(RETURN), "- Decided: x\n\n## Next\n\nBuild x").unwrap();
         assert!(!ready(), "the turn is running");

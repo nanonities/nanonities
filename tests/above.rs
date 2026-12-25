@@ -9,6 +9,8 @@ use nanonities::app::conversation::CONVERSATION;
 use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
+use nanonities::domain::harness::Harness;
+use nanonities::domain::nitty::NittyId;
 use nanonities::harness::thread;
 use nanonities::store::flow::Flows;
 use std::fs;
@@ -27,7 +29,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
     run::workspace(ctx).unwrap();
     let root = store.root.canonicalize().unwrap();
 
-    for harness in ["claude", "pi"] {
+    for harness in [Harness::Claude, Harness::Pi] {
         let n = store
             .create(None, &format!("Parsers on {harness}"), "about parsers")
             .unwrap();
@@ -35,17 +37,17 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
             ctx,
             n.id,
             Layer {
-                harness: Some(harness.into()),
+                harness: Some(harness),
                 ..Layer::default()
             },
         )
         .unwrap();
         wait_for("the fake", || !args(store, n.id).is_empty());
         let n = store.get(n.id).unwrap();
-        let session = n.meta.session.clone().unwrap();
+        let session = n.session().unwrap().id.clone();
 
         // The transcript the harness would write.
-        let (path, lines) = if harness == "claude" {
+        let (path, lines) = if harness == Harness::Claude {
             let path = nanonities::harness::thread::claude_transcript(&root, &session).unwrap();
             let lines = [
                 serde_json::json!({"type":"user","message":{"role":"user","content":"which parser"}}),
@@ -78,14 +80,14 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
 
         // The sidebar opens the new chat once the line has waited.
         shift::offer(store, n.id, "do the holiday trip as you said").unwrap();
-        let child = n.id + 1;
+        let child = NittyId(n.id.0 + 1);
         wait_for("the new chat", || {
             !shift::waiting(store, n.id) && store.get(child).is_ok() && !args(store, child).is_empty()
         });
         let c = store.get(child).unwrap();
         let said = fs::read_to_string(n.file(CONVERSATION)).unwrap();
         assert!(
-            said.contains(&n.meta.title)
+            said.contains(&n.title)
                 && said.contains("which parser")
                 && said.ends_with(&format!("Looking.\n\n{reply}\n")),
             "{said}"
@@ -103,12 +105,12 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
 
         // A third in a row: the nearest is listed first.
         shift::offer(store, c.id, "buy a new bicycle").unwrap();
-        let third = child + 1;
+        let third = NittyId(child.0 + 1);
         wait_for("the third chat", || {
             store.get(third).is_ok() && !args(store, third).is_empty()
         });
         let first = args(store, third).pop().unwrap();
-        let at = |id: u32| {
+        let at = |id: NittyId| {
             first
                 .find(&store.get(id).unwrap().file(CONVERSATION).display().to_string())
                 .unwrap_or_else(|| panic!("{id} in {first}"))

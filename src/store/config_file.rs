@@ -2,7 +2,7 @@
 //! and changing one key.
 
 use crate::domain::config::{CONFIG_ENV, Layer};
-use anyhow::{Context, Result, ensure};
+use crate::store::error::{Error, OnFile, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,7 @@ pub(crate) fn set_key(text: &str, key: &str, new: &str, change: impl FnOnce(&mut
             Some(quote) => {
                 old[1..]
                     .find(quote)
-                    .with_context(|| format!("{key} is not on one line"))?
+                    .ok_or_else(|| Error::NotOnOneLine(key.to_string()))?
                     + 2
             }
             None => old.find(|c: char| c.is_whitespace() || c == '#').unwrap_or(old.len()),
@@ -64,12 +64,11 @@ pub(crate) fn set_key(text: &str, key: &str, new: &str, change: impl FnOnce(&mut
         lines.insert(at, format!("{key} = {new}\n"));
     }
     let out = lines.concat();
-    let mut want: Layer = toml::from_str(text)?;
+    let mut want: Layer = toml::from_str(text).map_err(|e| Error::BadConfig(e.into()))?;
     change(&mut want);
-    ensure!(
-        toml::from_str::<Layer>(&out).is_ok_and(|l| l == want),
-        "{key} could not be changed in the configuration; edit it by hand"
-    );
+    if !toml::from_str::<Layer>(&out).is_ok_and(|l| l == want) {
+        return Err(Error::CannotChange(key.to_string()));
+    }
     Ok(out)
 }
 
@@ -78,11 +77,11 @@ pub(crate) fn write_config(path: &Path, text: &str) -> Result<()> {
     // Followed, or a link would be replaced by a file.
     let path = path.canonicalize().unwrap_or(path.to_path_buf());
     if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir).on("creating", dir)?;
     }
     let tmp = path.with_extension("toml.new");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
+    fs::write(&tmp, text).on("writing", &tmp)?;
+    fs::rename(&tmp, &path).on("writing", &path)
 }
 
 impl Layer {
@@ -91,7 +90,11 @@ impl Layer {
         if !path.exists() {
             return Ok(Layer::default());
         }
-        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let text = std::fs::read_to_string(path).on("reading", path)?;
+        toml::from_str(&text).map_err(|why| Error::Toml {
+            doing: "parsing",
+            path: path.to_path_buf(),
+            why: why.into(),
+        })
     }
 }

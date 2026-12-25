@@ -1,6 +1,8 @@
 //! Search over titles, seeds and returns. Pure: the texts come in, the hits
 //! come out, in order. No index: every search reads everything given.
 
+use crate::domain::nitty::NittyId;
+
 /// How long an excerpt is on the command line, in characters. A starting
 /// value.
 pub const EXCERPT: usize = 72;
@@ -69,14 +71,14 @@ impl Text {
 /// What is searched of one chat.
 #[derive(Debug, Clone)]
 pub struct Doc {
-    pub id: u32,
+    pub id: NittyId,
     title: Text,
     seed: Text,
     ret: Text,
 }
 
 impl Doc {
-    pub fn new(id: u32, title: &str, seed: &str, ret: &str) -> Doc {
+    pub fn new(id: NittyId, title: &str, seed: &str, ret: &str) -> Doc {
         Doc {
             id,
             title: Text::new(title),
@@ -112,7 +114,7 @@ impl Doc {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Hit {
-    pub id: u32,
+    pub id: NittyId,
     pub title: String,
     pub field: Field,
     pub excerpt: String,
@@ -135,24 +137,30 @@ pub fn search(docs: &[Doc], query: &str, width: usize) -> Vec<Hit> {
 mod tests {
     use super::*;
 
-    fn found(docs: &[Doc], query: &str) -> Vec<(u32, Field)> {
+    fn found(docs: &[Doc], query: &str) -> Vec<(NittyId, Field)> {
         search(docs, query, 40).into_iter().map(|h| (h.id, h.field)).collect()
     }
 
     #[test]
     fn titles_then_seeds_then_returns_the_newest_first() {
         let docs = [
-            Doc::new(1, "The tmux socket", "", ""),
-            Doc::new(2, "a", "about TMUX", ""),
-            Doc::new(3, "b", "", "Decided: tmux"),
-            Doc::new(4, "c", "tmux", "tmux"),
-            Doc::new(5, "Tmux again", "tmux", ""),
-            Doc::new(6, "other", "other", "other"),
+            Doc::new(NittyId(1), "The tmux socket", "", ""),
+            Doc::new(NittyId(2), "a", "about TMUX", ""),
+            Doc::new(NittyId(3), "b", "", "Decided: tmux"),
+            Doc::new(NittyId(4), "c", "tmux", "tmux"),
+            Doc::new(NittyId(5), "Tmux again", "tmux", ""),
+            Doc::new(NittyId(6), "other", "other", "other"),
         ];
         use Field::*;
         assert_eq!(
             found(&docs, "tmux"),
-            [(5, Title), (1, Title), (4, Seed), (2, Seed), (3, Return)]
+            [
+                (NittyId(5), Title),
+                (NittyId(1), Title),
+                (NittyId(4), Seed),
+                (NittyId(2), Seed),
+                (NittyId(3), Return)
+            ]
         );
         assert_eq!(found(&docs, "  "), []);
         assert_eq!(found(&docs, "nowhere"), []);
@@ -161,12 +169,12 @@ mod tests {
     #[test]
     fn every_word_must_match_in_any_order_and_place() {
         let docs = [
-            Doc::new(1, "Rust build", "fix the linker", "done È"),
-            Doc::new(2, "Rust", "", ""),
+            Doc::new(NittyId(1), "Rust build", "fix the linker", "done È"),
+            Doc::new(NittyId(2), "Rust", "", ""),
         ];
-        assert_eq!(found(&docs, "BUILD rust"), [(1, Field::Title)]);
-        assert_eq!(found(&docs, "linker rust"), [(1, Field::Seed)]);
-        assert_eq!(found(&docs, "è rust link"), [(1, Field::Return)]);
+        assert_eq!(found(&docs, "BUILD rust"), [(NittyId(1), Field::Title)]);
+        assert_eq!(found(&docs, "linker rust"), [(NittyId(1), Field::Seed)]);
+        assert_eq!(found(&docs, "è rust link"), [(NittyId(1), Field::Return)]);
         assert_eq!(found(&docs, "rust cargo"), []);
     }
 
@@ -174,9 +182,9 @@ mod tests {
     fn the_excerpt_is_one_short_line_around_the_match() {
         let long = format!("{}\n\n  the Needle\n{}", "before ".repeat(30), "after ".repeat(30));
         let docs = [
-            Doc::new(1, "t", &long, ""),
-            Doc::new(2, "t", "a\nneedle", ""),
-            Doc::new(3, "t", &format!("{long} İend"), ""),
+            Doc::new(NittyId(1), "t", &long, ""),
+            Doc::new(NittyId(2), "t", "a\nneedle", ""),
+            Doc::new(NittyId(3), "t", &format!("{long} İend"), ""),
         ];
         let hits = search(&docs, "needle", 30);
         assert_eq!(hits[1].excerpt, "a needle");

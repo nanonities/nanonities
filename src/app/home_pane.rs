@@ -4,6 +4,7 @@
 use crate::app::ctx::Ctx;
 use crate::app::target::{Target, set_target, target};
 use crate::app::tmux::{BUILD, ROLE, build_of};
+use crate::domain::nitty::NittyId;
 use crate::store::Store;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -19,9 +20,9 @@ const TOLD: &str = "told.json";
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Told {
     /// The chat closed: it folds.
-    Closed(u32),
+    Closed(NittyId),
     /// Its turn runs: asked again within [`CONFIRM`], it is cut.
-    Running(u32),
+    Running(NittyId),
     Note(String),
 }
 
@@ -65,7 +66,7 @@ pub fn in_main(ctx: &Ctx) -> Result<bool> {
 }
 
 /// The chat the input writes to, when the timeline has the right side.
-pub fn shown(ctx: &Ctx) -> Result<Option<u32>> {
+pub fn shown(ctx: &Ctx) -> Result<Option<NittyId>> {
     let home = in_main(ctx)?;
     Ok(match target(&ctx.store) {
         Some(Target::Chat(id)) if home => Some(id),

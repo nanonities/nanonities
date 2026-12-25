@@ -32,7 +32,7 @@ pub fn write(root: &Path, n: &Nitty) -> Result<()> {
 
 /// The collected return. `transcript` is the session's, and its path.
 pub(crate) fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String {
-    let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.meta.title);
+    let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.title);
     out.push_str("Collected by n8s when the chat closed; no model wrote it.\n\n");
 
     let prompt = crate::domain::prompt::prompt_of(n);
@@ -126,6 +126,7 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::nitty::NittyId;
     use crate::store::Store;
 
     #[test]
@@ -162,8 +163,8 @@ mod tests {
         for _ in 0..2 {
             store.create(None, "t", "").unwrap();
         }
-        let old = store.get(2).unwrap().file(RETURN);
-        let n = crate::app::moves::to(&store, 2, Some(1)).unwrap();
+        let old = store.get(NittyId(2)).unwrap().file(RETURN);
+        let n = crate::app::moves::to(&store, NittyId(2), Some(NittyId(1))).unwrap();
         let t = serde_json::json!({"message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":old}}]}}).to_string();
         assert!(files(&t, dir.path(), &n.dir).is_empty());
     }

@@ -1,43 +1,127 @@
 //! Dates and times without a date crate: UTC in files, local where the user
 //! reads them.
 
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Now, as `YYYY-MM-DDTHH:MM:SSZ`.
-pub fn now() -> String {
-    stamp(seconds())
+/// A moment, in milliseconds since 1970-01-01. As text it is UTC,
+/// `YYYY-MM-DDTHH:MM:SSZ`, with `.mmm` before the `Z` when it is not a whole
+/// second.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct Timestamp(u64);
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{0}` is not a time like 2026-12-25T09:30:00Z")]
+pub struct BadTimestamp(String);
+
+impl Timestamp {
+    pub fn now() -> Self {
+        Timestamp(millis())
+    }
+
+    pub const fn from_millis(ms: u64) -> Self {
+        Timestamp(ms)
+    }
+
+    pub const fn millis(self) -> u64 {
+        self.0
+    }
+
+    /// Whole seconds since 1970-01-01.
+    pub const fn seconds(self) -> u64 {
+        self.0 / 1000
+    }
+
+    /// The start of its second.
+    pub const fn whole_second(self) -> Self {
+        Timestamp(self.0 - self.0 % 1000)
+    }
+
+    fn read(t: &str) -> Option<Self> {
+        let (whole, fraction) = match t.strip_suffix('Z')?.split_once('.') {
+            Some((whole, fraction)) => (whole, Some(fraction)),
+            None => (t.strip_suffix('Z')?, None),
+        };
+        let shape = |(i, b): (usize, u8)| match i {
+            4 | 7 => b == b'-',
+            10 => b == b'T',
+            13 | 16 => b == b':',
+            _ => b.is_ascii_digit(),
+        };
+        if whole.len() != 19 || !whole.bytes().enumerate().all(shape) {
+            return None;
+        }
+        let n = |r: std::ops::Range<usize>| whole[r].parse::<u64>().ok();
+        let days = days(n(0..4)? as i64, n(5..7)? as i64, n(8..10)? as i64);
+        // A day that is not in the calendar would be written as another one.
+        let days = u64::try_from(days).ok().filter(|d| civil(*d as i64) == whole[..10])?;
+        let (h, m, s) = (n(11..13)?, n(14..16)?, n(17..19)?);
+        if h > 23 || m > 59 || s > 59 {
+            return None;
+        }
+        let ms = match fraction {
+            None => 0,
+            Some(f) if f.is_empty() || !f.bytes().all(|b| b.is_ascii_digit()) => return None,
+            Some(f) => format!("{f:0<3}")[..3].parse().ok()?,
+        };
+        Some(Timestamp((days * 86_400 + h * 3600 + m * 60 + s) * 1000 + ms))
+    }
 }
 
-/// Now, as harnesses write it in their transcripts: `...SS.mmmZ`.
-pub fn now_ms() -> String {
-    stamp_ms(millis())
+impl FromStr for Timestamp {
+    type Err = BadTimestamp;
+
+    fn from_str(t: &str) -> Result<Self, BadTimestamp> {
+        Self::read(t).ok_or_else(|| BadTimestamp(t.to_string()))
+    }
+}
+
+impl TryFrom<String> for Timestamp {
+    type Error = BadTimestamp;
+
+    fn try_from(t: String) -> Result<Self, BadTimestamp> {
+        t.parse()
+    }
+}
+
+impl From<Timestamp> for String {
+    fn from(t: Timestamp) -> String {
+        t.to_string()
+    }
+}
+
+impl fmt::Display for Timestamp {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let (days, rest) = (self.seconds() / 86_400, self.seconds() % 86_400);
+        let (h, m, s) = (rest / 3600, rest % 3600 / 60, rest % 60);
+        write!(f, "{}T{h:02}:{m:02}:{s:02}", civil(days as i64))?;
+        match self.0 % 1000 {
+            0 => f.write_str("Z"),
+            ms => write!(f, ".{ms:03}Z"),
+        }
+    }
+}
+
+#[cfg(test)]
+impl Timestamp {
+    /// The moment a test writes out.
+    pub(crate) fn at(t: &str) -> Self {
+        t.parse().unwrap()
+    }
+
+    /// `n` minutes after 1970-01-01: before any real time.
+    pub(crate) const fn minute(n: u64) -> Self {
+        Timestamp(n * 60_000)
+    }
 }
 
 pub fn millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
-}
-
-/// Milliseconds since 1970-01-01, written as [`now_ms`] does.
-pub fn stamp_ms(ms: u64) -> String {
-    format!("{}.{:03}Z", stamp(ms / 1000).trim_end_matches('Z'), ms % 1000)
-}
-
-/// `YYYY-MM-DDTHH:MM:SS...` (UTC) as seconds since 1970-01-01. Fractions and
-/// the zone mark are ignored.
-pub fn parse(t: &str) -> Option<u64> {
-    let n = |r: std::ops::Range<usize>| t.get(r)?.parse::<i64>().ok();
-    let (y, m, d) = (n(0..4)?, n(5..7)?, n(8..10)?);
-    let (h, mi, s) = (n(11..13)?, n(14..16)?, n(17..19)?);
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    u64::try_from(days * 86_400 + h * 3600 + mi * 60 + s).ok()
 }
 
 /// `45s`, `14m`, `3h`, `2d`.
@@ -123,14 +207,18 @@ pub fn seconds() -> u64 {
         .unwrap_or(0)
 }
 
-/// A count of seconds since 1970-01-01, as `YYYY-MM-DDTHH:MM:SSZ`.
-pub fn stamp(secs: u64) -> String {
-    let (days, rest) = (secs / 86_400, secs % 86_400);
-    let (h, m, s) = (rest / 3600, rest % 3600 / 60, rest % 60);
-    format!("{}T{h:02}:{m:02}:{s:02}Z", civil(days as i64))
+/// The day count since 1970-01-01 of a date (Hinnant's algorithm).
+fn days(y: i64, m: i64, d: i64) -> i64 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let mp = if m > 2 { m - 3 } else { m + 9 };
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
-/// The date of a day count since 1970-01-01 (Hinnant's algorithm).
+/// The date of a day count since 1970-01-01: the inverse of [`days`].
 fn civil(days: i64) -> String {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -149,12 +237,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parse_is_the_inverse_of_stamp() {
-        for t in [0, 951_782_400, 1_798_000_000, 1_798_000_123] {
-            assert_eq!(parse(&stamp(t)), Some(t));
+    fn a_time_is_read_as_it_is_written() {
+        for ms in [0, 951_782_400_000, 1_798_000_000_000, 1_798_000_123_007] {
+            let t = Timestamp(ms);
+            assert_eq!(t.to_string().parse(), Ok(t));
         }
-        assert_eq!(parse("2026-12-22T17:34:17.123Z"), parse("2026-12-22T17:34:17Z"));
-        assert_eq!(parse("nope"), None);
+        for (text, written) in [
+            ("2026-12-22T17:34:17Z", "2026-12-22T17:34:17Z"),
+            ("2026-12-22T17:34:17.000Z", "2026-12-22T17:34:17Z"),
+            ("2026-12-22T17:34:17.5Z", "2026-12-22T17:34:17.500Z"),
+            ("2026-12-22T17:34:17.123987Z", "2026-12-22T17:34:17.123Z"),
+            ("2024-02-29T01:01:01Z", "2024-02-29T01:01:01Z"),
+        ] {
+            assert_eq!(Timestamp::at(text).to_string(), written);
+        }
+        assert_eq!(
+            Timestamp::at("2026-12-22T17:34:17.9Z").whole_second(),
+            Timestamp::at("2026-12-22T17:34:17Z")
+        );
+    }
+
+    #[test]
+    fn what_is_no_moment_is_refused() {
+        for t in [
+            "",
+            "nope",
+            "2026-02-29T00:00:00Z",
+            "2026-13-01T00:00:00Z",
+            "2026-00-10T00:00:00Z",
+            "2026-12-00T00:00:00Z",
+            "2026-12-22T24:00:00Z",
+            "2026-12-22T17:60:00Z",
+            "2026-12-22T17:34:60Z",
+            "2026-12-22T17:34:17",
+            "2026-12-22T17:34:17.Z",
+            "2026-12-22T17:34:17.1x3Z",
+            "2026-12-22T17:34:17+01:00",
+            "2026-12-22T17:34:17.123+01:00Z",
+            "2026-12-22 17:34:17Z",
+            "+026-12-22T17:34:17Z",
+            "1969-12-31T23:59:59Z",
+            "é26-12-22T17:34:17Z",
+        ] {
+            assert_eq!(t.parse::<Timestamp>(), Err(BadTimestamp(t.into())));
+        }
+    }
+
+    #[test]
+    fn spans() {
         assert_eq!(
             (span(59), span(61), span(7200), span(200_000)),
             ("59s".into(), "1m".into(), "2h".into(), "2d".into())
@@ -176,7 +306,7 @@ mod tests {
     /// The tests' zone is that of `tests/common/environment.rs`.
     #[test]
     fn local_hours_and_days() {
-        let at = |t: &str| parse(t).unwrap();
+        let at = |t: &str| Timestamp::at(t).seconds();
         let t = at("2026-12-22T23:40:10Z");
         assert_eq!(hour(t), at("2026-12-22T23:00:00Z"));
         assert_eq!((hour_of_day(t), time(t), date(t)), (0, "00:40".into(), "23 Dec".into()));
@@ -193,11 +323,5 @@ mod tests {
         assert_eq!(civil(0), "1970-01-01");
         assert_eq!(civil(19_723), "2024-01-01");
         assert_eq!(civil(19_782), "2024-02-29");
-    }
-
-    #[test]
-    fn stamps() {
-        assert_eq!(stamp(0), "1970-01-01T00:00:00Z");
-        assert_eq!(stamp(19_782 * 86_400 + 3661), "2024-02-29T01:01:01Z");
     }
 }

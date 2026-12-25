@@ -15,8 +15,8 @@ use crate::app::home_pane::{HOME, home};
 use crate::app::launch::{self, Opened};
 use crate::app::tmux::{ID, Pane, ROLE, STATE, Workspace};
 use crate::domain::config::Layer;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
-use crate::harness::Harness;
 use crate::harness::drive::{self, INBOX, LIVE, Live, Request, driven};
 use crate::harness::driver;
 use crate::harness::thread;
@@ -48,7 +48,7 @@ pub fn drives(ctx: &Ctx, n: &Nitty, cli: &Layer) -> Result<bool> {
     if !ctx.launch_settings()?.headless {
         return Ok(false);
     }
-    Ok(drive::driver(Harness::parse(&ctx.settings(n, cli.clone())?.harness)?).is_some())
+    Ok(drive::driver(ctx.settings(n, cli.clone())?.harness).is_some())
 }
 
 pub(crate) fn wait(what: &str, mut ok: impl FnMut() -> Result<bool>) -> Result<()> {
@@ -64,7 +64,7 @@ pub(crate) fn wait(what: &str, mut ok: impl FnMut() -> Result<bool>) -> Result<(
 
 /// Starts or resumes the chat's harness headless, in a hidden pane, and
 /// gives it `message`. `run::open` calls it for a chat [`drives`] holds for.
-pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Opened, String)> {
+pub fn open(ctx: &Ctx, id: NittyId, cli: Layer, message: Option<&str>) -> Result<(Opened, String)> {
     // The input and the sidebar may both open a chat: one after the other.
     let one = fs::File::create(ctx.store.dir().join("open.lock"))?;
     one.lock()?;
@@ -76,11 +76,11 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
         return Ok((Opened::Live, p.id));
     }
     // A slash command goes alone: nothing is added to it.
-    let alone = message.filter(|m| n.meta.state != State::Proposed && driver::command(m).is_some());
+    let alone = message.filter(|m| n.state() != State::Proposed && driver::command(m).is_some());
     let known = thread::path_of(&ctx.store.root, &n).is_some_and(|p| p.is_file());
     let (opened, mut spec) = launch::prepare(ctx, id, cli, message.filter(|_| alone.is_none()))?;
     let n = ctx.store.get(id)?;
-    let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
+    let harness = n.harness().context("no harness")?;
     let driver = drive::driver(harness).context("no headless driver")?;
     let first = spec
         .argv
@@ -158,7 +158,7 @@ pub fn line(ctx: &Ctx, n: &Nitty, text: &str) -> Result<bool> {
 }
 
 /// Gives a line to a chat n8s holds, starting its session if needed.
-pub fn send(ctx: &Ctx, id: u32, text: &str) -> Result<()> {
+pub fn send(ctx: &Ctx, id: NittyId, text: &str) -> Result<()> {
     if !line(ctx, &ctx.store.get(id)?, text)? {
         open(ctx, id, Layer::default(), Some(text))?;
     }
@@ -190,7 +190,7 @@ pub fn close(ctx: &Ctx, n: &Nitty) -> Result<()> {
 
 /// Whether a chat waits for an answer: a permission, or a question.
 pub fn asks(n: &Nitty) -> bool {
-    n.meta.state == State::Open && driven(n) && !Live::load(n).asks.is_empty()
+    n.state() == State::Open && driven(n) && !Live::load(n).asks.is_empty()
 }
 
 /// Fits the workspace to the switch: with it on, the main area is the
