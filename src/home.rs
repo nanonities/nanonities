@@ -692,7 +692,7 @@ impl Home {
     /// Yes to this kind of command, in every chat, from now on.
     fn lasting(&mut self, now: Instant) -> Act {
         let Some((_, a)) = self.permission() else { return Act::None };
-        let kinds = a.kinds.clone();
+        let kinds = offered(a).to_vec();
         if kinds.is_empty() {
             self.status = "this one cannot be approved for good: alt+y or alt+n".into();
             return Act::None;
@@ -960,9 +960,12 @@ impl Home {
             offer("  alt+shift+a  the same in every chat running now".into(), Hit::Auto(true));
         }
         if !a.kinds.is_empty() {
-            offer(format!("  alt+g  yes to {} in every chat, from now on", told_kinds(&a.kinds)), Hit::Lasting);
+            offer(format!("  alt+g  yes to {} in every chat, from now on", told_kinds(offered(a))), Hit::Lasting);
         }
         offer("  alt+n  no".into(), Hit::Answer(Answer::Deny));
+        if let Some(why) = &a.no_kind {
+            out.extend(whole(&format!("  not offered for good: {why}"), width).into_iter().map(|l| (Line::from(l).dark_gray(), None)));
+        }
         out
     }
 
@@ -1139,6 +1142,11 @@ impl Home {
         f.render_widget(Paragraph::new(line), left);
         f.render_widget(Paragraph::new(more).yellow(), right);
     }
+}
+
+/// The kinds alt+g approves: only the new ones, if any is.
+fn offered(a: &Ask) -> &[String] {
+    if a.new_kinds.is_empty() { &a.kinds } else { &a.new_kinds }
 }
 
 /// `cargo test …, ls …`.
@@ -1803,6 +1811,17 @@ mod tests {
         let s = screen(&mut h);
         assert!(s.contains("2 · new chat · auto-yes") && s.contains("auto-yes (alt+o)"), "{s}");
         assert_eq!(press(&mut h, 'o', KeyModifiers::ALT), tell(2, Request::Auto(false)));
+    }
+
+    #[test]
+    fn alt_g_offers_only_new_kinds_or_says_why_not() {
+        let (mut h, _d) = asking(Ask { kinds: vec!["cd".into(), "cargo test".into()], new_kinds: vec!["cargo test".into()], ..bash("cd a && cargo test x") });
+        let s = screen(&mut h);
+        assert!(s.contains("alt+g  yes to `cargo test …` in every chat"), "{s}");
+        assert!(matches!(press(&mut h, 'g', KeyModifiers::ALT), Act::Approve(kinds, 1, Request::Answer { answer: Answer::Allow, .. }) if kinds == ["cargo test"]));
+        let (mut h, _d) = asking(Ask { no_kind: Some("`$X` is a variable or a substitution".into()), ..bash("ls $X") });
+        let s = screen(&mut h);
+        assert!(s.contains("not offered for good: `$X` is a variable") && !s.contains("alt+g"), "{s}");
     }
 
     #[test]
