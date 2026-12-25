@@ -1,0 +1,241 @@
+//! `nitty.md` as it is on disk: files written by earlier versions still load,
+//! and what is written back is byte for byte the same format.
+
+use nanonities::domain::nitty::Nitty;
+use nanonities::store::Store;
+use std::fs;
+use std::path::Path;
+
+/// What a file says, without the types the code gives it.
+#[derive(Debug, PartialEq)]
+struct Seen {
+    title: String,
+    state: &'static str,
+    created: String,
+    kind: String,
+    harness: Option<String>,
+    llm: Option<String>,
+    session: Option<String>,
+    from: Option<u32>,
+    seed: String,
+}
+
+fn seen(n: &Nitty) -> Seen {
+    Seen {
+        title: n.meta.title.clone(),
+        state: n.meta.state.name(),
+        created: n.meta.created.clone(),
+        kind: n.meta.kind.clone(),
+        harness: n.meta.harness.clone(),
+        llm: n.meta.llm.clone(),
+        session: n.meta.session.clone(),
+        from: n.meta.from,
+        seed: n.seed.clone(),
+    }
+}
+
+fn load(store: &Store, id: u32) -> Seen {
+    seen(&store.get(id).unwrap())
+}
+
+fn close(store: &Store, id: u32) {
+    store.close(id).unwrap();
+}
+
+fn reopen(store: &Store, id: u32) {
+    store.reopen(id).unwrap();
+}
+
+const PROPOSED: &str = "\
++++
+title = 'A \"quoted\" title'
+state = \"proposed\"
+created = \"2026-12-21T09:08:07Z\"
++++
+
+Start here.
+
++++
+
+Two parts.
+";
+
+const PINNED: &str = "\
++++
+title = \"Pinned by hand\"
+state = \"proposed\"
+created = \"2026-12-21T09:08:07Z\"
+kind = \"docs\"
+harness = \"claude\"
+llm = \"anthropic/claude-opus-5-6\"
+from = 1
++++
+
+x
+";
+
+const OPEN: &str = "\
++++
+title = \"open\"
+state = \"open\"
+created = \"2026-12-24T23:59:59Z\"
+harness = \"pi\"
+session = \"5a0cf7a5-3d8e-4c43-9f0c-1b6a7d2f8e11\"
++++
+
+the seed
+";
+
+const CLOSED: &str = "\
++++
+title = \"closed\"
+state = \"closed\"
+created = \"2026-12-24T00:00:00Z\"
+kind = \"task\"
+harness = \"claude\"
+llm = \"anthropic/claude-opus-5-6\"
+session = \"S\"
+from = 2
++++
+
+the seed
+";
+
+/// `apart` was written by earlier versions, and a talk may name its kind.
+const OLD: &str = "\
++++
+title = \"old\"
+state = \"closed\"
+created = \"2026-12-23T10:00:00Z\"
+kind = \"talk\"
+harness = \"claude\"
+session = \"S\"
+from = 3
+apart = true
++++
+
+the seed
+";
+
+fn put(root: &Path, place: &str, text: &str) {
+    let dir = root.join(".nanonities/nitties").join(place);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("nitty.md"), text).unwrap();
+}
+
+fn samples() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path()).unwrap();
+    for (place, text) in [
+        ("1", PROPOSED),
+        ("1/2", PINNED),
+        ("3", OPEN),
+        ("3/4", CLOSED),
+        ("5", OLD),
+    ] {
+        put(dir.path(), place, text);
+    }
+    (dir, store)
+}
+
+fn on_disk(store: &Store, id: u32) -> String {
+    fs::read_to_string(store.get(id).unwrap().dir.join("nitty.md")).unwrap()
+}
+
+#[test]
+fn files_of_every_state_load() {
+    let (_dir, store) = samples();
+    let some = |s: &str| Some(s.to_string());
+    let all: Vec<Seen> = store.all().unwrap().iter().map(seen).collect();
+    let expected = [
+        Seen {
+            title: "A \"quoted\" title".into(),
+            state: "proposed",
+            created: "2026-12-21T09:08:07Z".into(),
+            kind: "talk".into(),
+            harness: None,
+            llm: None,
+            session: None,
+            from: None,
+            seed: "Start here.\n\n+++\n\nTwo parts.".into(),
+        },
+        Seen {
+            title: "Pinned by hand".into(),
+            state: "proposed",
+            created: "2026-12-21T09:08:07Z".into(),
+            kind: "docs".into(),
+            harness: some("claude"),
+            llm: some("anthropic/claude-opus-5-6"),
+            session: None,
+            from: Some(1),
+            seed: "x".into(),
+        },
+        Seen {
+            title: "open".into(),
+            state: "open",
+            created: "2026-12-24T23:59:59Z".into(),
+            kind: "talk".into(),
+            harness: some("pi"),
+            llm: None,
+            session: some("5a0cf7a5-3d8e-4c43-9f0c-1b6a7d2f8e11"),
+            from: None,
+            seed: "the seed".into(),
+        },
+        Seen {
+            title: "closed".into(),
+            state: "closed",
+            created: "2026-12-24T00:00:00Z".into(),
+            kind: "task".into(),
+            harness: some("claude"),
+            llm: some("anthropic/claude-opus-5-6"),
+            session: some("S"),
+            from: Some(2),
+            seed: "the seed".into(),
+        },
+        Seen {
+            title: "old".into(),
+            state: "closed",
+            created: "2026-12-23T10:00:00Z".into(),
+            kind: "talk".into(),
+            harness: some("claude"),
+            llm: None,
+            session: some("S"),
+            from: Some(3),
+            seed: "the seed".into(),
+        },
+    ];
+    assert_eq!(all, expected);
+}
+
+#[test]
+fn a_file_saved_again_is_the_same_file() {
+    let (_dir, store) = samples();
+    for (id, text) in [(1, PROPOSED), (2, PINNED), (3, OPEN), (4, CLOSED)] {
+        store.save(&store.get(id).unwrap()).unwrap();
+        assert_eq!(on_disk(&store, id), text);
+    }
+}
+
+#[test]
+fn closing_and_reopening_change_only_the_state() {
+    let (_dir, store) = samples();
+    close(&store, 3);
+    assert_eq!(
+        on_disk(&store, 3),
+        OPEN.replace("state = \"open\"", "state = \"closed\"")
+    );
+    reopen(&store, 4);
+    assert_eq!(
+        on_disk(&store, 4),
+        CLOSED.replace("state = \"closed\"", "state = \"open\"")
+    );
+}
+
+#[test]
+fn an_old_file_still_loads_after_it_was_written_again() {
+    let (_dir, store) = samples();
+    let before = load(&store, 5);
+    reopen(&store, 5);
+    close(&store, 5);
+    assert_eq!(load(&store, 5), before);
+}
