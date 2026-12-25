@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::{Env, Server, wait_for};
+use common::{Env, Terminals, wait_for};
 use nanonities::app::run;
 use nanonities::app::submit;
 use nanonities::app::target;
@@ -14,69 +14,6 @@ use nanonities::harness::drive;
 use nanonities::store::Store;
 use nanonities::store::selected;
 use std::fs;
-use std::process::Command;
-
-/// The terminals the user opens `n8s` in.
-struct Terminals<'a> {
-    env: &'a Env,
-    server: Server,
-}
-
-impl Terminals<'_> {
-    /// Runs `n8s` in a new one, and waits until it shows the workspace.
-    fn n8s(&self) {
-        let (ctx, before) = (&self.env.ctx, self.clients());
-        let config = format!("N8S_CONFIG={}", ctx.global_path.as_ref().unwrap().display());
-        let socket = format!("{}={}", tmux::SOCKET_ENV, self.env.server.0);
-        let root = ctx.store.root.display().to_string();
-        let exe = ctx.exe.display().to_string();
-        let name = format!("t{}", std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos());
-        let args = [
-            "-S",
-            &self.server.0,
-            "-f",
-            "/dev/null",
-            "new-session",
-            "-d",
-            "-s",
-            &name,
-            "-x",
-            "200",
-            "-y",
-            "50",
-            "-c",
-            &root,
-            "-e",
-            &config,
-            "-e",
-            &socket,
-            &exe,
-        ];
-        assert!(Command::new("tmux").args(args).status().unwrap().success());
-        wait_for("the workspace in a terminal", || self.clients() == before + 1);
-    }
-
-    /// Presses `keys` in the terminal opened last, as the user does.
-    fn press(&self, keys: &[&str]) {
-        let args = ["-S", &self.server.0, "send-keys"];
-        let status = Command::new("tmux").args(args).args(keys).status().unwrap();
-        assert!(status.success());
-    }
-
-    fn clients(&self) -> usize {
-        let out = Command::new("tmux")
-            .args(["-S", &self.env.server.0, "list-clients"])
-            .output()
-            .unwrap();
-        String::from_utf8_lossy(&out.stdout).lines().count()
-    }
-
-    /// Closes them all, as `q` does.
-    fn leave(&self) {
-        self.env.ctx.tmux.detach().unwrap();
-        wait_for("no terminal", || !self.env.ctx.tmux.attached());
-    }
-}
 
 fn screen(env: &Env) -> String {
     env.ctx
@@ -103,10 +40,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     let Some(env) = common::setup() else { return };
     let (env, _) = common::headless(env);
     let (store, t) = (&env.ctx.store, &env.ctx.tmux);
-    let terms = Terminals {
-        env: &env,
-        server: Server(env.dir.path().join("terminals.sock").display().to_string()),
-    };
+    let terms = Terminals::new(&env);
     let waiting = |id: u32| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
     let selected = || fs::read_to_string(selected::selected_path(store)).unwrap_or_default();
     const LAST: &str = "alt+↑ last conversation";

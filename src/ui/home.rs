@@ -2297,6 +2297,52 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_answers_only_what_was_asked_when_it_opened() {
+        let live = |id: &str| Live {
+            busy: true,
+            turn: turn(Vec::new()),
+            asks: vec![Ask {
+                id: id.into(),
+                ..bash("rm -r build")
+            }],
+            ..Live::default()
+        };
+        let enter = |h: &mut Home| {
+            let k = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+            h.key(k, Instant::now() + SEEN)
+        };
+        let (mut h, _d) = home(live("R"));
+        screen(&mut h);
+        press(&mut h, '?', KeyModifiers::NONE);
+        assert!(h.menu.is_some() && h.editor.is_empty());
+        let yes = Request::Answer {
+            id: "R".into(),
+            answer: Answer::Allow,
+        };
+        let mut other = h.known.get(&1).unwrap().live.clone();
+        assert_eq!(enter(&mut h), tell(1, yes));
+
+        // Another ask came while the menu was open.
+        let (mut h, _d) = home(live("R"));
+        screen(&mut h);
+        press(&mut h, '?', KeyModifiers::NONE);
+        other.as_mut().unwrap().asks[0].id = "S".into();
+        h.known.get_mut(&1).unwrap().live = other;
+        assert_eq!(enter(&mut h), Act::None);
+        assert!(
+            h.menu.is_none() && h.status.contains("nothing was answered"),
+            "{}",
+            h.status
+        );
+
+        // After a space or other text it is a letter.
+        press(&mut h, 'a', KeyModifiers::NONE);
+        press(&mut h, '?', KeyModifiers::NONE);
+        assert!(h.menu.is_none());
+        assert_eq!(h.editor.text(), "a?");
+    }
+
+    #[test]
     fn alt_m_switches_the_mode_which_is_always_shown() {
         let (mut h, _d) = home(Live::default());
         let foot = |h: &mut Home| screen(h).lines().last().unwrap().to_string();
