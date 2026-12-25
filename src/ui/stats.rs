@@ -8,8 +8,7 @@
 
 use crate::app::rows::Row;
 use crate::domain::clock;
-use crate::harness::usage::{Usage, tokens};
-use std::collections::BTreeMap;
+use crate::harness::usage::{Sent, Usage, tokens};
 
 /// The shown nitty's line: harness and model, context, turns, cache reads,
 /// and how long it has run or been idle. `now` in seconds since the epoch.
@@ -53,8 +52,9 @@ pub fn nitty_line(r: &Row, now: u64) -> String {
 }
 
 /// The global line: live processes against open nitties, how many of them
-/// wait for the user (left out when none does), the memory they take, the context the live sessions hold, the cache reads of `today`.
-pub fn global_line(rows: &[Row], today: &str) -> String {
+/// wait for the user (left out when none does), the memory they take, the context
+/// the live sessions hold, the cache reads of the local day of `now`.
+pub fn global_line(rows: &[Row], now: u64) -> String {
     let live = rows.iter().filter(|r| r.live).count();
     let open = rows.iter().filter(|r| r.open).count();
     let waiting = match rows.iter().filter(|r| r.waiting).count() {
@@ -68,7 +68,7 @@ pub fn global_line(rows: &[Row], today: &str) -> String {
         .filter(|u| u.window > 100)
         .map(|u| u.context)
         .sum();
-    let read: u64 = rows.iter().filter_map(|r| r.usage.as_ref()?.per_day.get(today)).sum();
+    let read: u64 = read_since(rows.iter().filter_map(|r| r.usage.as_ref()), now, 0);
     let mb = rows.iter().filter(|r| r.live).map(|r| r.memory).sum::<u64>() / 1024;
     let memory = match mb {
         0 => String::new(),
@@ -82,49 +82,78 @@ pub fn global_line(rows: &[Row], today: &str) -> String {
     )
 }
 
-/// Averages over every nitty with numbers: turns, and peak context.
-pub fn averages(rows: &[Row]) -> Option<(u32, u64)> {
-    let us: Vec<&Usage> = rows
-        .iter()
-        .filter_map(|r| r.usage.as_ref())
-        .filter(|u| u.window > 100)
-        .collect();
-    if us.is_empty() {
-        return None;
-    }
-    let n = us.len() as u64;
-    let turns = us.iter().map(|u| u64::from(u.turns)).sum::<u64>() / n;
-    let peak = us.iter().map(|u| u.peak).sum::<u64>() / n;
-    Some((turns as u32, peak))
+/// The nitties whose turns and peak are known: not those with only a percent.
+pub fn counted<'a>(all: impl IntoIterator<Item = &'a Usage>) -> Vec<&'a Usage> {
+    all.into_iter().filter(|u| u.window > 100).collect()
 }
 
-/// Cache reads per day over every nitty, the last `days` days that have any.
-pub fn per_day(rows: &[Row], days: usize) -> Vec<(String, u64)> {
-    let mut all: BTreeMap<String, u64> = BTreeMap::new();
-    for u in rows.iter().filter_map(|r| r.usage.as_ref()) {
-        for (d, n) in &u.per_day {
-            *all.entry(d.clone()).or_default() += n;
-        }
+pub fn average(of: &[u64]) -> f64 {
+    of.iter().sum::<u64>() as f64 / of.len().max(1) as f64
+}
+
+/// The middle one, or between the two in the middle.
+pub fn median(of: &[u64]) -> f64 {
+    let mut of = of.to_vec();
+    of.sort_unstable();
+    match of.len() {
+        0 => 0.0,
+        n if n % 2 == 1 => of[n / 2] as f64,
+        n => average(&of[n / 2 - 1..=n / 2]),
     }
-    let skip = all.len().saturating_sub(days);
-    all.into_iter().skip(skip).collect()
+}
+
+/// When each of the last `n` local days began, today's last.
+pub fn days(now: u64, n: u32) -> Vec<u64> {
+    (0..n).rev().map(|back| clock::day(now, back)).collect()
+}
+
+/// When each of the last `n` hours began, the one running last.
+pub fn hours(now: u64, n: u32) -> Vec<u64> {
+    let last = clock::hour(now);
+    (0..n)
+        .rev()
+        .map(|back| last.saturating_sub(u64::from(back) * 3600))
+        .collect()
+}
+
+/// What was sent from each of `starts` to the next, the last without an end.
+/// Nothing sent is an empty one, not left out.
+pub fn sent<'a>(all: impl IntoIterator<Item = &'a Usage>, starts: &[u64]) -> Vec<Sent> {
+    let mut out = vec![Sent::default(); starts.len()];
+    let Some(first) = starts.first() else { return out };
+    for (hour, n) in all.into_iter().flat_map(|u| u.hours.range(first..)) {
+        out[starts.partition_point(|s| s <= hour) - 1] += *n;
+    }
+    out
+}
+
+/// Cache reads since the local day `back` days before today's.
+pub fn read_since<'a>(all: impl IntoIterator<Item = &'a Usage>, now: u64, back: u32) -> u64 {
+    sent(all, &[clock::day(now, back)])[0].cache_read
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn usage(context: u64, turns: u32, peak: u64, day: (&str, u64)) -> Usage {
+    fn usage(context: u64, turns: u32, peak: u64, (at, read): (&str, u64)) -> Usage {
         Usage {
             context,
             window: 200_000,
             turns,
-            cache_read: day.1,
+            cache_read: read,
             model: Some("claude-opus-5-5".into()),
             first: Some("2026-12-22T10:00:00Z".into()),
             last: Some("2026-12-22T10:14:30Z".into()),
             peak,
-            per_day: [(day.0.to_string(), day.1)].into(),
+            hours: [(
+                clock::parse(at).unwrap(),
+                Sent {
+                    cache_read: read,
+                    ..Sent::default()
+                },
+            )]
+            .into(),
             ..Usage::default()
         }
     }
@@ -136,7 +165,7 @@ mod tests {
             open: true,
             harness: Some("claude".into()),
             llm: None,
-            usage: Some(usage(53_003, 12, 60_000, ("2026-12-22", 1_200_000))),
+            usage: Some(usage(53_003, 12, 60_000, ("2026-12-22T10:00:00Z", 1_200_000))),
             memory: 0,
             ..Row::default()
         };
@@ -161,18 +190,20 @@ mod tests {
     }
 
     #[test]
-    fn the_global_line_and_the_averages() {
+    fn the_global_line() {
+        // Local midnight is between the two hours of cache reads.
+        let now = clock::parse("2026-12-22T09:00:00Z").unwrap();
         let mut rows = [
             Row {
                 live: true,
                 open: true,
-                usage: Some(usage(50_000, 10, 80_000, ("2026-12-22", 1_000_000))),
+                usage: Some(usage(50_000, 10, 80_000, ("2026-12-21T23:00:00Z", 1_000_000))),
                 ..Row::default()
             },
             Row {
                 live: false,
                 open: true,
-                usage: Some(usage(30_000, 4, 40_000, ("2026-12-21", 500_000))),
+                usage: Some(usage(30_000, 4, 40_000, ("2026-12-21T22:00:00Z", 500_000))),
                 ..Row::default()
             },
             Row {
@@ -182,21 +213,53 @@ mod tests {
             },
         ];
         assert_eq!(
-            global_line(&rows, "2026-12-22"),
+            global_line(&rows, now),
             "● 1 live / 2 open · 50k held · 1.0M cache today"
         );
         rows[0].memory = 75 * 1024;
         rows[1].memory = 9 * 1024;
         assert!(
-            global_line(&rows, "2026-12-22").starts_with("● 1 live / 2 open · 75 MB · 50k held"),
+            global_line(&rows, now).starts_with("● 1 live / 2 open · 75 MB · 50k held"),
             "only the live ones"
         );
         rows[0].waiting = true;
-        assert!(global_line(&rows, "2026-12-22").starts_with("● 1 live / 2 open · ◆ 1 waiting · 75 MB"));
+        assert!(global_line(&rows, now).starts_with("● 1 live / 2 open · ◆ 1 waiting · 75 MB"));
         rows[0].memory = 1536 * 1024;
-        assert!(global_line(&rows, "2026-12-22").contains(" · 1.5 GB · "));
-        assert_eq!(averages(&rows), Some((7, 60_000)));
-        assert_eq!(per_day(&rows, 1), [("2026-12-22".to_string(), 1_000_000)]);
-        assert_eq!(per_day(&rows, 5).len(), 2);
+        assert!(global_line(&rows, now).contains(" · 1.5 GB · "));
+    }
+
+    #[test]
+    fn hours_and_days_keep_the_empty_ones() {
+        let at = |t: &str| clock::parse(t).unwrap();
+        let now = at("2026-12-22T09:30:00Z");
+        let all = [
+            usage(1, 1, 1, ("2026-12-21T23:00:00Z", 100)),
+            usage(1, 1, 1, ("2026-12-21T22:00:00Z", 20)),
+            usage(1, 1, 1, ("2026-12-19T12:00:00Z", 3)),
+            usage(1, 1, 1, ("2026-11-01T12:00:00Z", 7)),
+        ];
+        let read = |starts: &[u64]| -> Vec<u64> { sent(&all, starts).iter().map(|s| s.cache_read).collect() };
+        assert_eq!(read(&days(now, 5)), [0, 3, 0, 20, 100], "by the local midnight");
+        let h = hours(now, 24);
+        assert_eq!((h[0], h[23]), (at("2026-12-21T10:00:00Z"), at("2026-12-22T09:00:00Z")));
+        let mut want = [0; 24];
+        (want[12], want[13]) = (20, 100);
+        assert_eq!(read(&h), want);
+        assert_eq!((read_since(&all, now, 0), read_since(&all, now, 6)), (100, 123));
+        assert_eq!(sent(&all, &[]), []);
+    }
+
+    #[test]
+    fn averages_and_medians() {
+        assert_eq!((average(&[1, 2, 1, 1]), median(&[9, 1, 2])), (1.25, 2.0));
+        assert_eq!((median(&[1, 2, 30, 1]), median(&[]), average(&[])), (1.5, 0.0, 0.0));
+        let percent = Usage {
+            window: 100,
+            ..Usage::default()
+        };
+        assert_eq!(
+            counted([&percent, &usage(1, 1, 1, ("2026-12-21T23:00:00Z", 0))]).len(),
+            1
+        );
     }
 }

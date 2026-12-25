@@ -1,4 +1,5 @@
-//! Dates and times, UTC, without a date crate.
+//! Dates and times without a date crate: UTC in files, local where the user
+//! reads them.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -21,11 +22,6 @@ pub fn millis() -> u64 {
 /// Milliseconds since 1970-01-01, written as [`now_ms`] does.
 pub fn stamp_ms(ms: u64) -> String {
     format!("{}.{:03}Z", stamp(ms / 1000).trim_end_matches('Z'), ms % 1000)
-}
-
-/// Today's UTC date, `YYYY-MM-DD`.
-pub fn today() -> String {
-    civil((seconds() / 86_400) as i64)
 }
 
 /// `YYYY-MM-DDTHH:MM:SS...` (UTC) as seconds since 1970-01-01. Fractions and
@@ -63,26 +59,61 @@ pub fn lasted(secs: u64) -> String {
     }
 }
 
-/// When something ended, as the user's clock says it: `14:52`, or `23 Dec`
-/// when that was not today. Both in seconds since the epoch.
-pub fn local(secs: u64, now: u64) -> String {
-    let of = |t: u64| {
-        let t = t as libc::time_t;
-        // SAFETY: both pointers are to live values; `tm` is plain data.
-        unsafe {
-            let mut tm: libc::tm = std::mem::zeroed();
-            libc::localtime_r(&t, &mut tm);
-            tm
-        }
-    };
-    let (t, today) = (of(secs), of(now));
-    if (t.tm_year, t.tm_yday) == (today.tm_year, today.tm_yday) {
-        return format!("{:02}:{:02}", t.tm_hour, t.tm_min);
+fn zoned(t: u64) -> libc::tm {
+    let t = t as libc::time_t;
+    // SAFETY: both pointers are to live values; `tm` is plain data.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
     }
+}
+
+/// When the local hour of `t` began. Not a multiple of 3600 in every zone.
+pub fn hour(t: u64) -> u64 {
+    let tm = zoned(t);
+    t.saturating_sub((tm.tm_min * 60 + tm.tm_sec) as u64)
+}
+
+/// The local hour of the day, 0 to 23.
+pub fn hour_of_day(t: u64) -> u32 {
+    zoned(t).tm_hour as u32
+}
+
+/// When the local day `back` days before that of `t` began: a day of 23 or
+/// 25 hours counts as one.
+pub fn day(t: u64, back: u32) -> u64 {
+    let mut tm = zoned(t);
+    (tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_isdst) = (0, 0, 0, -1);
+    tm.tm_mday -= back as i32;
+    // SAFETY: `tm` is a live value; mktime only reads and normalizes it.
+    u64::try_from(unsafe { libc::mktime(&mut tm) }).unwrap_or(0)
+}
+
+/// `23 Dec`, by the user's clock.
+pub fn date(t: u64) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
+    let t = zoned(t);
     format!("{} {}", t.tm_mday, MONTHS[t.tm_mon.clamp(0, 11) as usize])
+}
+
+/// `14:52`, by the user's clock.
+pub fn time(t: u64) -> String {
+    let t = zoned(t);
+    format!("{:02}:{:02}", t.tm_hour, t.tm_min)
+}
+
+/// When something ended, as the user's clock says it: `14:52`, or `23 Dec`
+/// when that was not today. Both in seconds since the epoch.
+pub fn local(secs: u64, now: u64) -> String {
+    let (t, today) = (zoned(secs), zoned(now));
+    if (t.tm_year, t.tm_yday) == (today.tm_year, today.tm_yday) {
+        time(secs)
+    } else {
+        date(secs)
+    }
 }
 
 pub fn seconds() -> u64 {
@@ -140,6 +171,21 @@ mod tests {
             "{}",
             local(t - 2 * 86_400, t)
         );
+    }
+
+    /// The tests' zone is that of `tests/common/environment.rs`.
+    #[test]
+    fn local_hours_and_days() {
+        let at = |t: &str| parse(t).unwrap();
+        let t = at("2026-12-22T23:40:10Z");
+        assert_eq!(hour(t), at("2026-12-22T23:00:00Z"));
+        assert_eq!((hour_of_day(t), time(t), date(t)), (0, "00:40".into(), "23 Dec".into()));
+        assert_eq!(day(t, 0), at("2026-12-22T23:00:00Z"));
+        assert_eq!(day(t, 23), at("2026-11-29T23:00:00Z"), "over the month's start");
+        // Summer time ended on 25 October: that day had 25 hours.
+        let t = at("2026-10-26T12:00:00Z");
+        assert_eq!(day(t, 0), at("2026-10-25T23:00:00Z"));
+        assert_eq!(day(t, 1), at("2026-10-24T22:00:00Z"));
     }
 
     #[test]
