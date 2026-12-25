@@ -3101,7 +3101,7 @@ mod tests {
     fn the_map_is_a_band_above_the_timeline() {
         let (mut h, d) = talk(Live::default());
         h.remap();
-        let both = KeyModifiers::ALT;
+        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
         assert_eq!(
             (
                 press(&mut h, 'M', both),
