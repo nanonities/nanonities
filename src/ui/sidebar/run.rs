@@ -2,8 +2,8 @@
 
 use super::draw::draw;
 use super::input::Action;
-use super::perform::{ids_of, perform};
-use super::{App, foot};
+use super::perform::{ids_of, perform, place, select_main, stay_key};
+use super::{App, Place, foot};
 use crate::app::closing;
 use crate::app::ctx::Ctx;
 use crate::app::feedback;
@@ -22,8 +22,9 @@ use crate::domain::config::Settings;
 use crate::domain::nitty::NittyId;
 use crate::store::selected;
 use crate::ui::band;
+use crate::ui::keys::{Bar, Fresh, asked};
 use anyhow::Result;
-use ratatui::crossterm::event;
+use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::execute;
 use std::time::{Duration, Instant};
 
@@ -114,6 +115,8 @@ struct Pane<'a> {
     opened: Instant,
     /// The start of `n8s` this pane goes on with.
     last_start: Option<u64>,
+    fresh: Fresh,
+    bar: Bar,
 }
 
 impl<'a> Pane<'a> {
@@ -140,19 +143,43 @@ impl<'a> Pane<'a> {
             selected: None,
             opened: Instant::now(),
             last_start: None,
+            fresh: Fresh::default(),
+            bar: Bar::default(),
         }
     }
 
     fn run(mut self, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
         loop {
+            self.shortcuts();
             self.start_over();
             if self.loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
                 self.reread();
             }
+            self.app.stops(&self.rows, Instant::now());
+            self.bar.show(self.ctx, &self.app.tips());
             self.sample();
             terminal.draw(|f| draw(f, &mut self.app, &self.rows, &self.project))?;
             self.select();
             self.input()?;
+        }
+    }
+
+    /// The shortcuts as configured now.
+    fn shortcuts(&mut self) {
+        if let Some(wrong) = self.fresh.read(self.ctx) {
+            self.app.status = wrong;
+        }
+        if self.app.keys != self.fresh.keys {
+            self.app.keys = self.fresh.keys.clone();
+        }
+    }
+
+    /// Asks tmux whether this pane has the keyboard: a window that lost it
+    /// says the same as a pane that did.
+    fn focus(&mut self) {
+        let ctx = self.ctx;
+        if let Ok(on) = ctx.tmux.this_pane_active() {
+            self.app.focus(on, || place(ctx).ok().flatten());
         }
     }
 
@@ -189,9 +216,7 @@ impl<'a> Pane<'a> {
         if let Err(e) = publish(ctx, &self.rows, &mut self.sent) {
             self.app.status = format!("{e:#}");
         }
-        if let Ok(on) = ctx.tmux.this_pane_active() {
-            self.app.focused = on;
-        }
+        self.focus();
         self.loaded = Some(Instant::now());
         self.app.settle(&self.rows);
         self.say_what_waits();
@@ -210,18 +235,20 @@ impl<'a> Pane<'a> {
     /// unless something else is.
     fn say_what_waits(&mut self) {
         let store = &self.ctx.store;
+        let new_waits = shift::new_waits(store);
+        let ids = shift::waiting_ids(store).unwrap_or_default();
+        self.app.waits = new_waits || !ids.is_empty();
         if !self.app.status.is_empty() {
             return;
         }
-        if shift::new_waits(store) {
-            self.app.status = "New prompt: a chat per subject; alt+shift+s keeps one.".into();
-        } else if let Ok(ids) = shift::waiting_ids(store)
-            && let Some((id, budget)) = ids.first()
-        {
+        let key = stay_key(&self.app.keys);
+        if new_waits {
+            self.app.status = format!("New prompt: a chat per subject; {key} keeps one.");
+        } else if let Some((id, budget)) = ids.first() {
             self.app.status = if *budget {
-                format!("{id}: over budget, handoff first; alt+shift+s stays here.")
+                format!("{id}: over budget, handoff first; {key} stays here.")
             } else {
-                format!("{id}: new subject; alt+shift+s stays here.")
+                format!("{id}: new subject; {key} stays here.")
             };
         }
     }
@@ -255,22 +282,51 @@ impl<'a> Pane<'a> {
         let wait = self.sampler.due(&self.watched);
         if event::poll(wait.clamp(Duration::from_millis(10), FRAME))? {
             let e = event::read()?;
-            right = self.app.maybe_from_right(&e);
+            right = matches!(&e, Event::Key(k) if asked(&self.app.keys, k, true).is_some_and(|a| a.sign));
+            if right {
+                self.look_right();
+            }
+            if matches!(e, Event::FocusGained | Event::FocusLost) {
+                self.focus();
+            }
             action = self.app.event(e, &self.rows, Instant::now());
         }
+        // The answer to what was typed for the right side is told there too.
+        let give_back = std::mem::take(&mut self.app.give_back);
+        right |= give_back;
         // A close tells it itself.
         right &= !matches!(action, Action::Close(_));
         if action == Action::None {
+            if give_back {
+                let _ = select_main(self.ctx);
+            }
             self.report(right);
             self.start_due();
         } else {
-            if let Err(e) = perform(self.ctx, &mut self.app, action) {
+            if let Err(e) = perform(self.ctx, &mut self.app, action, &self.rows) {
                 self.app.status = format!("{e:#}");
+            }
+            if give_back {
+                let _ = select_main(self.ctx);
             }
             self.report(right);
             self.loaded = None;
         }
         Ok(())
+    }
+
+    /// What the right side shows may have changed since the last reread.
+    fn look_right(&mut self) {
+        let Ok(at) = place(self.ctx) else { return };
+        if let Some(Place::Chat(id)) = at
+            && !self.rows.iter().any(|r| r.id == id)
+            && let Ok(all) = gather(self.ctx)
+        {
+            self.rows = all;
+        }
+        for r in &mut self.rows {
+            r.shown = at == Some(Place::Chat(r.id));
+        }
     }
 
     fn report(&self, right: bool) {

@@ -261,6 +261,12 @@ const PROJECT_CONFIG: &str = "\
 # harness = \"pi\"                 # pi | claude
 # llm = \"anthropic/claude-sonnet-5-6\"
 # focus_key = \"M-s\"            # moves between the sidebar and the session
+# [keys]                        # n8s's own keys, as tmux names them; empty: none
+# find = \"C-k\"                 # pane up down back forward waiting find new close continue
+#                              # harness screen move rename stay yes no yes_chat yes_all
+#                              # yes_kind auto_off option view list mode map menu quit
+# [screen_keys]                 # those that work on a harness's own screen too
+# new = \"M-N\"                  # left right up down new close continue harness stay screen scroll
 # [commands]
 # pi = \"pi\"
 # [claude]                      # what a claude chat starts without

@@ -23,7 +23,7 @@ the network marks and the memory figures need Linux.
 - **A new subject opens a new chat.** Each line you write is compared with the
   chat's recent lines by a small embedding model on your machine. When the
   subject looks new, the line waits for a second and then opens a chat of its
-  own; `Alt+Shift+s` keeps it where you are.
+  own; `Esc` keeps it where you are.
 - **A budget for the context.** Over 100k tokens, the session writes a handoff
   and the work goes on in a new chat that starts from it.
 - **Returns.** A closed chat leaves a short text: what was decided, which files
@@ -56,15 +56,24 @@ which git ignores. Write your first line; it becomes the first chat.
 
 | Key | |
 | --- | --- |
-| `Alt+s` | move between the sidebar and the chat |
-| `Alt+Shift+↑` `Alt+Shift+↓` | previous, next chat |
-| `Alt+Shift+n` | new prompt |
-| `Alt+Shift+s` | stay in this chat |
-| `Alt+Shift+x` | close the chat |
-| `Alt+Shift+c` | continue a closed chat in a new one |
+| `Tab` | the other pane: the chats on the left, the input on the right |
+| `Alt+↑` `Alt+↓` | the chat above, below |
+| `Alt+←` `Alt+→` | back and forward through the chats you visited |
+| `Alt+w` | the next chat that waits for you |
+| `Ctrl+k` | find a chat; on the left, just type |
+| `Ctrl+n` | new chat |
+| `Alt+x` | close the chat |
+| `Alt+c` | continue a closed chat in a new one |
+| `Esc` | keep a line in this chat while it is being moved; interrupt a turn; go back |
+| `?` | on the left or in an empty input: a menu of everything, with its keys |
 
-The bar at the bottom shows the other keys. The same actions exist as commands,
-for scripts: see `n8s --help`.
+Everything is in the `?` menu, so a key that your terminal takes for itself
+costs nothing. On a harness's own screen the keys above go to the harness; there
+`Alt+s` changes pane, and `Alt+Shift` with an arrow, `n`, `x`, `c`, `s` (stay) or
+`r` (back to n8s's timeline) works.
+
+The bar at the bottom shows the keys useful at the moment. The same actions
+exist as commands, for scripts: see `n8s --help`.
 
 ## Configure
 
@@ -81,9 +90,18 @@ cut = 100000         # 0 turns the cut off
 
 [shift]
 same_above = 0.35    # higher opens new chats more often
+
+[keys]               # as tmux names them; "" for no key
+find = "M-f"         # Alt+f instead of Ctrl+k
+
+[screen_keys]        # those that work on a harness's own screen
+new = "M-Q"          # Alt+Shift+q instead of Alt+Shift+n
 ```
 
-The other keys are described in [`src/domain/config.rs`](src/domain/config.rs).
+The names for `[keys]` and `[screen_keys]` are in
+[`src/domain/keys.rs`](src/domain/keys.rs).
+
+The other settings are described in [`src/domain/config.rs`](src/domain/config.rs).
 
 ## Contribute
 

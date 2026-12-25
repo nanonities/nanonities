@@ -11,6 +11,7 @@ use crate::app::launch::{Opened, prepare, window_name};
 use crate::app::target::{Target, set_target, target};
 use crate::app::tmux::{self, ID, ROLE, STATE, Workspace};
 use crate::domain::config::{self, Layer};
+use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::store::flow::Flows;
@@ -19,7 +20,9 @@ use anyhow::{Result, bail};
 /// Creates or repairs the project's workspace window.
 pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
     let settings = config::resolve([ctx.global.clone(), ctx.project()?]);
-    let conf = tmux::CONF.replace("@FOCUS@", &settings.focus_key);
+    // Wrong keys must not keep a chat from opening; `start` refuses them.
+    let keys = ctx.keys().unwrap_or_default();
+    let conf = keys.fill(&tmux::CONF.replace("@FOCUS@", &settings.focus_key));
     let path = ctx.store.dir().join("tmux.conf");
     let ws = ctx.tmux.ensure_workspace(
         &ctx.store.root,
@@ -38,6 +41,7 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
 /// starts empty, unless `start` is `last`, or another terminal shows it
 /// already.
 pub fn start(ctx: &Ctx) -> Result<()> {
+    ctx.keys()?;
     let settings = ctx.launch_settings()?;
     let again = !ctx.tmux.attached();
     let empty = settings.headless && settings.start == config::Start::Empty && again;
@@ -124,7 +128,7 @@ pub fn compose(ctx: &Ctx, other: bool) -> Result<()> {
     if ctx.tmux.panes()?.iter().any(|p| p.id == ws.main && p.role == "blank") {
         ctx.tmux.select(&ws.main)?;
         return if other {
-            ctx.tmux.keys(&ws.main, &["M-H"])
+            ctx.tmux.sign(&ws.main, Verb::Harness, 0)
         } else {
             Ok(())
         };

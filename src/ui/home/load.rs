@@ -3,6 +3,7 @@
 use super::Home;
 use super::known::{ChatSnapshot, Host, overlay};
 use crate::app::ctx::Ctx;
+use crate::app::shift;
 use crate::app::target::{self, Target};
 use crate::domain::activity::Phase;
 use crate::domain::nitty::{ASKING, Nitty, NittyId, State, WAITING};
@@ -98,6 +99,8 @@ impl Home {
             .collect();
         self.app.visible = target::started(&ctx.store).map(|s| self.since(&s));
         self.remap();
+        self.new_waits = shift::new_waits(&ctx.store);
+        self.held = shift::waiting_ids(&ctx.store)?.iter().map(|w| w.0).collect();
         self.poll(true);
         Ok(())
     }

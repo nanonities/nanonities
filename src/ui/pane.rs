@@ -9,12 +9,14 @@
 
 use crate::app::ctx::Ctx;
 use crate::app::launch;
-use crate::app::tmux::STATE;
+use crate::app::tmux::{KEYS, STATE};
 use crate::domain::config::Layer;
+use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State};
 use crate::domain::prompt;
 use crate::harness::Spec;
+use crate::ui::keys::{Bar, Fresh, asked, pass, tip};
 use anyhow::Result;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, EnableBracketedPaste, Event, KeyCode, KeyEventKind, KeyModifiers,
@@ -39,6 +41,10 @@ pub fn run(ctx: &Ctx, id: Option<NittyId>, other: bool, argv: Vec<String>) -> Re
     loop {
         if let Some(spec) = next.take() {
             set_state("running");
+            // On its own screen the bar has the keys that work there.
+            if let Some(p) = &me {
+                let _ = ctx.tmux.set(p, KEYS, "");
+            }
             let status = Command::new(&spec.argv[0])
                 .args(&spec.argv[1..])
                 .envs(spec.env)
@@ -67,7 +73,7 @@ pub fn run(ctx: &Ctx, id: Option<NittyId>, other: bool, argv: Vec<String>) -> Re
         let n = ctx.store.get(id)?;
         set_state(if n.state() == State::Open { "ended" } else { "card" });
         println!("\r\n\x1b[2m{}\x1b[0m", hint(n.state()));
-        let line = prompt()?;
+        let line = prompt(ctx)?;
         match crate::app::feedback::taken(ctx, Some(id), &line) {
             Ok(false) => {}
             Ok(true) => continue,
@@ -118,14 +124,30 @@ fn hint(state: State) -> &'static str {
 }
 
 /// One line, read in raw mode, so that ctrl+c cannot end the pane.
-fn prompt() -> Result<String> {
+fn prompt(ctx: &Ctx) -> Result<String> {
     terminal::enable_raw_mode()?;
     let _ = execute!(stdout(), EnableBracketedPaste);
     let mut line = String::new();
+    let mut fresh = Fresh::default();
+    let _ = fresh.read(ctx);
+    let tips = [
+        (Verb::Pane, "left pane"),
+        (Verb::New, "new"),
+        (Verb::Find, "find"),
+        (Verb::Close, "close"),
+        (Verb::Menu, "all keys"),
+    ];
+    let tips: Vec<String> = tips.iter().filter_map(|(v, what)| tip(&fresh.keys, *v, what)).collect();
+    Bar::default().show(ctx, &tips);
     let result = (|| -> Result<String> {
         draw(&line);
         loop {
             match event::read()? {
+                Event::Key(k) if let Some(a) = asked(&fresh.keys, &k, !line.is_empty()) => {
+                    // An error must not end the pane.
+                    let _ = pass(ctx, a.verb, a.i);
+                    let _ = fresh.read(ctx);
+                }
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
                     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                     match k.code {

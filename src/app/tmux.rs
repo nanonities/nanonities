@@ -8,13 +8,15 @@
 //! and, for a nitty, `@n8s_state` (running, ended, card). Which nitties are
 //! live is read from tmux each time, never stored.
 
+use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-/// The settings n8s gives its server; `@FOCUS@` is the focus key.
+/// The settings n8s gives its server; `@FOCUS@` is the focus key, and
+/// `Keys::fill` replaces the rest.
 pub const CONF: &str = include_str!("tmux.conf");
 /// The name of n8s's own server, as in `tmux -L n8s`.
 pub const SERVER: &str = "n8s";
@@ -35,6 +37,9 @@ pub const BUILD: &str = "@n8s_build";
 /// The shown nitty's line on the status bar: a pane option, so it moves
 /// with the pane.
 pub const STATS: &str = "@n8s_stats";
+/// The keys that are useful now in one of n8s's own panes, for the key bar; a
+/// harness's own screen has none, and the bar shows the alt+shift keys.
+pub const KEYS: &str = "@n8s_keys";
 /// The global line on the status bar: a session option.
 pub const GLOBAL: &str = "@n8s_global";
 
@@ -654,6 +659,20 @@ impl Tmux {
     pub fn paste(&self, pane: &str, text: &str) -> Result<()> {
         self.run(&["set-buffer", "-b", "n8s", "--", text])?;
         self.run(&["paste-buffer", "-p", "-d", "-b", "n8s", "-t", pane])
+            .map(drop)
+    }
+
+    /// Asks n8s's own pane for `verb`; `i` is the answer of [`Verb::Option`].
+    pub fn sign(&self, pane: &str, verb: Verb, i: usize) -> Result<()> {
+        self.literal(pane, &verb.sign_of(i).to_string())
+    }
+
+    /// For a second, esc does nothing: one pressed twice to leave the left
+    /// pane would interrupt the turn of the chat it goes back to. In tmux, so
+    /// that it holds for a harness's own screen too.
+    pub fn hold_esc(&self) -> Result<()> {
+        self.run(&["bind-key", "-n", "Escape", "run-shell", "-b", "true"])?;
+        self.run(&["run-shell", "-b", "-d", "1", "-C", "unbind-key -qn Escape"])
             .map(drop)
     }
 

@@ -7,6 +7,7 @@ use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::nitty::NittyId;
 use crate::store::selected::selected_path;
+use crate::ui::keys::{asked, pass};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, MouseButton, MouseEventKind};
 use ratatui::crossterm::execute;
@@ -65,6 +66,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             wait = Duration::ZERO;
             // tmux may refuse, for a pane that just went away.
             match event::read()? {
+                Event::Key(k) if let Some(a) = asked(&ctx.keys().unwrap_or_default(), &k, false) => {
+                    let _ = pass(ctx, a.verb, a.i);
+                }
                 Event::Key(k) => match app.key(k) {
                     Action::None => {}
                     Action::Main => drop(to_main(ctx, |_| Ok(()))),
