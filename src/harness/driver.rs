@@ -1,6 +1,7 @@
 //! What n8s and a harness it drives without a terminal say to each other; each
 //! harness has its own driver (`drive_claude.rs`, `drive_pi.rs`).
 
+use crate::domain::limit::UsageLimit;
 use crate::domain::clock::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,8 @@ pub enum Event {
         /// The user cut it.
         interrupted: bool,
         error: Option<String>,
+        /// The usage limit it failed on.
+        limit: Option<UsageLimit>,
     },
 }
 

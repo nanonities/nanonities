@@ -16,6 +16,7 @@
 use crate::domain::clock::Timestamp;
 use crate::domain::config;
 use crate::domain::entry::Entry;
+use crate::domain::limit::Hit;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, RESUMED, WAITING};
 use crate::harness::Harness;
@@ -49,6 +50,8 @@ const TICK: Duration = Duration::from_millis(50);
 /// starts a turn of its own a few milliseconds later, and until then the chat
 /// must not look finished.
 const WAKES: Duration = Duration::from_secs(1);
+/// How long the transcript is read for the limit a turn failed on.
+const LATE: Duration = Duration::from_secs(2);
 /// How long a harness told to stop may take before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -120,6 +123,9 @@ pub struct Live {
     pub queue: VecDeque<String>,
     /// Told to the user: a refused line, an error, why the session ended.
     pub note: String,
+    /// The usage limit its last turn failed on, until the next line is sent.
+    #[serde(default)]
+    pub limit: Option<Hit>,
     /// How much of the inbox was read, in bytes.
     pub read: u64,
 }
@@ -184,6 +190,8 @@ struct Session {
     writing: bool,
     /// What the `waiting` mark becomes: its content, or none to remove it.
     mark: Option<Option<&'static str>>,
+    /// When a turn failed without saying on what limit.
+    failed: Option<Instant>,
 }
 
 impl Session {
@@ -198,6 +206,7 @@ impl Session {
             jobless: None,
             writing: false,
             mark: None,
+            failed: None,
         }
     }
 
@@ -210,6 +219,8 @@ impl Session {
                 continue;
             }
             self.live.note.clear();
+            self.live.limit = None;
+            self.failed = None;
             self.begin();
             self.live.turn = Some(LiveTurn {
                 at: Some(Timestamp::now()),
@@ -341,11 +352,20 @@ impl Session {
                 self.live.jobs = jobs;
             }
             Event::Unasked(id) => self.live.asks.retain(|a| a.id != id),
-            Event::Ended { interrupted, error } => {
+            Event::Ended {
+                interrupted,
+                error,
+                limit,
+            } => {
                 self.over();
                 self.writing = false;
                 if let Some(e) = error {
                     self.live.note = e;
+                    self.live.limit = limit.map(|limit| Hit {
+                        limit,
+                        at: Timestamp::now(),
+                    });
+                    self.failed = limit.is_none().then(Instant::now);
                 }
                 // A cut turn waits for the user too, but it did not end.
                 self.mark = Some(Some(if interrupted { RESUMED } else { "" }));
@@ -430,6 +450,30 @@ pub fn has_jobs(n: &Nitty) -> bool {
     driven(n) && !Live::load(n).jobs.is_empty()
 }
 
+/// The end of a file, as text.
+fn tail(path: &Path, max: u64) -> Option<String> {
+    let mut f = fs::File::open(path).ok()?;
+    let from = f.metadata().ok()?.len().saturating_sub(max);
+    f.seek(SeekFrom::Start(from)).ok()?;
+    let mut all = Vec::new();
+    f.read_to_end(&mut all).ok()?;
+    Some(String::from_utf8_lossy(&all).into_owned())
+}
+
+/// The limit a failed turn hit, from claude's transcript, which gets the
+/// failed message a moment after the stream; looked for during [`LATE`].
+fn late_limit(s: &mut Session, transcript: Option<&Path>) {
+    let Some(at) = s.failed else { return };
+    let since = s.live.turn.as_ref().and_then(|t| t.at);
+    let end = transcript.and_then(|p| tail(p, 64 * 1024));
+    if let (Some(end), Some(since)) = (end, since) {
+        s.live.limit = crate::harness::drive_claude::last_limit(&end, since);
+    }
+    if s.live.limit.is_some() || at.elapsed() > LATE {
+        s.failed = None;
+    }
+}
+
 fn spawn(argv: &[String]) -> Result<Child> {
     let mut c = Command::new(&argv[0]);
     c.args(&argv[1..])
@@ -512,6 +556,12 @@ pub fn run(
         let mode = permission_mode()?.filter(|m| s.live.gated || m != config::AUTO);
         crate::harness::drive_claude::set_mode(&mut argv, mode.as_deref());
     }
+    let transcript = n
+        .session()
+        .filter(|_| harness == Harness::Claude)
+        .and_then(|se| crate::harness::thread::claude_transcript(&store.root, &se.id));
+    // A session resumed with nothing to do is still stopped.
+    s.live.limit = Live::load(&n).limit;
     println!("chat {id} runs headless: its conversation is in the timeline.");
     let mut child = match spawn(&argv) {
         Ok(c) => c,
@@ -561,6 +611,7 @@ pub fn run(
             break 'run;
         }
         s.settle(Instant::now());
+        late_limit(&mut s, transcript.as_deref());
         let back = s.approved();
         send(&mut to, back);
         let next = s.next();
@@ -681,6 +732,7 @@ mod tests {
                 (_, word) => Event::Ended {
                     interrupted: !word.is_empty(),
                     error: None,
+                    limit: None,
                 },
             };
             (vec![e], Vec::new())
