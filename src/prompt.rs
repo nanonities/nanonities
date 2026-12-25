@@ -1,28 +1,7 @@
 //! A chat's prompt: what the user wrote to start it, and how it wraps.
-//! Also the file where the sidebar writes the selected chat's id.
 
 use crate::nitty::Nitty;
-use crate::store::Store;
-use anyhow::Result;
-use std::fs;
-use std::path::PathBuf;
-
-/// The selected nitty's id, under `.nanonities/`.
-pub const SELECTED: &str = "selected";
-
-pub fn selected_path(store: &Store) -> PathBuf {
-    store.dir().join(SELECTED)
-}
-
-/// Tells the other panes which nitty is selected; writes only a change.
-pub fn select(store: &Store, id: Option<u32>) -> Result<()> {
-    let text = id.map(|i| i.to_string()).unwrap_or_default();
-    let path = selected_path(store);
-    if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-        fs::write(&path, text)?;
-    }
-    Ok(())
-}
+use std::path::Path;
 
 /// In the seed of a chat that takes over after a handoff: the user's line
 /// follows.
@@ -59,9 +38,26 @@ pub fn prompt_of(n: &Nitty) -> &str {
     &n.seed
 }
 
+/// How the prompt n8s typed on close used to start, before it collected the
+/// return itself. The timeline still finds it in older transcripts.
+pub const CLOSING_PREFIX: &str = "Close this nitty:";
+
+/// How the budget prompt starts. The subject shift never cuts it.
+pub const HANDOFF_PREFIX: &str = "Hand this nitty off:";
+
+/// What n8s types into a session whose context is over budget. Not a
+/// return: a handoff is for whoever goes on, not for a finished chat.
+pub fn handoff_prompt(handoff_path: &Path) -> String {
+    format!(
+        "{HANDOFF_PREFIX} its context is over budget. Write a handoff to {}, at most 30 lines, for a reader who never saw this session: the files changed, what failed, what to do next, and the decisions made. Then stop: the work goes on in a new nitty.",
+        handoff_path.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Store;
 
     #[test]
     fn the_prompt_is_the_users_line() {

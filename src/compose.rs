@@ -4,8 +4,8 @@
 //! typed and shows it here instead. Showing a chat ends this pane, so the
 //! text is kept in `.nanonities/draft` until it is sent.
 
-use crate::prompt;
 use crate::run::{self, Ctx};
+use crate::selected;
 use crate::store::Store;
 use crate::text;
 use anyhow::Result;
@@ -236,7 +236,7 @@ fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
 
 /// Shows the chat selected in the sidebar, if there is one.
 fn leave(ctx: &Ctx) -> Result<()> {
-    let id = fs::read_to_string(prompt::selected_path(&ctx.store))
+    let id = fs::read_to_string(selected::selected_path(&ctx.store))
         .ok()
         .and_then(|s| s.trim().parse().ok());
     match id {

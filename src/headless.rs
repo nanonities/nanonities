@@ -13,9 +13,11 @@ use crate::classify::Verdict;
 use crate::config::Layer;
 pub use crate::drive::driven;
 use crate::drive::{self, INBOX, LIVE, Live, Request};
+use crate::driver;
 use crate::entry::Entry;
 use crate::flow::Flows;
 use crate::harness::Harness;
+use crate::held;
 use crate::nitty::{Nitty, State, WAITING};
 use crate::run::{self, Ctx, Opened};
 use crate::shift;
@@ -94,7 +96,7 @@ pub fn started(store: &Store) -> Option<Start> {
 /// finds the new prompt there.
 pub fn begin(store: &Store) -> Result<()> {
     set_target(store, Target::New { other: false })?;
-    crate::prompt::select(store, None)?;
+    crate::selected::select(store, None)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
@@ -162,7 +164,7 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
         return Ok((Opened::Live, p.id));
     }
     // A slash command goes alone: nothing is added to it.
-    let alone = message.filter(|m| n.meta.state != State::Proposed && drive::command(m).is_some());
+    let alone = message.filter(|m| n.meta.state != State::Proposed && driver::command(m).is_some());
     let known = thread::path_of(&ctx.store.root, &n).is_some_and(|p| p.is_file());
     let (opened, mut spec) = run::prepare(ctx, id, cli, message.filter(|_| alone.is_none()))?;
     let n = ctx.store.get(id)?;
@@ -238,7 +240,7 @@ pub fn line(ctx: &Ctx, n: &Nitty, text: &str) -> Result<bool> {
     if !driven(n) {
         return Ok(false);
     }
-    shift::through(&ctx.store, n.id, text)?;
+    held::through(&ctx.store, n.id, text)?;
     drive::request(&n.dir, &Request::Line(text.trim().to_string()))?;
     Ok(true)
 }
@@ -518,7 +520,7 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
         ctx.tmux.paste(&pane, text)?;
         return Ok(Sent::Screen(id));
     }
-    if n.meta.state != State::Proposed && drive::command(text).is_none() {
+    if n.meta.state != State::Proposed && driver::command(text).is_none() {
         if shift::waiting(&ctx.store, id) {
             bail!("the line before this one still waits for its new chat");
         }

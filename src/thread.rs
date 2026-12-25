@@ -161,7 +161,7 @@ pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     let session = n.meta.session.as_deref()?;
     match n.meta.harness.as_deref()? {
-        "claude" => crate::usage::claude_transcript(&root, session),
+        "claude" => crate::thread::claude_transcript(&root, session),
         "pi" => pi_transcript(&root, session),
         _ => None,
     }
@@ -231,6 +231,53 @@ pub fn of(root: &Path, n: &Nitty) -> Vec<Entry> {
     entries
 }
 
+/// The user's own lines in a claude transcript (JSONL), oldest first:
+/// not tool results, not meta entries, not slash commands, not subagents.
+pub fn claude_user_lines(transcript: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in transcript.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if v["type"] != "user" || v["isMeta"] == true || v["isSidechain"] == true || v["isCompactSummary"] == true {
+            continue;
+        }
+        let content = &v["message"]["content"];
+        let text = match content {
+            serde_json::Value::String(s) => s.clone(),
+            serde_json::Value::Array(blocks) => blocks
+                .iter()
+                .filter(|b| b["type"] == "text")
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => continue,
+        };
+        let t = text.trim();
+        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::entry::from_agent(t)
+        {
+            continue;
+        }
+        out.push(t.to_string());
+    }
+    out
+}
+
+/// Where claude keeps a session's transcript: `<config>/projects/<cwd with
+/// every other character than a letter or digit as '-'>/<session>.jsonl`.
+pub fn claude_transcript(cwd: &Path, session: &str) -> Option<PathBuf> {
+    let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
+        Some(d) => PathBuf::from(d),
+        None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
+    };
+    let folder: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    Some(config.join("projects").join(folder).join(format!("{session}.jsonl")))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,5 +343,11 @@ mod tests {
                 Entry::Assistant("Fixed.".into()),
             ]
         );
+    }
+
+    #[test]
+    fn the_transcript_folder_is_the_cwd_with_dashes() {
+        let p = claude_transcript(Path::new("/home/v/my.proj_x"), "S").unwrap();
+        assert!(p.ends_with("projects/-home-v-my-proj-x/S.jsonl"), "{}", p.display());
     }
 }

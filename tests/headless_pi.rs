@@ -7,9 +7,9 @@ use common::{Env, args, lines, wait_for};
 use nanonities::drive;
 use nanonities::entry;
 use nanonities::headless;
+use nanonities::held;
 use nanonities::nitty::{State, WAITING};
 use nanonities::run;
-use nanonities::shift;
 use nanonities::thread;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -283,7 +283,7 @@ fn pi_chats_run_headless_too() {
     assert!(headless::driven(&store.get(3).unwrap()));
 
     // Left idle, its process ends; the next line resumes it.
-    assert!(!file(1, shift::PASS).exists());
+    assert!(!file(1, held::PASS).exists());
     let limits = nanonities::config::IdleLimits {
         after: 60.0,
         cap: 0,

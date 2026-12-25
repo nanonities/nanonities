@@ -218,7 +218,7 @@ fn the_sidebar_drives_the_workspace() {
     });
     run::show(ctx, 2, true).unwrap();
     wait_for("the sidebar on 2", || {
-        std::fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap() == "2"
+        std::fs::read_to_string(nanonities::selected::selected_path(store)).unwrap() == "2"
     });
 
     // Alt+Shift+n, as tmux forwards it; esc goes back to the chat

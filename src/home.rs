@@ -26,15 +26,16 @@
 use crate::approve;
 use crate::compose::{self, Action, Editor};
 use crate::config;
-use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
+use crate::drive::{self, LIVE, Live, Request};
+use crate::driver::{self, Answer, Ask};
 use crate::entry::Entry;
 use crate::flow::Flows;
 use crate::headless::{self, CONFIRM, Sent, Target, Told};
+use crate::held::WAIT;
 use crate::map::{self, Map};
 use crate::mode;
 use crate::nitty::{ASKING, Nitty, State, WAITING};
 use crate::run::{self, Ctx};
-use crate::shift::WAIT;
 use crate::store::Store;
 use crate::text::{columns, visible, whole, wrap};
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader};
@@ -302,7 +303,7 @@ impl Known {
 fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
     let mut turns = base.as_ref().clone();
     // A turn n8s asked for is not the user's: the transcript has it, folded.
-    let own = |t: &&drive::LiveTurn| !t.prompt.trim_start().starts_with(crate::harness::HANDOFF_PREFIX);
+    let own = |t: &&drive::LiveTurn| !t.prompt.trim_start().starts_with(crate::prompt::HANDOFF_PREFIX);
     if let Some(t) = live.turn.as_ref().filter(own) {
         // No transcript yet: the seed alone stands for the first turn.
         if let [only] = &turns[..]
@@ -828,7 +829,7 @@ impl Home {
     }
 
     /// The question on screen, of an ask that has some.
-    fn question(&self) -> Option<&drive::Question> {
+    fn question(&self) -> Option<&driver::Question> {
         self.ask()?.1.questions.get(self.asked.as_ref()?.2.len())
     }
 
@@ -1294,7 +1295,7 @@ impl Home {
         }
         let k = self.chat()?;
         if k.doing() == Doing::Background {
-            let (name, more, time) = drive::jobs_say(&k.live.as_ref()?.jobs, (millis / 1000) as u64)?;
+            let (name, more, time) = driver::jobs_say(&k.live.as_ref()?.jobs, (millis / 1000) as u64)?;
             return Some(progress(
                 &format!("In background: {}{more}", one_line(&name, JOB, "")),
                 &format!("· {time}"),
@@ -1781,7 +1782,7 @@ mod tests {
 
     #[test]
     fn background_jobs_have_a_moving_line_and_come_after_asks_and_turns() {
-        let job = |name: &str, since| drive::Job {
+        let job = |name: &str, since| driver::Job {
             name: name.into(),
             since,
         };
@@ -1890,7 +1891,7 @@ mod tests {
         assert_eq!(shape(vec![t("T1", 2), t("T6", 1)], 3), [2, 3]);
         assert_eq!(shape(vec![t("T1", 2), t("T6", 4)], 3), [2, 4]);
         let mut asked = live(3);
-        asked.turn.as_mut().unwrap().prompt = crate::harness::handoff_prompt(std::path::Path::new("/h"));
+        asked.turn.as_mut().unwrap().prompt = crate::prompt::handoff_prompt(std::path::Path::new("/h"));
         assert_eq!(
             overlay(n, &Rc::new(vec![t("T1", 2)]), &asked).len(),
             1,
@@ -2092,7 +2093,7 @@ mod tests {
 
     #[test]
     fn questions_are_answered_one_after_the_other() {
-        let q = |t: &str| drive::Question {
+        let q = |t: &str| driver::Question {
             text: t.into(),
             options: vec![("Tea".into(), "hot".into()), ("Coffee".into(), "strong".into())],
         };
@@ -2315,7 +2316,7 @@ mod tests {
 
     #[test]
     fn an_older_chats_question_can_be_answered_by_typing() {
-        let q = drive::Question {
+        let q = driver::Question {
             text: "Drink?".into(),
             options: Vec::new(),
         };
@@ -2572,7 +2573,7 @@ mod tests {
         let q = |t: &str| Ask {
             id: "R".into(),
             title: "a question".into(),
-            questions: vec![drive::Question {
+            questions: vec![driver::Question {
                 text: t.into(),
                 options: vec![("Tea".into(), "hot".into())],
             }],

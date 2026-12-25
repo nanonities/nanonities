@@ -8,6 +8,7 @@ mod common;
 use common::{Env, args, lines, wait_for};
 use nanonities::config::Layer;
 use nanonities::create;
+use nanonities::held;
 use nanonities::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::run;
 use nanonities::shift;
@@ -94,7 +95,7 @@ fn a_claude_nitty_cuts_a_new_subject() {
     let transcript = r#"{"type":"user","message":{"role":"user","content":"how does the parser handle errors"}}"#;
     assert_eq!(hook(&env, 1, "ok go on", transcript), "");
     assert_eq!(hook(&env, 1, "/compact keep the parser notes please", transcript), "");
-    let pass = store.get(1).unwrap().file(shift::PASS);
+    let pass = store.get(1).unwrap().file(held::PASS);
     fs::write(&pass, "").unwrap();
     assert_eq!(
         hook(&env, 1, "now plan the holiday trip to the mountains", transcript),
@@ -272,7 +273,7 @@ fn a_claude_nitty_over_budget_hands_off() {
     // The transcript claude would write: past 200k the window is taken as
     // 1M, so this is 21% of it and still over the budget.
     let session = store.get(1).unwrap().meta.session.unwrap();
-    let path = nanonities::usage::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
+    let path = nanonities::thread::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
     let path = env
         .dir
         .path()
@@ -304,13 +305,13 @@ fn a_claude_nitty_over_budget_hands_off() {
     wait_for("the handoff prompt", || {
         lines(store, 1)
             .iter()
-            .any(|l| l.starts_with(nanonities::harness::HANDOFF_PREFIX))
+            .any(|l| l.starts_with(nanonities::prompt::HANDOFF_PREFIX))
     });
     assert!(lines(store, 1).contains(&"INT".to_string()));
-    assert!(store.get(1).unwrap().file(shift::HANDOFF_WAIT).is_file());
+    assert!(store.get(1).unwrap().file(held::HANDOFF_WAIT).is_file());
 
     // The session writes it; the child opens, seeded with it and the line.
-    fs::write(store.get(1).unwrap().file(shift::HANDOFF), "- Next: finish the parser").unwrap();
+    fs::write(store.get(1).unwrap().file(held::HANDOFF), "- Next: finish the parser").unwrap();
     wait_for("the child started", || {
         store.get(2).is_ok_and(|c| c.meta.harness.is_some())
     });
@@ -397,7 +398,7 @@ fn a_long_turn_is_handed_over_by_itself() {
     assert!(tool_hook(&env, "claude-before", read).contains("\"deny\""));
 
     // The turn ends with the handoff: the child opens, with no line typed.
-    fs::write(n.file(shift::HANDOFF), "The lexer is done.\n\n## Next\n\nThe tests.").unwrap();
+    fs::write(n.file(held::HANDOFF), "The lexer is done.\n\n## Next\n\nThe tests.").unwrap();
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert!(store.get(2).is_err(), "the turn still runs");
     fs::write(n.file("waiting"), "").unwrap();
@@ -432,7 +433,7 @@ fn transcript_of_1(env: &Env, reply: &str, tokens: u64) -> std::path::PathBuf {
     if store.get(1).unwrap().meta.session.is_none() {
         store.start(1, "S", "claude", None).unwrap();
     }
-    let path = nanonities::usage::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
+    let path = nanonities::thread::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
     let path = env
         .dir
         .path()
@@ -537,7 +538,7 @@ fn an_agents_prompt_is_not_the_users_line() {
     nanonities::notice::snapshot(store, &n).unwrap();
     fs::write(&agents, "1. tabs\n2. no trailing commas\n").unwrap();
     let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
-    let (waiting, wrote, pass) = (n.file(WAITING), n.file(WROTE), n.file(shift::PASS));
+    let (waiting, wrote, pass) = (n.file(WAITING), n.file(WROTE), n.file(held::PASS));
     fs::write(&pass, "").unwrap();
     // Written when the chat was made.
     fs::remove_file(&wrote).unwrap();
@@ -658,7 +659,7 @@ fn a_split_line_opens_its_new_parts() {
     let line = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. buy a new bicycle";
     let plan: nanonities::split::Plan = "0|1|2".parse().unwrap();
 
-    let pass = store.get(1).unwrap().file(shift::PASS);
+    let pass = store.get(1).unwrap().file(held::PASS);
     shift::offer_split(store, 1, line, &plan).unwrap();
     ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
     wait_for("an Enter in the pane", || lines(store, 1) == [""]);
@@ -719,7 +720,7 @@ fn the_claude_hook_splits_a_line_of_several_subjects() {
         let a = serde_json::json!({"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":text}]}});
         format!("{user}\n{a}")
     };
-    let held = || fs::read_to_string(store.get(n.id).unwrap().file(shift::SHIFT)).unwrap();
+    let held = || fs::read_to_string(store.get(n.id).unwrap().file(held::SHIFT)).unwrap();
     let done = reply("It skips to the next statement.");
     let parser = "make the parser recover from a missing semicolon in match arms";
     let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
@@ -729,7 +730,7 @@ fn the_claude_hook_splits_a_line_of_several_subjects() {
     assert!(held().lines().next().unwrap().ends_with(" split 0|1"), "{}", held());
     assert!(hook(&env, n.id, &format!("{dinner}\n\n{parser}"), &done).contains("several subjects"));
     assert!(held().lines().next().unwrap().ends_with(" split 1|0"), "{}", held());
-    fs::remove_file(store.get(n.id).unwrap().file(shift::SHIFT)).unwrap();
+    fs::remove_file(store.get(n.id).unwrap().file(held::SHIFT)).unwrap();
 
     // Not split: an answer by number or by yes, a first line, a short part,
     // one subject in two parts, a paste, one sentence.
@@ -894,7 +895,7 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
     assert!(!n.file(ASKING).exists());
 
     ask(false);
-    shift::through(store, 1, "go on").unwrap();
+    held::through(store, 1, "go on").unwrap();
     assert!(!n.file(ASKING).exists());
 }
 

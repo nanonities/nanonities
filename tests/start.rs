@@ -6,8 +6,8 @@ mod common;
 use common::{Env, Server, wait_for};
 use nanonities::headless;
 use nanonities::nitty::WAITING;
-use nanonities::prompt;
 use nanonities::run;
+use nanonities::selected;
 use nanonities::store::Store;
 use nanonities::tmux;
 use std::fs;
@@ -98,7 +98,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
         server: Server(env.dir.path().join("terminals.sock").display().to_string()),
     };
     let waiting = |id: u32| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
-    let selected = || fs::read_to_string(prompt::selected_path(store)).unwrap_or_default();
+    let selected = || fs::read_to_string(selected::selected_path(store)).unwrap_or_default();
     const LAST: &str = "alt+shift+↑ last conversation";
 
     // The first run has no conversation to offer.

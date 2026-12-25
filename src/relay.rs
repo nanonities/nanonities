@@ -11,9 +11,9 @@
 
 use crate::config::{Layer, Settings};
 use crate::create;
+use crate::held::{ASKED, HANDOFF, HANDOFF_WAIT, RELAY, SHIFT, STOPPED, state};
 use crate::nitty::{NITTY, Nitty, State, WAITING};
 use crate::run::{self, Ctx};
-use crate::shift::{HANDOFF, HANDOFF_WAIT, SHIFT};
 use crate::store::Store;
 use crate::usage::Usage;
 use anyhow::{Context, Result};
@@ -21,15 +21,6 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-
-pub const RELAY: &str = "relay";
-/// The handoff was asked for.
-const ASKED: &str = "asked";
-/// Past the second limit: tools are refused.
-const STOPPED: &str = "stopped";
-/// The user refused the cut: the line about to be sent, then its turn.
-const STAY: &str = "stay";
-const STAYS: &str = "stays";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
@@ -74,26 +65,6 @@ impl Limits {
             Step::Go
         }
     }
-}
-
-fn state(n: &Nitty) -> Option<String> {
-    fs::read_to_string(n.file(RELAY)).ok()
-}
-
-/// A line of the user's went through: a new turn, which may be asked again,
-/// unless the user has just refused the cut for it.
-pub fn new_turn(n: &Nitty) -> Result<()> {
-    match state(n).as_deref() {
-        None => {}
-        Some(STAY) => fs::write(n.file(RELAY), STAYS)?,
-        Some(_) => fs::remove_file(n.file(RELAY))?,
-    }
-    Ok(())
-}
-
-/// The user keeps the next line in this session.
-pub fn stay(n: &Nitty) -> Result<()> {
-    Ok(fs::write(n.file(RELAY), STAY)?)
 }
 
 /// The request added after a tool call. The task's own words are in the
@@ -399,19 +370,6 @@ mod tests {
         fs::remove_file(n.file(HANDOFF_WAIT)).unwrap();
         fs::remove_file(n.file(RELAY)).unwrap();
         assert!(!is_ready(&n), "an old handoff");
-    }
-
-    #[test]
-    fn a_new_line_starts_over_and_a_refused_cut_holds_for_its_turn() {
-        let (_d, _s, n) = open();
-        fs::write(n.file(RELAY), STOPPED).unwrap();
-        new_turn(&n).unwrap();
-        assert_eq!(state(&n), None);
-        stay(&n).unwrap();
-        new_turn(&n).unwrap();
-        assert_eq!(state(&n).as_deref(), Some(STAYS));
-        new_turn(&n).unwrap();
-        assert_eq!(state(&n), None);
     }
 
     #[test]

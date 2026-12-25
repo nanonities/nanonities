@@ -21,8 +21,8 @@
 use crate::entry::Entry;
 use crate::flow::Flows;
 use crate::nitty::{Nitty, State, WAITING};
-use crate::prompt::selected_path;
 use crate::run::{self, Ctx};
+use crate::selected::selected_path;
 use crate::sidebar::{midturn, urgency};
 use crate::store::Store;
 use crate::text::{cut, wrap};

@@ -9,6 +9,7 @@ use nanonities::approve;
 use nanonities::drive;
 use nanonities::entry;
 use nanonities::headless;
+use nanonities::held;
 use nanonities::nitty::{State, WAITING};
 use nanonities::run;
 use nanonities::shift;
@@ -186,7 +187,7 @@ fn chats_run_headless_under_one_input() {
     shift::offer(store, 2, "stay with it").unwrap();
     assert!(shift::stay(ctx, 2).unwrap());
     sees(&env, "you said stay with it");
-    assert!(!store.get(2).unwrap().file(shift::PASS).exists());
+    assert!(!store.get(2).unwrap().file(held::PASS).exists());
     let recent = || {
         let s = t.capture(&ws.sidebar).unwrap();
         s.lines()
@@ -203,7 +204,7 @@ fn chats_run_headless_under_one_input() {
     // The older chat, chosen in the left pane: the line still goes to the
     // latest one.
     let line = |text: &str| screen(&env).lines().position(|l| l.contains(text));
-    let selected = || fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap_or_default();
+    let selected = || fs::read_to_string(nanonities::selected::selected_path(store)).unwrap_or_default();
     run::show(ctx, 1, true).unwrap();
     wait_for("the left pane on 1", || selected() == "1");
     t.type_line(&home, "one more").unwrap();
@@ -400,7 +401,7 @@ fn chats_run_headless_under_one_input() {
             .iter()
             .any(|l| l.contains("make the parser faster") && !l.contains("holiday"))
     });
-    assert!(!store.get(split.id).unwrap().file(shift::PASS).exists());
+    assert!(!store.get(split.id).unwrap().file(held::PASS).exists());
 
     // Left idle, a driven chat's process ends, but not one that asks.
     let asking = split.id + 1;

@@ -15,6 +15,7 @@
 
 use crate::approve::Approvals;
 use crate::config;
+use crate::driver::{Answer, Ask, Driver, Event, Job};
 use crate::entry::Entry;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, RESUMED, WAITING};
@@ -48,154 +49,12 @@ const WAKES: Duration = Duration::from_secs(1);
 /// How long a harness told to stop may take before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
-/// One harness, headless: its flags, and its protocol as lines on stdin and
-/// stdout. No I/O here. Every `Vec<String>` is lines for its stdin.
-pub trait Driver {
-    /// The headless command, from the one for its own screen without the
-    /// first message. `known`: the session has a transcript already.
-    fn argv(&self, argv: Vec<String>, known: bool) -> Vec<String>;
-    /// Sent when the process has started. No line of the user goes before
-    /// the driver has read an [`Event::Ready`].
-    fn hello(&mut self) -> Vec<String>;
-    /// Why a line cannot go to the headless harness (a slash command that
-    /// needs its own screen), told to the user.
-    fn refuse(&self, line: &str) -> Option<String>;
-    /// A line of the user; never called while a turn runs.
-    fn line(&mut self, text: &str) -> Vec<String>;
-    /// Ends the running turn, not the session.
-    fn interrupt(&mut self) -> Vec<String>;
-    /// The user's answer to an ask.
-    fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String>;
-    /// Changes what it asks for (claude's permission mode), in the middle of
-    /// a turn too. Nothing for a harness without modes.
-    fn mode(&mut self, _mode: &str) -> Vec<String> {
-        Vec::new()
-    }
-    /// One line of its stdout: what happened, and what to send back at once.
-    fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>);
-}
-
-/// `/name` of a slash command, not of a path. The same for every harness so
-/// far; which ones run is for its driver to say.
-pub fn command(line: &str) -> Option<&str> {
-    let name = line.trim_start().strip_prefix('/')?.split_whitespace().next()?;
-    name.chars()
-        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
-        .then_some(name)
-}
-
 /// The driver of a harness, if n8s can drive it headless.
 pub fn driver(h: Harness) -> Option<Box<dyn Driver>> {
     match h {
         Harness::Claude => Some(Box::new(crate::drive_claude::Claude::default())),
         Harness::Pi => Some(Box::new(crate::drive_pi::Pi::default())),
     }
-}
-
-// Few at a time, and never kept.
-#[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq)]
-pub enum Event {
-    /// It takes lines now.
-    Ready,
-    /// A turn began: the last line has arrived, or the harness goes on by
-    /// itself.
-    Began,
-    /// The last line did not get into the session, and why. It is kept,
-    /// and sent again with the user's next one.
-    Rejected(String),
-    /// More of the text being written.
-    Text(String),
-    /// That text, whole: it replaces the pieces.
-    Said(String),
-    /// A tool call, folded to one line.
-    Tool(String),
-    /// It waits for the user's answer.
-    Ask(Ask),
-    /// To be told to the user.
-    Note(String),
-    /// The jobs that run in the background now, all of them.
-    Jobs(Vec<Job>),
-    /// The ask with this id needs no answer any more.
-    Unasked(String),
-    Ended {
-        /// The user cut it.
-        cut: bool,
-        error: Option<String>,
-    },
-}
-
-/// A question the harness cannot go on without: a permission, or a question
-/// of the model.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Ask {
-    pub id: String,
-    /// One line: `Bash: Run the tests`.
-    pub title: String,
-    /// What the chat wants, in plain words: `run a command`, `edit /a/b`.
-    /// Empty when only the title says it.
-    #[serde(default)]
-    pub wants: String,
-    /// The model's own description, which nothing checks.
-    #[serde(default)]
-    pub about: String,
-    /// What `wants` leaves out of the call, to be shown on one line; it may
-    /// hold line breaks. Unused when `wants` is empty.
-    #[serde(default)]
-    pub short: String,
-    /// All that would be done: the command, the edit, the plan.
-    #[serde(default)]
-    pub detail: String,
-    /// The shell command it would run, if it is one.
-    #[serde(default)]
-    pub command: Option<String>,
-    /// The command may be approved for good, if its text allows it.
-    #[serde(default)]
-    pub lasting: bool,
-    /// A choice of the user's own, as a question is (a plan): never answered
-    /// for them.
-    #[serde(default)]
-    pub personal: bool,
-    /// The kinds of command a lasting approval would cover; it is not
-    /// offered without. This and the next three are for `Approvals::mark`.
-    #[serde(default)]
-    pub kinds: Vec<String>,
-    /// Those of them that were not approved yet when it came.
-    #[serde(default)]
-    pub new_kinds: Vec<String>,
-    /// The part that cannot be approved for good, and why.
-    #[serde(default)]
-    pub no_kind: Option<String>,
-    /// Why it is asked whatever was approved: `git push`.
-    #[serde(default)]
-    pub always_asked: Option<String>,
-    /// When it came: the oldest is shown first.
-    #[serde(default)]
-    pub at: String,
-    /// The model's questions. Empty for a permission.
-    #[serde(default)]
-    pub questions: Vec<Question>,
-    /// The driver's own data, given back to it with the answer.
-    #[serde(default)]
-    pub data: serde_json::Value,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Question {
-    pub text: String,
-    /// Each option: its label and what it means.
-    #[serde(default)]
-    pub options: Vec<(String, String)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Answer {
-    /// This time only.
-    Allow,
-    Deny,
-    /// One reply for each question.
-    Replies(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -223,31 +82,6 @@ pub struct LiveTurn {
     pub at: String,
     pub prompt: String,
     pub entries: Vec<Entry>,
-}
-
-/// A job of the harness that goes on without a turn.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct Job {
-    /// What it does, on one line.
-    pub name: String,
-    /// When it started, in seconds since the epoch.
-    pub since: u64,
-}
-
-/// The oldest of `jobs`: its name, how many more there are (` +2`, or
-/// nothing), and how long it has run (`4m 10s`). None without jobs.
-pub fn jobs_say(jobs: &[Job], now: u64) -> Option<(String, String, String)> {
-    let first = jobs.iter().min_by_key(|j| j.since)?;
-    let more = if jobs.len() > 1 {
-        format!(" +{}", jobs.len() - 1)
-    } else {
-        String::new()
-    };
-    Some((
-        first.name.clone(),
-        more,
-        crate::clock::lasted(now.saturating_sub(first.since)),
-    ))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -641,7 +475,7 @@ pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
         driver(harness).with_context(|| format!("no headless driver for chat {id}"))?,
         Approvals::new(&ctx.store),
     );
-    s.live.gated = harness == Harness::Claude && crate::shift::gated(&argv);
+    s.live.gated = harness == Harness::Claude && crate::hooks::gated(&argv);
     if harness == Harness::Claude {
         // alt+m may have come since the command was made; from here on, with
         // the lock held, it tells this process.
@@ -744,6 +578,7 @@ fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver::Question;
     use crate::store::Store;
 
     /// Says what it is told, one event per line: `ready`, `said x`, `end`.
@@ -883,19 +718,6 @@ mod tests {
                 note: "x".into(),
                 ..Live::default()
             }
-        );
-    }
-
-    #[test]
-    fn jobs_are_named_by_the_oldest() {
-        let job = |name: &str, since| Job {
-            name: name.into(),
-            since,
-        };
-        assert_eq!(jobs_say(&[], 9), None);
-        assert_eq!(
-            jobs_say(&[job("b", 20), job("a", 10)], 260),
-            Some(("a".into(), " +1".into(), "4m 10s".into()))
         );
     }
 

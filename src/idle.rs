@@ -9,9 +9,9 @@
 
 use crate::config::IdleLimits;
 use crate::drive::{self, Live, Request, driven};
+use crate::held::{HANDOFF_WAIT, PASS, SHIFT};
 use crate::nitty::{State, WAITING};
 use crate::run::Ctx;
-use crate::shift::{HANDOFF_WAIT, PASS, SHIFT};
 use crate::sidebar::{Item, Run};
 use crate::tmux::Pane;
 use anyhow::Result;
@@ -321,6 +321,7 @@ fn pss(pid: u32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::driver;
 
     const L: IdleLimits = IdleLimits {
         after: 3600.0,
@@ -332,7 +333,7 @@ mod tests {
     fn a_chat_with_jobs_in_the_background_is_kept() {
         assert!(is_free(&Live::default()));
         assert!(!is_free(&Live {
-            jobs: vec![drive::Job::default()],
+            jobs: vec![driver::Job::default()],
             ..Live::default()
         }));
     }

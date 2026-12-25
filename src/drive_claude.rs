@@ -8,7 +8,7 @@
 //! Those arrive only with `--permission-prompt-tool stdio`, a value that
 //! `--help` does not list: without it claude denies what it would ask for.
 
-use crate::drive::{Answer, Ask, Driver, Event, Job, Question, command};
+use crate::driver::{Answer, Ask, Driver, Event, Job, Question, command};
 use crate::entry::fold;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;

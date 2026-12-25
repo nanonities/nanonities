@@ -9,8 +9,8 @@ use crate::config::{self, CONFIG_ENV, Layer, Settings};
 use crate::config_file;
 use crate::create;
 use crate::harness::{self, Harness, Launch, Spec};
+use crate::hooks;
 use crate::nitty::{ASKING, Nitty, RESUMED, RETURN, State, WAITING};
-use crate::shift;
 use crate::store::Store;
 use crate::tmux::{self, ID, ROLE, STATE, Tmux, Workspace};
 use anyhow::{Result, bail};
@@ -231,13 +231,13 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
     )?;
     spec.env.push(("N8S_EXE".to_string(), ctx.exe()));
     if h == Harness::Pi {
-        let ext = shift::install_extension(&ctx.store)?;
+        let ext = hooks::install_extension(&ctx.store)?;
         let at = spec.argv.iter().position(|a| a == "--").unwrap_or(spec.argv.len());
         spec.argv.insert(at, ext.display().to_string());
         spec.argv.insert(at, "-e".to_string());
     }
     if h == Harness::Claude {
-        let file = shift::install_claude_settings(&ctx.store, &ctx.exe, settings.connectors)?;
+        let file = hooks::install_claude_settings(&ctx.store, &ctx.exe, settings.connectors)?;
         let at = spec.argv.iter().position(|a| a == "--").unwrap_or(spec.argv.len());
         spec.argv.insert(at, file.display().to_string());
         spec.argv.insert(at, "--settings".to_string());

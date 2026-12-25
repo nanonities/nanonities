@@ -55,7 +55,7 @@ const CLOSING_MAX_WORDS: usize = 8;
 /// short line with a closing word.
 pub fn is_closing(message: &str) -> bool {
     let text = message.trim();
-    if text.starts_with(crate::harness::HANDOFF_PREFIX) {
+    if text.starts_with(crate::prompt::HANDOFF_PREFIX) {
         return true;
     }
     let has = |k: &str| {
@@ -316,7 +316,7 @@ mod tests {
     fn a_closing_request_is_recognised() {
         assert!(is_closing("done, write the return"));
         assert!(is_closing("OK we're done here, close it."));
-        let prompt = crate::harness::handoff_prompt(std::path::Path::new("/a/handoff.md"));
+        let prompt = crate::prompt::handoff_prompt(std::path::Path::new("/a/handoff.md"));
         assert!(is_closing(&prompt));
         assert!(is_closing(
             "explain me what is the return, then yes, write the return to the file"

@@ -11,12 +11,12 @@
 //! has the keyboard: otherwise moving here changes nothing visible.
 
 use crate::create;
-use crate::drive::Job;
+use crate::driver::Job;
 use crate::headless::{self, CONFIRM, Told};
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
-use crate::prompt;
 use crate::run::{self, Ctx};
 use crate::search::{self, Doc, Field, Hit};
+use crate::selected;
 use crate::text::{self, cut, wide};
 use crate::topics::{Id, Topics};
 use anyhow::Result;
@@ -138,7 +138,7 @@ impl Item {
     /// `in background: Run the tests +1 · 4m 10s` in `room` columns. Short of
     /// room the first words go, then the job's name is cut, never the time.
     fn jobs_say(&self, now: u64, room: usize) -> String {
-        let Some((name, more, time)) = crate::drive::jobs_say(&self.jobs, now) else {
+        let Some((name, more, time)) = crate::driver::jobs_say(&self.jobs, now) else {
             return String::new();
         };
         let tail = format!("{more} · {time}");
@@ -1410,7 +1410,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
         if selected != Some(app.cursor) {
-            match prompt::select(&ctx.store, app.cursor) {
+            match selected::select(&ctx.store, app.cursor) {
                 Ok(()) => selected = Some(app.cursor),
                 Err(e) => app.status = format!("{e:#}"),
             }

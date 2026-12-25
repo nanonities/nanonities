@@ -2,9 +2,8 @@
 //! with what followed.
 
 use crate::entry::Entry;
-use crate::harness::{CLOSING_PREFIX, HANDOFF_PREFIX};
 use crate::nitty::{Nitty, without_header};
-use crate::prompt::prompt_of;
+use crate::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX, prompt_of};
 
 /// What n8s writes of itself in a chat; what follows it is another answer.
 pub(crate) const ASKED: &str = "n8s asked for";

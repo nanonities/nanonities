@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 use nanonities::classify::Verdict;
 use nanonities::config::Layer;
 use nanonities::create;
+use nanonities::held;
 use nanonities::nitty::{RETURN, State};
 use nanonities::pane;
 use nanonities::run::{self, Closed, Ctx, Opened};
@@ -465,7 +466,7 @@ fn main() -> Result<()> {
         Cmd::Notice { id } => {
             let store = Store::find(&cwd)?;
             let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
-            shift::through(&store, id, &line)?;
+            held::through(&store, id, &line)?;
             let n = store.get(id)?;
             if let Some(note) = nanonities::notice::added(&store, &n)? {
                 print!("{note}");

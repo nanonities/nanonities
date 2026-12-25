@@ -4,9 +4,9 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
+use nanonities::held::HANDOFF_WAIT;
 use nanonities::nitty::{State, WAITING};
 use nanonities::run;
-use nanonities::shift::HANDOFF_WAIT;
 use std::fs;
 use std::io::Write;
 use std::time::Duration;
