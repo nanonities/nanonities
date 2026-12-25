@@ -3,6 +3,7 @@
 
 pub mod config_file;
 pub mod embedding;
+mod error;
 pub mod flow;
 pub mod held;
 pub mod note;
@@ -16,7 +17,8 @@ use crate::domain::clock::Timestamp;
 use crate::domain::kind::{Kind, file};
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
-use anyhow::{Context, Result, bail};
+use crate::store::error::OnFile;
+pub use crate::store::error::{Error, Result};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -36,7 +38,7 @@ impl Store {
                 });
             }
         }
-        bail!("no {DIR}/ here or above; run `n8s init` at the project's root")
+        Err(Error::NoProject)
     }
 
     /// Creates `.nanonities/` at `root`; it ignores itself in git.
@@ -44,7 +46,8 @@ impl Store {
         let store = Store {
             root: root.to_path_buf(),
         };
-        fs::create_dir_all(store.nitties_dir())?;
+        let dir = store.nitties_dir();
+        fs::create_dir_all(&dir).on("creating", &dir)?;
         write_if_missing(&store.dir().join(".gitignore"), "*\n")?;
         write_if_missing(&store.config_path(), PROJECT_CONFIG)?;
         Ok(store)
@@ -56,8 +59,9 @@ impl Store {
 
     /// Held while ids are given or the groups are read and changed.
     pub(crate) fn lock(&self) -> Result<fs::File> {
-        let lock = fs::File::create(self.dir().join("lock"))?;
-        lock.lock()?;
+        let path = self.dir().join("lock");
+        let lock = fs::File::create(&path).on("writing", &path)?;
+        lock.lock().on("locking", &path)?;
         Ok(lock)
     }
 
@@ -88,22 +92,18 @@ impl Store {
     }
 
     pub fn get(&self, id: NittyId) -> Result<Nitty> {
-        self.all()?
-            .into_iter()
-            .find(|n| n.id == id)
-            .with_context(|| format!("no nitty {id}"))
+        self.all()?.into_iter().find(|n| n.id == id).ok_or(Error::NoNitty(id))
     }
 
     /// The user wrote in the nitty: now.
     pub fn wrote(&self, n: &Nitty) -> Result<()> {
-        fs::write(n.file(WROTE), clock::millis().to_string()).with_context(|| format!("writing in {}", n.dir.display()))
+        fs::write(n.file(WROTE), clock::millis().to_string()).on("writing in", &n.dir)
     }
 
     /// The user opened the chat, or writes in it: now.
     pub fn opened(&self, id: NittyId) -> Result<()> {
         let n = self.get(id)?;
-        fs::write(n.file(OPENED), clock::millis().to_string())
-            .with_context(|| format!("writing in {}", n.dir.display()))
+        fs::write(n.file(OPENED), clock::millis().to_string()).on("writing in", &n.dir)
     }
 
     pub fn save(&self, n: &Nitty) -> Result<()> {
@@ -140,7 +140,7 @@ impl Store {
         };
         let id = NittyId(self.all()?.iter().map(|n| n.id.0).max().unwrap_or(0) + 1);
         let dir = base.join(id.to_string());
-        fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        fs::create_dir(&dir).on("creating", &dir)?;
         let seed = if seed.trim().is_empty() { title } else { seed };
         let n = Nitty {
             id,
@@ -190,7 +190,7 @@ impl Store {
         self.save(&n)?;
         let ret = n.file(RETURN);
         if ret.exists() {
-            fs::remove_file(&ret)?;
+            fs::remove_file(&ret).on("removing", &ret)?;
         }
         log(&n, "reopened", None)?;
         Ok(n)
@@ -203,7 +203,7 @@ pub(crate) fn replace(path: &Path, text: &str) -> Result<()> {
     let new = path.with_extension(format!("new-{}", std::process::id()));
     fs::write(&new, text)
         .and_then(|()| fs::rename(&new, path))
-        .with_context(|| format!("writing {}", path.display()))
+        .on("writing", path)
 }
 
 /// Collects the nitties in `dir` and below; `ancestors` are the ids above it.
@@ -211,13 +211,13 @@ fn walk(dir: &Path, ancestors: &[NittyId], out: &mut Vec<Nitty>) -> Result<()> {
     if !dir.is_dir() {
         return Ok(());
     }
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry in fs::read_dir(dir).on("reading", dir)? {
+        let entry = entry.on("reading", dir)?;
         let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<NittyId>().ok()) else {
             continue;
         };
         // A link is where a moved chat was (`moves.rs`).
-        if entry.file_type()?.is_symlink() {
+        if entry.file_type().on("reading", &entry.path())?.is_symlink() {
             continue;
         }
         let sub = entry.path();
@@ -225,10 +225,12 @@ fn walk(dir: &Path, ancestors: &[NittyId], out: &mut Vec<Nitty>) -> Result<()> {
         if !file.is_file() {
             continue;
         }
-        let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-        out.push(
-            record::parse(&text, id, ancestors.to_vec(), sub.clone()).with_context(|| file.display().to_string())?,
-        );
+        let text = fs::read_to_string(&file).on("reading", &file)?;
+        let nitty = record::parse(&text, id, ancestors.to_vec(), sub.clone()).map_err(|why| Error::Record {
+            path: file,
+            why: why.into(),
+        })?;
+        out.push(nitty);
         let mut below = ancestors.to_vec();
         below.push(id);
         walk(&sub, &below, out)?;
@@ -239,14 +241,17 @@ fn walk(dir: &Path, ancestors: &[NittyId], out: &mut Vec<Nitty>) -> Result<()> {
 /// Appends one event to the nitty's `log.md`.
 pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
     let path = n.file(LOG);
-    let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .on("writing", &path)?;
     let mut entry = format!("## {} {event}\n\n", Timestamp::now().whole_second());
     if let Some(body) = body {
         entry.push_str(body.trim());
         entry.push_str("\n\n");
     }
-    f.write_all(entry.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))
+    f.write_all(entry.as_bytes()).on("writing", &path)
 }
 
 const PROJECT_CONFIG: &str = "\
@@ -263,7 +268,7 @@ const PROJECT_CONFIG: &str = "\
 
 fn write_if_missing(path: &Path, text: &str) -> Result<()> {
     if !path.exists() {
-        fs::write(path, text)?;
+        fs::write(path, text).on("writing", path)?;
     }
     Ok(())
 }
@@ -272,8 +277,8 @@ fn write_if_missing(path: &Path, text: &str) -> Result<()> {
 /// of the same session may run at the same time.
 pub(crate) fn lock(n: &Nitty) -> Result<fs::File> {
     let path = n.file("seen.lock");
-    let f = fs::File::create(&path).with_context(|| format!("writing {}", path.display()))?;
-    f.lock()?;
+    let f = fs::File::create(&path).on("writing", &path)?;
+    f.lock().on("locking", &path)?;
     Ok(f)
 }
 
@@ -304,7 +309,7 @@ impl Nitty {
         if !path.exists() {
             return Ok(None);
         }
-        let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text = fs::read_to_string(&path).on("reading", &path)?;
         Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
     }
 }

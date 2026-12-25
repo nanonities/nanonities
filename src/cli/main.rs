@@ -449,7 +449,12 @@ fn main() -> Result<()> {
                     .map(std::path::PathBuf::from)
                     .unwrap_or(cwd.clone());
                 let store = Store::find(&from)?;
-                nanonities::store::notice::own_edit(&store, &store.get(id)?, &path, &edit)
+                Ok(nanonities::store::notice::own_edit(
+                    &store,
+                    &store.get(id)?,
+                    &path,
+                    &edit,
+                )?)
             })();
             if let Err(e) = done {
                 eprintln!("n8s: {e:#}");

@@ -70,7 +70,7 @@ impl Ctx {
     }
 
     pub(crate) fn project(&self) -> Result<Layer> {
-        Layer::load(&self.store.config_path())
+        Ok(Layer::load(&self.store.config_path())?)
     }
 
     /// The harness a new nitty starts on, before a toggle.

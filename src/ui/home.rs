@@ -1687,7 +1687,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     way = Some(send(&ctx.store, home.aim(), text));
                     // The left pane follows; a stay is for the chat shown.
                     match home.aim() {
-                        t @ Target::Chat(id) => ctx.store.opened(id).and_then(|()| {
+                        t @ Target::Chat(id) => ctx.store.opened(id).map_err(anyhow::Error::from).and_then(|()| {
                             if target::target(&ctx.store) == Some(t) {
                                 Ok(())
                             } else {
@@ -1705,7 +1705,12 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 }
                 // A chat with a screen of its own is shown there.
                 Act::Aim(id) => run::show(ctx, id, true).map(drop),
-                Act::Open(id) => ctx.store.opened(id).and_then(|()| run::show(ctx, id, true)).map(drop),
+                Act::Open(id) => ctx
+                    .store
+                    .opened(id)
+                    .map_err(anyhow::Error::from)
+                    .and_then(|()| run::show(ctx, id, true))
+                    .map(drop),
                 Act::Step(id) => run::show(ctx, id, false).map(drop),
                 Act::Mode => mode::toggle(ctx).and_then(|says| {
                     home.status = says;

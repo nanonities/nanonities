@@ -36,7 +36,7 @@ pub fn store(start: &Path) -> Result<Store> {
     {
         return Ok(store);
     }
-    Store::find(start)
+    Ok(Store::find(start)?)
 }
 
 /// Where `start` would be in the main working tree, when it is in a linked

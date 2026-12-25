@@ -44,7 +44,7 @@ pub(crate) fn enable(path: &Path) -> Result<()> {
     };
     let new = crate::store::config_file::set_key(&text, KEY, "true", |l| l.contributions = Some(true))
         .with_context(|| format!("in {}", path.display()))?;
-    crate::store::config_file::write_config(path, &new)
+    Ok(crate::store::config_file::write_config(path, &new)?)
 }
 
 /// What follows `/feedback`, if the line is that command.

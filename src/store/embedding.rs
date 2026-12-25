@@ -3,7 +3,7 @@
 
 use crate::domain::classify::cosine;
 use crate::domain::text::words;
-use anyhow::{Context, Result};
+use crate::store::error::{Error, Result};
 use model2vec_rs::model::StaticModel;
 use std::sync::OnceLock;
 
@@ -30,8 +30,10 @@ fn model() -> Result<&'static StaticModel> {
     if let Some(m) = MODEL_LOCK.get() {
         return Ok(m);
     }
-    let loaded =
-        StaticModel::from_pretrained(MODEL, None, Some(true), None).with_context(|| format!("loading {MODEL}"))?;
+    let loaded = StaticModel::from_pretrained(MODEL, None, Some(true), None).map_err(|e| Error::Model {
+        name: MODEL,
+        why: format!("{e:#}"),
+    })?;
     Ok(MODEL_LOCK.get_or_init(|| loaded))
 }
 
@@ -41,7 +43,7 @@ pub fn scores(message: &str, texts: &[String]) -> Result<Vec<f32>> {
     let mut all = texts.to_vec();
     all.push(message.to_string());
     let v = m.encode(&all);
-    let (line, rest) = v.split_last().context("no embedding")?;
+    let (line, rest) = v.split_last().ok_or(Error::NoEmbedding)?;
     Ok(rest.iter().map(|t| cosine(t, line)).collect())
 }
 

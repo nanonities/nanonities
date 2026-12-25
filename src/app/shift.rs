@@ -604,7 +604,7 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
     let alike = texts
         .iter()
         .map(|t| embedding::scores(t, &texts))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>, _>>()?;
     let plan = split::plan(&vec![false; texts.len()], |i, j| alike[i][j] >= s.split_below);
     Ok((plan.new.len() > 1).then_some(plan))
 }
@@ -630,7 +630,7 @@ pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<Harness>, kept: impl Fn
 /// Holds a new prompt for [`WAIT`], then opens a chat for each of its subjects.
 pub fn offer_new(store: &Store, text: &str, harness: Option<Harness>, plan: &Plan) -> Result<()> {
     let held = format!("{} {} {plan}\n{text}", now_ms(), harness.map_or("-", Harness::name));
-    crate::store::replace(&store.dir().join(NEW_SPLIT), &held)
+    Ok(crate::store::replace(&store.dir().join(NEW_SPLIT), &held)?)
 }
 
 /// Whether a new prompt waits to be split.
@@ -641,7 +641,7 @@ pub fn new_waits(store: &Store) -> bool {
 struct Held {
     at: u128,
     harness: Option<Harness>,
-    plan: Result<Plan>,
+    plan: Result<Plan, split::BadPlan>,
     text: String,
 }
 

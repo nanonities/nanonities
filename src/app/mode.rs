@@ -28,9 +28,8 @@ pub fn name(mode: Option<&str>) -> &str {
 
 /// The configuration `text` with this mode.
 pub fn edit(text: &str, mode: &str) -> Result<String> {
-    set_key(text, KEY, &format!("\"{mode}\""), |l| {
-        l.permission_mode = Some(mode.into())
-    })
+    let new = format!("\"{mode}\"");
+    Ok(set_key(text, KEY, &new, |l| l.permission_mode = Some(mode.into()))?)
 }
 
 fn save(ctx: &Ctx, mode: &str) -> Result<()> {
@@ -41,7 +40,7 @@ fn save(ctx: &Ctx, mode: &str) -> Result<()> {
         String::new()
     };
     let new = edit(&text, mode).with_context(|| format!("in {}", path.display()))?;
-    write_config(&path, &new)
+    Ok(write_config(&path, &new)?)
 }
 
 /// Turns auto mode on, or off when it is on, and tells the running chats.

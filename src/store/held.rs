@@ -5,7 +5,7 @@
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{ASKING, Nitty, WAITING};
 use crate::store::Store;
-use anyhow::Result;
+use crate::store::error::{OnFile, Result};
 use std::fs;
 use std::time::Duration;
 
@@ -29,17 +29,18 @@ pub(crate) fn state(n: &Nitty) -> Option<String> {
 /// A line of the user's went through: a new turn, which may be asked again,
 /// unless the user has just refused the cut for it.
 pub fn new_turn(n: &Nitty) -> Result<()> {
+    let path = n.file(RELAY);
     match state(n).as_deref() {
-        None => {}
-        Some(STAY) => fs::write(n.file(RELAY), STAYS)?,
-        Some(_) => fs::remove_file(n.file(RELAY))?,
+        None => Ok(()),
+        Some(STAY) => fs::write(&path, STAYS).on("writing", &path),
+        Some(_) => fs::remove_file(&path).on("removing", &path),
     }
-    Ok(())
 }
 
 /// The user keeps the next line in this session.
 pub fn stay(n: &Nitty) -> Result<()> {
-    Ok(fs::write(n.file(RELAY), STAY)?)
+    let path = n.file(RELAY);
+    fs::write(&path, STAY).on("writing", &path)
 }
 
 pub const SHIFT: &str = "shift";
@@ -62,7 +63,7 @@ pub fn through(store: &Store, id: NittyId, line: &str) -> Result<()> {
     let n = store.get(id)?;
     for f in [WAITING, ASKING].map(|f| n.file(f)) {
         if f.exists() {
-            fs::remove_file(f)?;
+            fs::remove_file(&f).on("removing", &f)?;
         }
     }
     let line = line.trim_start();

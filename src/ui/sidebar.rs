@@ -978,7 +978,7 @@ fn load_topics(ctx: &Ctx) -> Result<(Vec<crate::domain::nitty::Nitty>, Topics)> 
     let above = ctx
         .launch_settings()
         .map_or(crate::domain::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
-    crate::store::topics::load_synced(&ctx.store, above)
+    Ok(crate::store::topics::load_synced(&ctx.store, above)?)
 }
 
 /// The topic typed: its number or shared name, else the first whose title holds the text,

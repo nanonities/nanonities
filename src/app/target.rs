@@ -66,7 +66,7 @@ pub fn begin(store: &Store) -> Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    crate::store::replace(&store.dir().join(START), &format!("{now}\n"))
+    Ok(crate::store::replace(&store.dir().join(START), &format!("{now}\n"))?)
 }
 
 pub fn set_target(store: &Store, t: Target) -> Result<()> {

@@ -19,7 +19,7 @@ use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{AGENTS, Nitty};
 use crate::store::Store;
 use crate::store::embedding;
-use anyhow::{Context, Result, bail};
+use crate::store::error::{Error, OnFile, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs;
@@ -50,6 +50,12 @@ pub enum Id {
     Shared(String),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "\"{0}\" cannot name a topic: use letters, digits, `-`, `_` and `.`, starting with a letter or digit, not digits only"
+)]
+pub struct BadTopicName(String);
+
 /// An id as the file has it: `id = 3` or `id = "n8s"`.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
@@ -59,8 +65,8 @@ enum RawId {
 }
 
 impl TryFrom<RawId> for Id {
-    type Error = anyhow::Error;
-    fn try_from(raw: RawId) -> Result<Id> {
+    type Error = BadTopicName;
+    fn try_from(raw: RawId) -> Result<Id, BadTopicName> {
         match raw {
             RawId::Number(n) => Ok(Id::Local(n)),
             RawId::Name(name) => Id::shared(&name),
@@ -80,13 +86,11 @@ impl From<Id> for RawId {
 impl Id {
     /// A shared topic's id. The name becomes a folder, and one of digits
     /// only would be read as a local number.
-    pub fn shared(name: &str) -> Result<Id> {
+    pub fn shared(name: &str) -> Result<Id, BadTopicName> {
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
         let starts = name.starts_with(|c: char| c.is_ascii_alphanumeric());
         if !starts || !name.chars().all(plain) || name.chars().all(|c| c.is_ascii_digit()) {
-            bail!(
-                "\"{name}\" cannot name a topic: use letters, digits, `-`, `_` and `.`, starting with a letter or digit, not digits only"
-            );
+            return Err(BadTopicName(name.to_string()));
         }
         Ok(Id::Shared(name.to_string()))
     }
@@ -97,8 +101,8 @@ impl Id {
 }
 
 impl FromStr for Id {
-    type Err = anyhow::Error;
-    fn from_str(text: &str) -> Result<Id> {
+    type Err = BadTopicName;
+    fn from_str(text: &str) -> Result<Id, BadTopicName> {
         text.parse().map(Id::Local).or_else(|_| Id::shared(text))
     }
 }
@@ -163,11 +167,19 @@ fn move_old(store: &Store) -> Result<()> {
     }
 }
 
+fn moving(from: &Path, to: &Path, why: std::io::Error) -> Error {
+    Error::Move {
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        why,
+    }
+}
+
 /// A rename that another process may have done meanwhile.
 fn rename_once(from: &Path, to: &Path) -> Result<()> {
     match fs::rename(from, to) {
         Err(e) if e.kind() == ErrorKind::NotFound && to.exists() => Ok(()),
-        done => done.with_context(|| format!("moving {} to {}", from.display(), to.display())),
+        done => done.map_err(|why| moving(from, to, why)),
     }
 }
 
@@ -216,8 +228,12 @@ impl Topics {
             move_old(store)?;
         }
         let mut topics = if path.exists() {
-            let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-            toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?
+            let text = fs::read_to_string(&path).on("reading", &path)?;
+            toml::from_str(&text).map_err(|why| Error::Toml {
+                doing: "reading",
+                path: path.clone(),
+                why: why.into(),
+            })?
         } else {
             Topics::default()
         };
@@ -346,10 +362,10 @@ impl Topics {
         if let Some(to) = &to
             && self.get(to).is_none()
         {
-            bail!("no topic {to}");
+            return Err(Error::NoTopic(to.clone()));
         }
         if self.of(nitty).is_none() {
-            bail!("nitty {nitty} is not in a topic: only a top-level nitty is");
+            return Err(Error::NotInATopic(nitty));
         }
         for c in &mut self.list {
             c.nitties.retain(|id| *id != nitty);
@@ -384,13 +400,13 @@ impl Topics {
             .list
             .iter_mut()
             .find(|c| c.id == *topic)
-            .with_context(|| format!("no topic {topic}"))?;
+            .ok_or_else(|| Error::NoTopic(topic.clone()))?;
         c.title = (!title.is_empty()).then(|| title.to_string());
         let Id::Shared(name) = topic else {
             return self.save(store);
         };
         let path = store.root.join(agents_rel(topic));
-        let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let text = fs::read_to_string(&path).on("reading", &path)?;
         crate::store::replace(&path, &with_title(&text, if title.is_empty() { name } else { title }))
     }
 }
@@ -406,23 +422,20 @@ pub fn share(store: &Store, number: u32, name: &str) -> Result<Id> {
         .list
         .iter_mut()
         .find(|t| t.id == Id::Local(number))
-        .with_context(|| format!("no topic {number}"))?;
+        .ok_or(Error::NoTopic(Id::Local(number)))?;
     let title = Topics::title(topic, &all);
     let (from, to) = (
         store.root.join(DIR).join(number.to_string()),
         store.root.join(DIR).join(name),
     );
     if fs::symlink_metadata(&to).is_ok() {
-        bail!(
-            "there is already a {}: choose another name, or move the chats there",
-            to.display()
-        );
+        return Err(Error::TopicExists(to));
     }
     let had = from.is_dir();
     if had {
-        fs::rename(&from, &to).with_context(|| format!("moving {} to {}", from.display(), to.display()))?;
+        fs::rename(&from, &to).map_err(|why| moving(&from, &to, why))?;
     } else {
-        fs::create_dir_all(&to)?;
+        fs::create_dir_all(&to).on("creating", &to)?;
     }
     if !to.join(AGENTS).exists() {
         crate::store::replace(&to.join(AGENTS), &with_title("", &title))?;

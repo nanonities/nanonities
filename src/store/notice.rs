@@ -23,8 +23,8 @@
 
 use crate::domain::nitty::{AGENTS, Nitty};
 use crate::domain::turn::MARK;
+use crate::store::error::{Error, OnFile, Result};
 use crate::store::{Store, lock};
-use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -78,7 +78,7 @@ fn load(n: &Nitty) -> Option<Seen> {
 
 fn store_seen(n: &Nitty, seen: &Seen) -> Result<()> {
     let path = n.file(SEEN);
-    fs::write(&path, serde_json::to_string(seen)?).with_context(|| format!("writing {}", path.display()))
+    fs::write(&path, serde_json::to_string(seen)?).on("writing", &path)
 }
 
 /// Records what the session sees now: at its start, when the files are
@@ -182,7 +182,7 @@ pub enum Edit {
 /// shape from the pi hook, with pi's `edits`. None for a subagent's edit
 /// and for a call that is not an edit.
 pub fn parse_edit(input: &str) -> Result<Option<(PathBuf, Edit)>> {
-    let v: serde_json::Value = serde_json::from_str(input).context("reading the hook's JSON")?;
+    let v: serde_json::Value = serde_json::from_str(input).map_err(Error::HookJson)?;
     let i = &v["tool_input"];
     let text = |v: &serde_json::Value| v.as_str().map(String::from);
     let Some(path) = i["file_path"].as_str().filter(|_| !v["agent_id"].is_string()) else {
@@ -219,7 +219,7 @@ pub fn own_edit(store: &Store, n: &Nitty, path: &Path, edit: &Edit) -> Result<()
     };
     let _lock = lock(n)?;
     let Some(mut seen) = load(n) else { return Ok(()) };
-    let now = fs::read_to_string(&path)?;
+    let now = fs::read_to_string(&path).on("reading", &path)?;
     let key = key.display().to_string();
     // A chat moved, or a topic shared, since its last line still has the text under its old path.
     let shared = before_share(store, &seen, &key).map(|(_, text)| text);

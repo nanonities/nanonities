@@ -2,7 +2,7 @@
 
 use crate::domain::nitty::NittyId;
 use crate::store::Store;
-use anyhow::Result;
+use crate::store::error::{OnFile, Result};
 use std::fs;
 use std::path::PathBuf;
 
@@ -18,7 +18,7 @@ pub fn select(store: &Store, id: Option<NittyId>) -> Result<()> {
     let text = id.map(|i| i.to_string()).unwrap_or_default();
     let path = selected_path(store);
     if fs::read_to_string(&path).ok().as_deref() != Some(text.as_str()) {
-        fs::write(&path, text)?;
+        fs::write(&path, text).on("writing", &path)?;
     }
     Ok(())
 }

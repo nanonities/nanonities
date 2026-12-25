@@ -27,10 +27,8 @@ const SAVE_EVERY: u64 = 60;
 
 /// `n8s` is started, and no other terminal shows it.
 pub fn restarted(store: &Store) -> Result<()> {
-    replace(
-        &store.dir().join(RESTARTED),
-        &crate::domain::clock::millis().to_string(),
-    )
+    let now = crate::domain::clock::millis().to_string();
+    Ok(replace(&store.dir().join(RESTARTED), &now)?)
 }
 
 /// A finished conversation.
