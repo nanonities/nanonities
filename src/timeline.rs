@@ -65,6 +65,8 @@ pub enum Doing {
     Running,
     /// Stopped in the middle of a turn: a permission, or a question.
     Asks,
+    /// Its turn ended, and jobs it started still run.
+    Background,
     /// Its turn ended with a question.
     Waiting,
     /// Its turn ended without one.
@@ -80,6 +82,7 @@ impl Doing {
         match self {
             Doing::Running => ("●", "running"),
             Doing::Asks => ("!", "waits for your answer"),
+            Doing::Background => ("◐", "in background"),
             Doing::Waiting => ("◆", "waiting for you"),
             Doing::Finished => ("✓", "finished"),
             Doing::Ended => ("◌", ""),
@@ -301,10 +304,10 @@ fn folded(id: u32, chat: &Chat, prompt: &str, width: usize) -> Line<'static> {
     let used = Span::raw(head.as_str()).width() + Span::raw(state.as_str()).width() + if state.is_empty() { 0 } else { 2 };
     let prompt = cut(prompt, width.saturating_sub(used));
     let gap = " ".repeat(width.saturating_sub(used + Span::raw(prompt.as_str()).width()) + if state.is_empty() { 0 } else { 2 });
-    let calls = matches!(chat.doing, Doing::Running | Doing::Asks);
+    let calls = matches!(chat.doing, Doing::Running | Doing::Background | Doing::Asks);
     let tone = match chat.doing {
         Doing::Asks => Style::default().red().bold(),
-        Doing::Running => Style::default().yellow(),
+        Doing::Running | Doing::Background => Style::default().yellow(),
         _ => Style::default().dark_gray(),
     };
     Line::from(vec![Span::styled(head, if calls { tone } else { Style::default().cyan() }), Span::raw(prompt), Span::raw(gap), Span::styled(state, tone)])

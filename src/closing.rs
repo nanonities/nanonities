@@ -45,7 +45,8 @@ pub(crate) fn section(text: &str, is: impl Fn(&str) -> bool) -> Option<(&str, &s
 
 /// Open nitties whose session wrote a return with a `Next` section in the
 /// turn that has just ended. A return older than the user's last line is
-/// from before a change of mind, and a turn cut short never ends.
+/// from before a change of mind, and a turn cut short never ends. The build
+/// closes the chat, so it waits for the jobs in the background.
 pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
     let mut out = Vec::new();
     for n in store.all()? {
@@ -55,7 +56,7 @@ pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
         }
         let written = fs::metadata(n.file(RETURN))?.modified()?;
         let written = written.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        if written >= u128::from(n.last_write()) && n.read_return()?.is_some_and(|r| next(&r).is_some()) {
+        if written >= u128::from(n.last_write()) && n.read_return()?.is_some_and(|r| next(&r).is_some()) && !crate::drive::has_jobs(&n) {
             out.push(n.id);
         }
     }
@@ -236,6 +237,13 @@ mod tests {
         assert!(!ready(), "resumed, no turn ended");
         fs::write(n.file(WAITING), "").unwrap();
         assert!(ready());
+        let lock = fs::File::create(n.file(crate::drive::LOCK)).unwrap();
+        lock.lock().unwrap();
+        assert!(ready(), "driven, without jobs");
+        crate::drive::Live { jobs: vec![Default::default()], ..Default::default() }.save(&n.dir).unwrap();
+        assert!(!ready(), "a job runs in the background");
+        drop(lock);
+        assert!(ready(), "its session ended, and the job with it");
         std::thread::sleep(std::time::Duration::from_millis(5));
         store.wrote(&n).unwrap();
         assert!(!ready(), "the user wrote after it");

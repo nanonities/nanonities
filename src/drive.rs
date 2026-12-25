@@ -41,6 +41,10 @@ pub const DRIVEN: &str = "N8S_DRIVEN";
 
 /// How often the inbox is read, and the longest a change waits to be shown.
 const TICK: Duration = Duration::from_millis(50);
+/// How long the last background job stays listed after it ended: the harness
+/// starts a turn of its own a few milliseconds later, and until then the chat
+/// must not look finished.
+const WAKES: Duration = Duration::from_secs(1);
 /// How long a harness told to stop may take before it is killed.
 const GRACE: Duration = Duration::from_secs(2);
 
@@ -108,6 +112,8 @@ pub enum Event {
     Ask(Ask),
     /// To be told to the user.
     Note(String),
+    /// The jobs that run in the background now, all of them.
+    Jobs(Vec<Job>),
     /// The ask with this id needs no answer any more.
     Unasked(String),
     Ended {
@@ -214,6 +220,23 @@ pub struct LiveTurn {
     pub entries: Vec<Entry>,
 }
 
+/// A job of the harness that goes on without a turn.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Job {
+    /// What it does, on one line.
+    pub name: String,
+    /// When it started, in seconds since the epoch.
+    pub since: u64,
+}
+
+/// The oldest of `jobs`: its name, how many more there are (` +2`, or
+/// nothing), and how long it has run (`4m 10s`). None without jobs.
+pub fn jobs_say(jobs: &[Job], now: u64) -> Option<(String, String, String)> {
+    let first = jobs.iter().min_by_key(|j| j.since)?;
+    let more = if jobs.len() > 1 { format!(" +{}", jobs.len() - 1) } else { String::new() };
+    Some((first.name.clone(), more, crate::clock::lasted(now.saturating_sub(first.since))))
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Live {
     pub busy: bool,
@@ -223,6 +246,9 @@ pub struct Live {
     pub since: String,
     pub turn: Option<LiveTurn>,
     pub asks: Vec<Ask>,
+    /// What runs in the background, during a turn and after it.
+    #[serde(default)]
+    pub jobs: Vec<Job>,
     /// What it asks is answered with a yes until the turn ends.
     #[serde(default)]
     pub auto: bool,
@@ -287,6 +313,8 @@ struct Session {
     held: bool,
     /// Sent, and no sign of it yet: it is kept if the harness ends now.
     unseen: Option<String>,
+    /// When the last background job ended, while it is still listed.
+    jobless: Option<Instant>,
     /// The last entry is a text still being written.
     writing: bool,
     /// What the `waiting` mark becomes: its content, or none to remove it.
@@ -295,7 +323,7 @@ struct Session {
 
 impl Session {
     fn new(driver: Box<dyn Driver>, approvals: Approvals) -> Session {
-        Session { driver, approvals, live: Live::default(), ready: false, held: false, unseen: None, writing: false, mark: None }
+        Session { driver, approvals, live: Live::default(), ready: false, held: false, unseen: None, jobless: None, writing: false, mark: None }
     }
 
     /// Sends the next queued line, when no turn runs.
@@ -349,6 +377,19 @@ impl Session {
         }
     }
 
+    /// Nothing runs in the background any more.
+    fn jobs_over(&mut self) {
+        self.jobless = None;
+        self.live.jobs.clear();
+    }
+
+    /// The harness did not go on by itself after its last job.
+    fn settle(&mut self, now: Instant) {
+        if self.jobless.is_some_and(|at| now.duration_since(at) >= WAKES) {
+            self.jobs_over();
+        }
+    }
+
     /// The turn is over, however it ended.
     fn over(&mut self) {
         self.live.busy = false;
@@ -358,11 +399,14 @@ impl Session {
 
     /// What happened; what to send back for it.
     fn event(&mut self, e: Event) -> Vec<String> {
-        self.unseen = self.unseen.take().filter(|_| matches!(e, Event::Ready));
+        self.unseen = self.unseen.take().filter(|_| matches!(e, Event::Ready | Event::Jobs(_)));
         match e {
             Event::Ready => self.ready = true,
             Event::Began => {
                 self.begin();
+                if self.jobless.is_some() {
+                    self.jobs_over();
+                }
                 self.mark = Some(None);
             }
             Event::Rejected(why) => {
@@ -394,6 +438,13 @@ impl Session {
                 return self.sweep();
             }
             Event::Note(t) => self.live.note = t,
+            Event::Jobs(jobs) if jobs.is_empty() && !self.live.busy && !self.live.jobs.is_empty() => {
+                self.jobless.get_or_insert_with(Instant::now);
+            }
+            Event::Jobs(jobs) => {
+                self.jobless = None;
+                self.live.jobs = jobs;
+            }
             Event::Unasked(id) => self.live.asks.retain(|a| a.id != id),
             Event::Ended { cut, error } => {
                 self.over();
@@ -445,6 +496,7 @@ impl Session {
     /// The harness ended: what it never got waits for the next process.
     fn ended(&mut self, why: Option<String>) {
         self.over();
+        self.jobs_over();
         if let Some(l) = self.unseen.take() {
             self.live.queue.push_front(l);
         }
@@ -471,6 +523,11 @@ fn lock(dir: &Path) -> Result<Option<fs::File>> {
 pub fn driven(n: &Nitty) -> bool {
     // Never created here: asking about a chat leaves nothing in its folder.
     fs::File::open(n.file(LOCK)).is_ok_and(|f| matches!(f.try_lock_shared(), Err(fs::TryLockError::WouldBlock)))
+}
+
+/// Whether the chat has jobs in the background: its session must not end.
+pub fn has_jobs(n: &Nitty) -> bool {
+    driven(n) && !Live::load(n).jobs.is_empty()
 }
 
 fn spawn(argv: &[String]) -> Result<Child> {
@@ -590,6 +647,7 @@ pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
         if stopped {
             break 'run;
         }
+        s.settle(Instant::now());
         let back = s.approved();
         send(&mut to, back);
         let next = s.next();
@@ -674,6 +732,8 @@ mod tests {
                     let questions = if command.is_none() { vec![Question::default()] } else { Vec::new() };
                     Event::Ask(Ask { id: id.into(), wants: "run".into(), command, lasting: true, questions, ..Ask::default() })
                 }
+                // `jobs a b`: both run; `jobs`: none does.
+                ("jobs", all) => Event::Jobs(all.split_whitespace().map(|j| Job { name: j.into(), since: 5 }).collect()),
                 (_, cut) => Event::Ended { cut: !cut.is_empty(), error: None },
             };
             (vec![e], Vec::new())
@@ -694,6 +754,55 @@ mod tests {
 
     fn waits(s: &Session) -> Vec<&str> {
         s.live.asks.iter().map(|a| a.id.as_str()).collect()
+    }
+
+    #[test]
+    fn jobs_outlive_their_turn_and_end_with_the_harness() {
+        let mut s = session();
+        let names = |s: &Session| s.live.jobs.iter().map(|j| j.name.clone()).collect::<Vec<_>>();
+        for l in ["ready", "began", "jobs a", "jobs a b", "end"] {
+            s.read(l);
+        }
+        assert_eq!((names(&s), s.live.busy), (vec!["a".to_string(), "b".into()], false));
+        // A line goes at once, and news of a job is no sign that it arrived.
+        s.request(Request::Line("hi".into()));
+        assert_eq!(s.next(), ["hi"]);
+        s.read("jobs b");
+        assert_eq!(s.unseen.as_deref(), Some("hi"));
+        s.read("said x");
+        s.read("end");
+        // The last one ended: listed until the harness goes on by itself.
+        s.read("jobs");
+        s.settle(Instant::now());
+        assert_eq!(names(&s), ["b"]);
+        s.read("began");
+        assert!(names(&s).is_empty() && s.live.busy);
+        // In a turn it goes at once; without a turn after it, a little later.
+        s.read("jobs c");
+        s.read("jobs");
+        assert!(names(&s).is_empty());
+        s.read("jobs d");
+        s.read("end");
+        s.read("jobs");
+        s.settle(Instant::now() + WAKES);
+        assert!(names(&s).is_empty());
+        s.read("jobs e");
+        s.ended(None);
+        assert!(names(&s).is_empty());
+    }
+
+    #[test]
+    fn a_state_of_an_older_build_has_no_jobs() {
+        let mut v = serde_json::to_value(Live { note: "x".into(), jobs: vec![Job::default()], ..Live::default() }).unwrap();
+        v.as_object_mut().unwrap().remove("jobs").unwrap();
+        assert_eq!(serde_json::from_value::<Live>(v).unwrap(), Live { note: "x".into(), ..Live::default() });
+    }
+
+    #[test]
+    fn jobs_are_named_by_the_oldest() {
+        let job = |name: &str, since| Job { name: name.into(), since };
+        assert_eq!(jobs_say(&[], 9), None);
+        assert_eq!(jobs_say(&[job("b", 20), job("a", 10)], 260), Some(("a".into(), " +1".into(), "4m 10s".into())));
     }
 
     #[test]
