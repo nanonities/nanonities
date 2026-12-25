@@ -160,6 +160,16 @@ impl Tmux {
             .is_ok_and(|clients| !clients.is_empty())
     }
 
+    /// The user's last key in a terminal that shows the session, in seconds
+    /// since the epoch; none when none does.
+    pub fn last_key(&self) -> Option<u64> {
+        self.run(&["list-clients", "-t", &self.target(), "-F", "#{client_activity}"])
+            .ok()?
+            .lines()
+            .filter_map(|l| l.trim().parse().ok())
+            .max()
+    }
+
     /// Runs `argv` in a popup over the terminal used last, without waiting for
     /// its end. tmux gives the popup neither the caller's environment nor
     /// its folder.
