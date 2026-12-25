@@ -218,7 +218,7 @@ fn seed(store: &Store, n: &Nitty, handoff: &str) -> Result<String> {
 }
 
 /// Opens the child that goes on with the work: in the same conversation, on
-/// the same harness and model. It takes the main area only from its parent,
+/// the same harness and model, of the same kind. It takes the main area only from its parent,
 /// which stays open.
 pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
     let n = ctx.store.get(id)?;
@@ -226,7 +226,7 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
     let shown = run::is_shown(ctx, id)?;
     // First: a child that fails to start is not tried again and again.
     fs::remove_file(n.file(RELAY))?;
-    let child = ctx.store.create_from(Some(id), &n.meta.title, &seed, Some(id))?;
+    let child = ctx.store.create_kind(Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
     run::open(ctx, child.id, Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..Layer::default() })?;
     if shown {
         run::show(ctx, child.id, true)?;

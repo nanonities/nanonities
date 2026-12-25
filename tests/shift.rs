@@ -237,7 +237,7 @@ fn a_long_turn_is_handed_over_by_itself() {
     let ctx = &env.ctx;
     let store = &ctx.store;
     run::workspace(ctx).unwrap();
-    let n = store.create(None, "A build", "build the parser").unwrap();
+    let n = store.create_kind(None, "A build", "build the parser", None, "docs").unwrap();
     run::open(ctx, n.id, Layer { harness: Some("claude".into()), ..Layer::default() }).unwrap();
     wait_for("the fake of 1", || !args(store, 1).is_empty());
     let n = store.get(1).unwrap();
@@ -270,9 +270,15 @@ fn a_long_turn_is_handed_over_by_itself() {
     wait_for("the child started", || store.get(2).is_ok_and(|c| c.meta.harness.is_some()));
     let child = store.get(2).unwrap();
     assert_eq!((child.parent(), child.meta.from), (Some(1), Some(1)));
+    assert_eq!(child.meta.kind, "docs", "the relay keeps the kind");
     assert!(child.seed.contains("The lexer is done.") && child.seed.ends_with("The tests."), "{}", child.seed);
     std::thread::sleep(std::time::Duration::from_millis(1500));
     assert!(store.get(3).is_err(), "handed over once");
+
+    // Resumed, it gets the instructions it started with.
+    let (opened, spec) = run::prepare(&env.ctx, 1, Layer::default(), None).unwrap();
+    assert_eq!(opened, run::Opened::Resumed);
+    assert!(spec.argv.iter().any(|a| a == nanonities::kind::instructions("docs")));
 }
 
 /// Claude's transcript of nitty 1, over the budget or not: a question of the

@@ -455,7 +455,8 @@ pub fn handoffs_ready(store: &Store) -> Result<Vec<u32>> {
         .collect())
 }
 
-/// The budget cut's child: under the same nitty, on the same harness,
+/// The budget cut's child: under the same nitty, on the same harness, of the
+/// same kind,
 /// seeded with the handoff and then the user's line. The parent stays open.
 pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
     let n = ctx.store.get(id)?;
@@ -469,7 +470,7 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
         crate::prompt::LINE,
         message.trim()
     );
-    let child = ctx.store.create_from(Some(n.id), &n.meta.title, &seed, Some(n.id))?;
+    let child = ctx.store.create_kind(Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
     let layer = crate::config::Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..crate::config::Layer::default() };
     run::open(ctx, child.id, layer)?;

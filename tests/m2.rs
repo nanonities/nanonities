@@ -264,6 +264,7 @@ fn the_sidebar_drives_the_workspace() {
     assert_eq!(state(&env, 5), State::Closed);
     let build = store.get(6).unwrap();
     assert_eq!((build.parent(), build.meta.title.as_str(), build.meta.harness.as_deref()), (Some(5), "Build the thing", Some("claude")));
+    assert_eq!((store.get(5).unwrap().meta.kind.as_str(), build.meta.kind.as_str()), ("talk", "task"));
     wait_for("the fake of 6", || !args(store, 6).is_empty());
     let first = args(store, 6).last().unwrap().clone();
     assert!(first.contains("- Decided: fake 5") && first.ends_with("Build this now:\n\nBuild the thing"), "{first}");
