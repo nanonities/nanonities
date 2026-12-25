@@ -9,6 +9,10 @@
 //! It also writes which chat is selected, for the other
 //! panes. The title bar and the selected row light up only while this pane
 //! has the keyboard: otherwise moving here changes nothing visible.
+//!
+//! It is a picker: a letter filters the list, `↑↓` preview, `esc` goes back to
+//! where the user came from. The shortcuts (`keys.rs`) act on the chat under
+//! the cursor; asked for from the right side, on the one shown there.
 
 use crate::app::create;
 use crate::app::ctx::Ctx;
@@ -21,11 +25,15 @@ use crate::app::rows::{Item, gather, heads, speaks};
 use crate::app::run;
 use crate::app::submit;
 use crate::app::target;
+use crate::domain::keys::{Keys, Verb};
 use crate::domain::nitty::State;
 use crate::domain::search::{self, Doc, Field, Hit};
 use crate::domain::text::{self, cut};
+use crate::domain::visits::Visits;
 use crate::store::selected;
 use crate::store::topics::{Id, Topics};
+use crate::ui::keys::{Asked, Bar, Fresh, asked, tip};
+use crate::ui::menu::{Item as Entry, Menu, Picked};
 use anyhow::Result;
 use ratatui::crossterm::event::{
     self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -43,6 +51,8 @@ const REFRESH: Duration = Duration::from_secs(1);
 const LOCK_LINES: usize = 3;
 /// A search hit's excerpt: what fits after `  return ` in 30 columns.
 const EXCERPT: usize = 21;
+/// A chat shown this long, with the keyboard, is one the user stopped at.
+const STOP: Duration = Duration::from_secs(1);
 /// The mark of a running session with network traffic, one per `FRAME`.
 const MOVING: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FRAME: Duration = Duration::from_millis(100);
@@ -130,8 +140,14 @@ pub enum Action {
     Show(u32),
     /// Shows the nitty in the main area; the keyboard stays where it is.
     Preview(u32),
-    /// An answer to what the chats ask, as a tmux key for the timeline.
-    Answer(String),
+    /// For the timeline: an answer to what the chats ask, or what only it has.
+    Sign(Verb, usize),
+    /// The right side gets the keyboard.
+    Pane,
+    /// Back to the chat and the input the user came from.
+    Leave,
+    /// The menu, in the timeline when it is there.
+    Menu,
     /// The new prompt, in the main area; `other` toggles its harness.
     Compose {
         other: bool,
@@ -154,8 +170,8 @@ pub enum Action {
     Map,
     /// Opens or closes the statistics, in the map's place.
     Stats,
-    /// Reads the texts and opens the search input.
-    Search,
+    /// Reads the texts and opens the filter with this in it.
+    Search(String),
     /// Closes; in the middle of a turn, only when asked twice.
     Close(u32),
     Continue(u32),
@@ -163,9 +179,10 @@ pub enum Action {
     /// The waiting subject cut stays in this session; a new prompt about to
     /// be split stays one chat.
     Stay(Option<u32>),
-    /// To the harness's own screen of the shown chat, or back; `now` cuts a
-    /// running turn.
+    /// To the harness's own screen of the chat, or back; `now` cuts a running
+    /// turn.
     Screen {
+        id: Option<u32>,
         now: bool,
     },
 }
@@ -178,19 +195,32 @@ pub enum Kind {
     Search,
 }
 
-/// A search being typed. The lists' cursor and scroll are left alone, so
-/// esc finds them as they were.
+/// What the right side shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    Chat(u32),
+    New { other: bool },
+}
+
+/// Where the user was, and the cursor then.
+type Origin = (Place, Option<u32>);
+
+/// A filter being typed. The lists' scroll is left alone, so esc finds them as
+/// they were.
 #[derive(Debug, Default)]
 struct Search {
-    /// Every chat's texts, read when the search opened.
+    /// Every chat's texts, read when it opened.
     docs: Vec<Doc>,
     hits: Vec<Hit>,
     /// The chosen hit.
     at: usize,
     /// The first line of the hits shown.
     offset: usize,
-    /// The lists' own `offset` when the search opened.
+    /// The lists' own `offset` when it opened.
     lists: usize,
+    /// The conversation shown then: not among the recent ones, which are to go
+    /// to another.
+    from: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -217,6 +247,23 @@ pub struct App {
     search: Search,
     pending_r: Option<Instant>,
     pub status: String,
+    pub keys: Keys,
+    /// The menu, while the timeline is not there to show it.
+    menu: Option<Menu>,
+    /// What is typed here was asked for on the right side: its end gives the
+    /// keyboard back.
+    guest: bool,
+    /// The keyboard goes back once the action is done.
+    give_back: bool,
+    /// Where `esc` goes: what was shown when this pane got the keyboard, and
+    /// the one before, for a menu that was opened from here and left.
+    origin: Option<Origin>,
+    before: Option<Option<Origin>>,
+    /// The chats the user stopped at, and the one shown since when.
+    visits: Visits,
+    stop: Option<(u32, Instant)>,
+    /// A line waits to go to a new chat.
+    waits: bool,
     /// This pane has the keyboard. The title bar and the selected row
     /// light up only then.
     pub focused: bool,
@@ -258,6 +305,15 @@ impl Default for App {
             search: Search::default(),
             pending_r: None,
             status: String::new(),
+            keys: Keys::default(),
+            menu: None,
+            guest: false,
+            give_back: false,
+            origin: None,
+            before: None,
+            visits: Visits::default(),
+            stop: None,
+            waits: false,
             focused: false,
             offset: 0,
             list_top: 0,
@@ -298,6 +354,7 @@ impl App {
     pub fn begin(&mut self) {
         (self.cursor, self.offset) = (None, 0);
         (self.empty, self.fresh) = (true, true);
+        (self.input, self.menu, self.origin) = (None, None, None);
         self.status.clear();
     }
 
@@ -333,40 +390,78 @@ impl App {
         }
     }
 
+    /// This pane has the keyboard now, or not; `at` is what the right side
+    /// shows.
+    fn focus(&mut self, on: bool, at: impl FnOnce() -> Option<Place>) {
+        if on && !self.focused {
+            let now = at().map(|p| (p, self.cursor));
+            self.before = Some(std::mem::replace(&mut self.origin, now));
+        }
+        if !on && self.focused && self.searching() {
+            self.end_search();
+        }
+        self.focused = on;
+    }
+
+    /// Counts the chat shown, once the user has stopped at it.
+    fn stops(&mut self, rows: &[Item], now: Instant) {
+        let Some(r) = rows.iter().find(|r| r.shown && !self.focused) else {
+            self.stop = None;
+            return;
+        };
+        match self.stop {
+            Some((id, since)) if id == r.id => {
+                if now.duration_since(since) >= STOP {
+                    self.visits.seen(r.flow, r.id);
+                }
+            }
+            _ => self.stop = Some((r.id, now)),
+        }
+    }
+
     pub fn key(&mut self, key: KeyEvent, rows: &[Item], now: Instant) -> Action {
         if key.kind == KeyEventKind::Release {
             return Action::None;
         }
-        if key.modifiers.contains(KeyModifiers::ALT)
-            && let KeyCode::Char(c) = key.code
-        {
-            // Before the shifted keys: alt+n is an answer, alt+shift+n a new prompt.
-            let shift = key.modifiers.contains(KeyModifiers::SHIFT) || c.is_ascii_uppercase();
-            if self.input.is_none() && answers(c, shift) {
-                self.status.clear();
-                let c = if shift { c.to_ascii_uppercase() } else { c };
-                return Action::Answer(format!("M-{c}"));
+        let typing = self
+            .input
+            .as_ref()
+            .is_some_and(|i| i.kind != Kind::Search || !i.text.is_empty());
+        if let Some(a) = asked(&self.keys, &key, typing && self.menu.is_none()) {
+            if !a.sign {
+                self.before = None;
             }
-            return self.global(c.to_ascii_lowercase(), rows, now);
+            // The same key closes the menu, another one acts at once.
+            if let Some(m) = self.menu.take()
+                && a.verb == Verb::Menu
+            {
+                return self.picked(&m, Picked::Closed, rows, now);
+            }
+            let named = self.input.is_some() && !self.searching();
+            if named && !a.sign && a.verb != Verb::Pane {
+                return Action::None;
+            }
+            return self.act(a, rows, now);
+        }
+        self.before = None;
+        if let Some(mut m) = self.menu.take() {
+            let p = m.key(&key);
+            if p == Picked::Nothing {
+                self.menu = Some(m);
+                return Action::None;
+            }
+            return self.picked(&m, p, rows, now);
         }
         if self.searching() {
             match key.code {
                 KeyCode::Esc => {
                     self.end_search();
-                    return Action::None;
+                    return Action::Leave;
                 }
-                KeyCode::Down => {
-                    self.search.at = (self.search.at + 1).min(self.search.hits.len().saturating_sub(1));
-                    return Action::None;
-                }
-                KeyCode::Up => {
-                    self.search.at = self.search.at.saturating_sub(1);
-                    return Action::None;
-                }
+                KeyCode::Down => return self.step(rows, 1),
+                KeyCode::Up => return self.step(rows, -1),
                 KeyCode::Enter => {
-                    let Some(id) = self.search.hits.get(self.search.at).map(|h| h.id) else {
-                        return Action::None;
-                    };
+                    let Some(id) = self.hit() else { return Action::None };
                     self.end_search();
                     self.cursor = Some(id);
                     return Action::Show(id);
@@ -376,10 +471,16 @@ impl App {
         }
         if let Some(input) = &mut self.input {
             match key.code {
-                KeyCode::Esc => self.input = None,
+                KeyCode::Esc => {
+                    self.input = None;
+                    if std::mem::take(&mut self.guest) {
+                        return Action::Leave;
+                    }
+                }
                 // An empty move is a new topic, an empty rename the first title.
                 KeyCode::Enter => {
                     let input = self.input.take().expect("input");
+                    self.give_back = std::mem::take(&mut self.guest);
                     return match input.kind {
                         Kind::Move(id) => {
                             let reply = rows.iter().any(|r| r.id == id && r.parent.is_some());
@@ -397,83 +498,261 @@ impl App {
                 }
                 KeyCode::Backspace => drop(input.text.pop()),
                 KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => input.text.clear(),
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => input.text.push(c),
-                _ => {}
+                KeyCode::Char(' ') if input.kind == Kind::Search && input.text.is_empty() => {}
+                KeyCode::Char(c) if types(&key) => input.text.push(c),
+                _ => return Action::None,
             }
-            self.find();
+            self.find(rows);
             return Action::None;
         }
         self.status.clear();
-        let sel = self.selected(rows).cloned();
         match key.code {
-            KeyCode::Down | KeyCode::Char('j') => return self.step(rows, 1),
-            KeyCode::Up | KeyCode::Char('k') => return self.step(rows, -1),
-            KeyCode::Enter | KeyCode::Right => return sel.map_or(Action::None, |s| Action::Show(s.id)),
-            KeyCode::Char('n') => return Action::Compose { other: false },
-            KeyCode::Char('m') => {
-                if let Some(s) = sel {
-                    let label = if s.parent.is_none() {
-                        "to topic (empty: new)"
-                    } else {
-                        "(empty: top level)"
-                    };
-                    self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
-                }
+            KeyCode::Down => self.step(rows, 1),
+            KeyCode::Up => self.step(rows, -1),
+            KeyCode::Enter | KeyCode::Right => self.selected(rows).map_or(Action::None, |s| Action::Show(s.id)),
+            KeyCode::Esc => Action::Leave,
+            KeyCode::Char('/') if types(&key) => Action::Search(String::new()),
+            KeyCode::Char(c) if types(&key) && c != ' ' => Action::Search(c.to_string()),
+            _ => Action::None,
+        }
+    }
+
+    /// Does what a shortcut, the menu or the right side asks for.
+    fn act(&mut self, a: Asked, rows: &[Item], now: Instant) -> Action {
+        self.status.clear();
+        if a.sign && a.verb == Verb::Pane {
+            if let Some(b) = self.before.take() {
+                self.origin = b;
             }
-            KeyCode::Char('t') => {
-                if let Some((topic, title)) = sel.and_then(|s| s.topic) {
+            return Action::None;
+        }
+        let shown = rows.iter().find(|r| r.shown);
+        // A hit is not under the lists' cursor until it is acted on.
+        let on_chat = matches!(
+            a.verb,
+            Verb::Close | Verb::Continue | Verb::Screen | Verb::Move | Verb::Rename
+        );
+        let leaves = matches!(
+            a.verb,
+            Verb::Pane | Verb::New | Verb::Harness | Verb::Back | Verb::Forward | Verb::Waiting
+        );
+        if self.searching() && (on_chat || leaves) {
+            let hit = self.hit();
+            self.end_search();
+            if on_chat {
+                self.cursor = hit;
+            }
+        }
+        if a.sign && on_chat {
+            // Nothing is under it in a new prompt.
+            self.cursor = shown.map(|r| r.id);
+        } else if a.sign && shown.is_some() {
+            self.cursor = shown.map(|r| r.id);
+        }
+        let sel = self.selected(rows).cloned();
+        if on_chat && sel.is_none() && a.verb != Verb::Screen {
+            self.status = "no chat here".into();
+            self.give_back = a.sign && matches!(a.verb, Verb::Move | Verb::Rename);
+            return Action::None;
+        }
+        match (a.verb, sel) {
+            (
+                Verb::Yes
+                | Verb::No
+                | Verb::YesChat
+                | Verb::YesAll
+                | Verb::YesKind
+                | Verb::AutoOff
+                | Verb::Option
+                | Verb::View
+                | Verb::List
+                | Verb::Mode,
+                _,
+            ) => return Action::Sign(a.verb, a.i),
+            (Verb::Pane, _) => return Action::Pane,
+            (Verb::Menu, _) => {
+                self.menu_back(a.sign);
+                return Action::Menu;
+            }
+            (Verb::Up, _) => return self.step(rows, -1),
+            (Verb::Down, _) => return self.step(rows, 1),
+            (Verb::Back, _) => match self.visits.back(shown.map(|r| r.flow)) {
+                Some(id) => return Action::Preview(id),
+                None => self.status = "no chat before this one".into(),
+            },
+            (Verb::Forward, _) => match self.visits.forward() {
+                Some(id) => return Action::Preview(id),
+                None => self.status = "no chat after this one".into(),
+            },
+            (Verb::Waiting, _) => match self.next_waiting(rows) {
+                Some(id) => return Action::Preview(id),
+                None => self.status = "no other chat waits for you".into(),
+            },
+            (Verb::Find, _) => {
+                self.guest = a.sign;
+                return Action::Search(String::new());
+            }
+            (Verb::New, _) => return Action::Compose { other: false },
+            (Verb::Harness, _) => return Action::Compose { other: true },
+            (Verb::Map, _) => return Action::Map,
+            (Verb::Stats, _) => return Action::Stats,
+            (Verb::Quit, _) => return Action::Detach,
+            (Verb::Stay, _) => return Action::Stay(self.cursor),
+            (Verb::Screen, s) => {
+                let again = self.pending_r.take().is_some_and(|at| now.duration_since(at) < CONFIRM);
+                return Action::Screen {
+                    id: s.map(|s| s.id),
+                    now: again,
+                };
+            }
+            (Verb::Close, Some(s)) => return Action::Close(s.id),
+            (Verb::Continue, Some(s)) if s.state != State::Closed => self.status = format!("{} is not closed", s.id),
+            (Verb::Continue, Some(s)) if s.has_return => return Action::Continue(s.id),
+            (Verb::Continue, Some(s)) => self.status = format!("{} closed without a return", s.id),
+            (Verb::Move, Some(s)) => {
+                let label = if s.parent.is_none() {
+                    "to topic (empty: new)"
+                } else {
+                    "(empty: top level)"
+                };
+                self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
+                self.guest = a.sign;
+            }
+            (Verb::Rename, Some(s)) => match s.topic {
+                Some((topic, title)) => {
                     let mut input = self.fresh(Kind::Rename(topic), "Rename topic");
                     input.text = title;
                     self.input = Some(input);
+                    self.guest = a.sign;
                 }
-            }
-            KeyCode::Char('x') => return sel.map_or(Action::None, |s| Action::Close(s.id)),
-            KeyCode::Char('c') => match sel {
-                Some(s) if s.state == State::Closed && s.has_return => return Action::Continue(s.id),
-                Some(s) if s.state == State::Closed => self.status = format!("{} closed without a return", s.id),
-                Some(s) => self.status = format!("{} is not closed", s.id),
-                None => {}
+                None => {
+                    self.status = format!("{} has no topic", s.id);
+                    self.give_back = a.sign;
+                }
             },
-            KeyCode::Char('/') => return Action::Search,
-            KeyCode::Char('q') => return Action::Detach,
-            _ => {}
+            (Verb::Close | Verb::Continue | Verb::Move | Verb::Rename, None) => {}
         }
         Action::None
     }
 
+    /// The next conversation that waits for the user, after the shown one.
+    fn next_waiting(&self, rows: &[Item]) -> Option<u32> {
+        let list = listed(rows);
+        let shown = rows.iter().find(|r| r.shown).map(|r| r.flow);
+        let here = list.iter().position(|k| Some(rows[*k].flow) == shown);
+        let from = here.map_or(0, |i| i + 1);
+        (0..list.len())
+            .map(|i| &rows[list[(from + i) % list.len()]])
+            .filter(|r| Some(r.flow) != shown)
+            .map(|r| speaks(rows, r))
+            .find(|r| matches!(r.mark(), "!" | "◆"))
+            .map(|r| r.id)
+    }
+
+    /// The menu as this pane shows it; `back`: the right side asked for it.
+    fn menu_back(&mut self, back: bool) {
+        let first = if self.waits {
+            vec![Entry::new(&self.keys, Verb::Stay)]
+        } else {
+            Vec::new()
+        };
+        self.menu = Some(Menu::new(&self.keys, first, back));
+    }
+
+    /// What a key or a click in the menu came to. A choice acts on the chat
+    /// shown.
+    fn picked(&mut self, m: &Menu, p: Picked, rows: &[Item], now: Instant) -> Action {
+        match p {
+            Picked::Nothing => Action::None,
+            Picked::Closed if m.back => Action::Leave,
+            Picked::Closed => Action::None,
+            // From the right side, this one is the other pane.
+            Picked::Do(Verb::Pane, _) if m.back => Action::None,
+            Picked::Do(Verb::Pane, _) => Action::Pane,
+            Picked::Do(verb, i) => {
+                let action = self.act(Asked { verb, i, sign: true }, rows, now);
+                let typed = matches!(action, Action::Search(_)) || self.input.is_some();
+                self.guest &= m.back;
+                self.give_back = m.back && !typed;
+                action
+            }
+        }
+    }
+
+    /// The keys useful now, for the key bar.
+    fn tips(&self) -> Vec<String> {
+        let own = |all: &[&str]| all.iter().map(|t| Some(t.to_string())).collect::<Vec<_>>();
+        let t = |v, what: &str| tip(&self.keys, v, what);
+        let mut out;
+        if self.menu.is_some() {
+            out = own(&["↑↓ choose", "↵ do it", "esc back"]);
+        } else if self.searching() {
+            out = own(&["↑↓ choose", "↵ open", "esc back"]);
+            out.push(t(Verb::Close, "close"));
+        } else if self.input.is_some() {
+            out = own(&["↵ ok", "esc cancel"]);
+        } else {
+            out = own(&["↑↓ choose", "↵ open", "esc back", "a letter filters"]);
+            out.extend([t(Verb::Close, "close"), t(Verb::Menu, "all keys")]);
+        }
+        out.into_iter().flatten().collect()
+    }
+
     /// Pasted text goes into the input as it is, newlines and all.
-    pub fn paste(&mut self, text: &str) {
+    pub fn paste(&mut self, text: &str, rows: &[Item]) {
         if let Some(input) = &mut self.input {
             input.text.push_str(&text.replace("\r\n", "\n").replace('\r', "\n"));
         }
-        self.find();
+        self.find(rows);
+    }
+
+    fn hit(&self) -> Option<u32> {
+        self.search.hits.get(self.search.at).map(|h| h.id)
     }
 
     fn searching(&self) -> bool {
         self.input.as_ref().is_some_and(|i| i.kind == Kind::Search)
     }
 
-    /// Opens the search input over `docs`.
-    fn start_search(&mut self, docs: Vec<Doc>) {
-        self.input = Some(self.fresh(Kind::Search, "Search"));
+    /// Opens the filter over `docs` with `text` in it; one that is open is
+    /// emptied.
+    fn start_search(&mut self, docs: Vec<Doc>, text: &str, rows: &[Item]) {
+        let mut input = self.fresh(Kind::Search, "Find");
+        input.text = text.to_string();
+        let lists = if self.searching() {
+            self.search.lists
+        } else {
+            self.offset
+        };
+        self.input = Some(input);
         self.search = Search {
             docs,
-            lists: self.offset,
+            lists,
+            from: rows.iter().find(|r| r.shown).map(|r| r.flow),
             ..Search::default()
         };
+        self.find(rows);
     }
 
     fn end_search(&mut self) {
         self.input = None;
+        self.guest = false;
         self.offset = std::mem::take(&mut self.search).lists;
     }
 
-    /// The hits of the search as typed so far, the first one chosen.
-    fn find(&mut self) {
+    /// What the filter finds as typed so far, the first one chosen; the recent
+    /// chats without a text.
+    fn find(&mut self, rows: &[Item]) {
         if let Some(input) = self.input.as_mut().filter(|i| i.kind == Kind::Search) {
             // One line: a pasted newline is a space.
             input.text = input.text.replace('\n', " ");
-            self.search.hits = search::search(&self.search.docs, &input.text, EXCERPT);
+            self.search.hits = if input.text.trim().is_empty() {
+                let from = self.search.from;
+                let recent = listed(rows).into_iter().map(|k| &rows[k]);
+                recent.filter(|r| Some(r.flow) != from).map(recent_hit).collect()
+            } else {
+                search::search(&self.search.docs, &input.text, EXCERPT)
+            };
             (self.search.at, self.search.offset) = (0, 0);
         }
     }
@@ -486,33 +765,18 @@ impl App {
         }
     }
 
-    /// Alt+Shift+n, x, c, h, s, which tmux sends here from either pane.
-    /// Alt+Shift+h toggles the new prompt's harness between pi and claude;
-    /// when it is not shown, it opens on the other harness.
-    fn global(&mut self, c: char, rows: &[Item], now: Instant) -> Action {
-        if c == 's' {
-            return Action::Stay(rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor));
-        }
-        if c == 'r' && self.input.is_none() {
-            self.status.clear();
-            let again = self.pending_r.take().is_some_and(|at| now.duration_since(at) < CONFIRM);
-            return Action::Screen { now: again };
-        }
-        if c == 'h' && self.input.is_none() {
-            self.status.clear();
-            return Action::Compose { other: true };
-        }
-        if self.input.is_some() || !matches!(c, 'n' | 'x' | 'c') {
-            return Action::None;
-        }
-        if let Some(shown) = rows.iter().find(|r| r.shown) {
-            self.cursor = Some(shown.id);
-        }
-        self.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE), rows, now)
-    }
-
-    /// Moves the cursor and shows the nitty it lands on.
+    /// Moves the cursor, among what a filter found too, and shows the nitty it
+    /// lands on.
     pub fn step(&mut self, rows: &[Item], by: isize) -> Action {
+        if self.searching() {
+            let last = self.search.hits.len().saturating_sub(1);
+            self.search.at = self.search.at.saturating_add_signed(by).min(last);
+            let shown = |id| rows.iter().any(|r| r.id == id && r.shown);
+            return match self.hit() {
+                Some(id) if !shown(id) => Action::Preview(id),
+                _ => Action::None,
+            };
+        }
         let list = listed(rows);
         // None is selected: the first one is.
         let at = self.position(rows, &list);
@@ -529,8 +793,28 @@ impl App {
         }
     }
 
+    fn wheel(&mut self, rows: &[Item], by: isize) -> Action {
+        if let Some(m) = &mut self.menu {
+            m.step(by);
+            return Action::None;
+        }
+        if self.input.is_some() && !self.searching() {
+            return Action::None;
+        }
+        self.step(rows, by)
+    }
+
     /// A click anywhere: the map's button, the foot, else a row.
     fn click_at(&mut self, x: u16, y: u16, rows: &[Item]) -> Action {
+        if let Some(m) = self.menu.take()
+            && let Some(p) = m.click(x, y)
+        {
+            if p == Picked::Nothing {
+                self.menu = Some(m);
+                return Action::None;
+            }
+            return self.picked(&m, p, rows, Instant::now());
+        }
         if self.button.contains((x, y).into()) {
             Action::Map
         } else if self.foot_at.contains((x, y).into()) {
@@ -558,18 +842,48 @@ impl App {
     }
 }
 
-/// Whether Alt with this key is for the timeline (`home.rs`) whichever pane
-/// has the keyboard: it answers what the chats ask, or is
-/// alt+m or alt+shift+m.
-fn answers(c: char, shift: bool) -> bool {
-    match c.to_ascii_lowercase() {
-        'a' | 'v' | 'm' => true,
-        'y' | 'n' | 'g' | 'o' | 'l' | '1'..='9' => !shift,
-        _ => false,
+/// Whether the key types a character.
+fn types(key: &KeyEvent) -> bool {
+    !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+}
+
+/// A row of the filter while nothing is typed.
+fn recent_hit(r: &Item) -> Hit {
+    Hit {
+        id: r.id,
+        title: r.title.clone(),
+        field: Field::Title,
+        excerpt: String::new(),
     }
 }
 
-/// What the text typed after `m` asks for: `>42` goes under chat 42.
+/// What the right side shows now.
+fn place(ctx: &Ctx) -> Result<Option<Place>> {
+    if home_pane::in_main(ctx)? {
+        return Ok(target::target(&ctx.store).map(|t| match t {
+            target::Target::Chat(id) => Place::Chat(id),
+            target::Target::New { other } => Place::New { other },
+        }));
+    }
+    let main = ctx.tmux.workspace()?.map(|w| w.main);
+    let pane = ctx.tmux.panes()?.into_iter().find(|p| Some(&p.id) == main.as_ref());
+    Ok(pane.map(|p| p.nitty.map_or(Place::New { other: false }, Place::Chat)))
+}
+
+/// Gives the right side the keyboard.
+fn select_main(ctx: &Ctx) -> Result<()> {
+    match ctx.tmux.workspace()? {
+        Some(ws) => ctx.tmux.select(&ws.main),
+        None => Ok(()),
+    }
+}
+
+/// The key that keeps a line in its chat, whichever pane has the screen.
+fn stay_key(keys: &Keys) -> String {
+    keys.on_screen("stay").unwrap_or_else(|| keys.label(Verb::Stay))
+}
+
+/// What the text typed to move a chat asks for: `>42` goes under chat 42.
 /// Otherwise a chat goes to the topic named, empty for a new one; a reply
 /// has no topic of its own, and empty takes it to the top level.
 fn move_typed(id: u32, reply: bool, text: &str) -> Result<Action, String> {
@@ -627,7 +941,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     // Only what is typed here has its keys here; the rest is on the key bar
     // (`tmux.conf`).
     let help = if app.searching() {
-        vec![Line::from("↵ show  ↑↓ choose  esc back")]
+        vec![Line::from("↵ open  ↑↓ choose  esc back")]
     } else if let Some(i) = &app.input {
         let mut help = vec![Line::from("↵ ok   esc cancel")];
         if matches!(i.kind, Kind::Move(_)) {
@@ -689,7 +1003,9 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         count,
     );
     app.button = Rect::default();
-    if app.searching() && app.input.as_ref().is_some_and(|i| !i.text.trim().is_empty()) {
+    if let Some(m) = &mut app.menu {
+        m.draw(f, list);
+    } else if app.searching() {
         draw_hits(f, app, rows, list);
     } else {
         draw_rows(f, app, rows, list);
@@ -917,8 +1233,10 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             s.chars().take(room.saturating_sub(1)).chain(['…']).collect()
         }
     };
+    let all = app.input.as_ref().is_some_and(|i| i.text.trim().is_empty());
     let count = match app.search.hits.len() {
         0 => "NOTHING FOUND".to_string(),
+        _ if all => " RECENT CHATS".to_string(),
         n => format!("{n} FOUND"),
     };
     let mut all: Vec<(Option<u32>, Line)> = vec![(None, Line::from(count.bold()))];
@@ -995,7 +1313,7 @@ pub fn find_topic(topics: &Topics, all: &[crate::domain::nitty::Nitty], text: &s
 }
 
 /// Does what a key asked for.
-fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
+fn perform(ctx: &Ctx, app: &mut App, action: Action, rows: &[Item]) -> Result<()> {
     match action {
         Action::None => {}
         // First the time: the timeline reads it once it sees the choice. The
@@ -1005,11 +1323,39 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             run::show(ctx, id, true)?;
         }
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
-        Action::Answer(key) => {
+        Action::Sign(verb, i) => {
             if home_pane::in_main(ctx)?
                 && let Some(ws) = ctx.tmux.workspace()?
             {
-                ctx.tmux.keys(&ws.main, &[&key])?;
+                ctx.tmux.sign(&ws.main, verb, i)?;
+            } else {
+                app.status = "Only in the timeline; this chat has its own screen.".into();
+            }
+        }
+        Action::Pane => select_main(ctx)?,
+        Action::Leave => {
+            // A second esc, pressed to be sure, would interrupt the turn there.
+            ctx.tmux.hold_esc()?;
+            let Some((to, cursor)) = app.origin.filter(|o| place(ctx).ok().flatten() != Some(o.0)) else {
+                return select_main(ctx);
+            };
+            match to {
+                Place::Chat(id) => drop(run::show(ctx, id, true)?),
+                Place::New { other } if ctx.launch_settings()?.headless => {
+                    home_pane::show(ctx, target::Target::New { other }, true)?;
+                }
+                Place::New { .. } => run::compose(ctx, false)?,
+            }
+            app.cursor = cursor;
+        }
+        Action::Menu => {
+            // It has the answers, and more room.
+            if home_pane::in_main(ctx)?
+                && let Some(ws) = ctx.tmux.workspace()?
+            {
+                app.menu = None;
+                ctx.tmux.select(&ws.main)?;
+                ctx.tmux.sign(&ws.main, Verb::Menu, 0)?;
             }
         }
         Action::Compose { other } => {
@@ -1071,31 +1417,54 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
                 String::new()
             };
         }
-        Action::Search => app.start_search(ctx.store.docs()?),
-        Action::Close(id) => app.status = submit::ask_close(ctx, id).says(),
+        Action::Search(text) => app.start_search(ctx.store.docs()?, &text, rows),
+        Action::Close(id) => {
+            let told = submit::ask_close(ctx, id);
+            let flow = |id| rows.iter().find(|r| r.id == id).map(|r| r.flow);
+            if matches!(told, Told::Closed(_))
+                && let Some((Place::Chat(from), _)) = app.origin
+                && flow(from) == flow(id)
+            {
+                app.origin = None;
+            }
+            app.status = told.says();
+        }
         Action::Continue(id) => {
             let n = create::continue_from(&ctx.store, id, None)?;
             app.cursor = Some(n.id);
             run::show(ctx, n.id, true)?;
         }
-        Action::Screen { now } => {
+        Action::Screen { id, now } => {
             use crate::app::submit::Toggled;
-            // The chat shown now: the last reread may be older.
-            let id = crate::app::home_pane::shown(ctx)?;
+            // One that a filter found is not shown yet.
+            if let Some(id) = id
+                && place(ctx)? != Some(Place::Chat(id))
+            {
+                run::show(ctx, id, false)?;
+            }
             app.status = match crate::app::submit::toggle(ctx, id, now)? {
                 Toggled::Busy => {
                     app.pending_r = Some(Instant::now());
-                    "A turn is running; alt+shift+r again cuts it.".into()
+                    format!("A turn is running; {} again cuts it.", app.keys.label(Verb::Screen))
                 }
                 Toggled::Off => "`headless` is off: each chat has its own screen.".into(),
-                Toggled::Screen => "Its own screen; alt+shift+r goes back.".into(),
+                Toggled::Screen => {
+                    let key = app.keys.on_screen("screen");
+                    let key = key.unwrap_or_else(|| app.keys.label(Verb::Screen));
+                    format!("Its own screen; {key} goes back.")
+                }
                 Toggled::Timeline => String::new(),
             };
         }
         Action::Detach => ctx.tmux.detach()?,
         Action::Stay(id) => {
             // The chat that takes the line now: the last reread may be older.
+            // The line may be another's of its conversation.
             let id = home_pane::shown(ctx)?.or(id);
+            let flow = |id: u32| rows.iter().find(|r| r.id == id).map(|r| r.flow);
+            let waiting = crate::app::shift::waiting_ids(&ctx.store)?;
+            let one = |want: &dyn Fn(u32) -> bool| waiting.iter().map(|w| w.0).find(|w| want(*w));
+            let id = id.map(|id| one(&|w| w == id).or(one(&|w| flow(w) == flow(id))).unwrap_or(id));
             if let Some(one) = crate::app::shift::keep_new(ctx)? {
                 app.status = format!("{one}: one chat for the whole prompt.");
             } else if let Some(id) = id
@@ -1165,7 +1534,15 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut watched: Vec<Watched> = Vec::new();
     let started = Instant::now();
     let mut began: Option<u64> = None;
+    let mut fresh = Fresh::default();
+    let mut bar = Bar::default();
     loop {
+        if let Some(wrong) = fresh.read(ctx) {
+            app.status = wrong;
+        }
+        if app.keys != fresh.keys {
+            app.keys = fresh.keys.clone();
+        }
         let start = target::started(&ctx.store).map(|s| s.at);
         if start != began {
             began = start;
@@ -1197,24 +1574,29 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 app.status = format!("{e:#}");
             }
             if let Ok(on) = ctx.tmux.this_pane_active() {
-                app.focused = on;
+                app.focus(on, || place(ctx).ok().flatten());
             }
             loaded = Some(Instant::now());
             app.settle(&rows);
-            if app.status.is_empty() && crate::app::shift::new_waits(&ctx.store) {
-                app.status = "New prompt: a chat per subject; alt+shift+s keeps one.".into();
+            let key = stay_key(&app.keys);
+            let new_waits = crate::app::shift::new_waits(&ctx.store);
+            let ids = crate::app::shift::waiting_ids(&ctx.store).unwrap_or_default();
+            app.waits = new_waits || !ids.is_empty();
+            if app.status.is_empty() && new_waits {
+                app.status = format!("New prompt: a chat per subject; {key} keeps one.");
             }
             if app.status.is_empty()
-                && let Ok(ids) = crate::app::shift::waiting_ids(&ctx.store)
                 && let Some((id, budget)) = ids.first()
             {
                 app.status = if *budget {
-                    format!("{id}: over budget, handoff first; alt+shift+s stays here.")
+                    format!("{id}: over budget, handoff first; {key} stays here.")
                 } else {
-                    format!("{id}: new subject; alt+shift+s stays here.")
+                    format!("{id}: new subject; {key} stays here.")
                 };
             }
         }
+        app.stops(&rows, Instant::now());
+        bar.show(ctx, &app.tips());
         sampler.tick(&watched, &ctx.store);
         app.moving.clone_from(&sampler.traffic);
         app.readings.clone_from(&sampler.readings);
@@ -1233,24 +1615,40 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         if event::poll(sampler.due(&watched).clamp(Duration::from_millis(10), FRAME))? {
             match event::read()? {
                 Event::Key(k) => {
-                    right = k.modifiers.contains(KeyModifiers::ALT) && app.input.is_none();
-                    if right {
-                        app.status.clear();
+                    right = asked(&app.keys, &k, true).is_some_and(|a| a.sign);
+                    // What is shown may have changed there since the last reread.
+                    if right && let Ok(at) = place(ctx) {
+                        if let Some(Place::Chat(id)) = at
+                            && !rows.iter().any(|r| r.id == id)
+                            && let Ok(all) = gather(ctx)
+                        {
+                            rows = all;
+                        }
+                        for r in &mut rows {
+                            r.shown = at == Some(Place::Chat(r.id));
+                        }
                     }
                     action = app.key(k, &rows, Instant::now());
                 }
                 Event::Mouse(m) => match m.kind {
                     MouseEventKind::Down(MouseButton::Left) => action = app.click_at(m.column, m.row, &rows),
-                    MouseEventKind::ScrollDown if app.input.is_none() => action = app.step(&rows, 1),
-                    MouseEventKind::ScrollUp if app.input.is_none() => action = app.step(&rows, -1),
+                    MouseEventKind::ScrollDown => action = app.wheel(&rows, 1),
+                    MouseEventKind::ScrollUp => action = app.wheel(&rows, -1),
                     _ => {}
                 },
-                Event::Paste(s) => app.paste(&s),
-                Event::FocusGained => app.focused = true,
-                Event::FocusLost => app.focused = false,
+                Event::Paste(s) => app.paste(&s, &rows),
+                // The window may have lost it, not this pane.
+                Event::FocusGained | Event::FocusLost => {
+                    if let Ok(on) = ctx.tmux.this_pane_active() {
+                        app.focus(on, || place(ctx).ok().flatten());
+                    }
+                }
                 _ => {}
             }
         }
+        // The answer to what was typed for the right side is told there too.
+        let give_back = std::mem::take(&mut app.give_back);
+        right |= give_back;
         // A close tells it itself.
         right &= !matches!(action, Action::Close(_));
         let tell = |app: &App| {
@@ -1258,6 +1656,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 let _ = home_pane::tell(ctx, &Told::Note(app.status.clone()));
             }
         };
+        if give_back && action == Action::None {
+            let _ = select_main(ctx);
+        }
         if action == Action::None {
             tell(&app);
             if let Some(done) = crate::app::shift::split_new(ctx).transpose() {
@@ -1323,8 +1724,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
         if action != Action::None {
-            if let Err(e) = perform(ctx, &mut app, action) {
+            if let Err(e) = perform(ctx, &mut app, action, &rows) {
                 app.status = format!("{e:#}");
+            }
+            if give_back {
+                let _ = select_main(ctx);
             }
             tell(&app);
             loaded = None;
@@ -1352,7 +1756,20 @@ mod tests {
     }
 
     fn alt(c: char) -> KeyEvent {
-        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT | KeyModifiers::SHIFT)
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT)
+    }
+
+    fn ctrl(c: char) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
+    }
+
+    fn code(c: KeyCode) -> KeyEvent {
+        KeyEvent::new(c, KeyModifiers::NONE)
+    }
+
+    /// Asked for on the right side.
+    fn sign(v: Verb) -> KeyEvent {
+        key(v.sign())
     }
 
     /// The list's ids.
@@ -1387,7 +1804,7 @@ mod tests {
         app.settle(&rows);
         assert_eq!(app.cursor, None);
         assert!(!screen(&mut app, &rows, 24).iter().any(|l| l.starts_with('›')));
-        assert_eq!(app.key(key('x'), &rows, Instant::now()), Action::None);
+        assert_eq!(app.key(alt('x'), &rows, Instant::now()), Action::None);
         assert_eq!(app.step(&rows, 1), Action::Preview(2), "the first row");
         app.begin();
         app.settle(&rows);
@@ -1405,24 +1822,25 @@ mod tests {
             ..App::default()
         };
         let t = Instant::now();
-        for c in "yangolmv19".chars() {
-            assert_eq!(
-                app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), &rows, t),
-                Action::Answer(format!("M-{c}"))
-            );
+        for (c, verb, i) in [
+            ('y', Verb::Yes, 0),
+            ('a', Verb::YesChat, 0),
+            ('A', Verb::YesAll, 0),
+            ('n', Verb::No, 0),
+            ('g', Verb::YesKind, 0),
+            ('o', Verb::AutoOff, 0),
+            ('l', Verb::List, 0),
+            ('v', Verb::View, 0),
+            ('m', Verb::Mode, 0),
+            ('1', Verb::Option, 0),
+            ('9', Verb::Option, 8),
+        ] {
+            assert_eq!(app.key(alt(c), &rows, t), Action::Sign(verb, i));
         }
-        assert_eq!(app.key(alt('A'), &rows, t), Action::Answer("M-A".into()));
-        assert_eq!(
-            app.key(alt('N'), &rows, t),
-            Action::Compose { other: false },
-            "alt+shift+n is still the new prompt"
-        );
-        app.key(key('m'), &rows, t);
-        assert_eq!(
-            app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), &rows, t),
-            Action::None,
-            "while something is typed here"
-        );
+        assert_eq!(app.key(alt('M'), &rows, t), Action::Map);
+        app.key(alt('t'), &rows, t);
+        assert_eq!(app.key(alt('y'), &rows, t), Action::None, "while a topic is typed here");
+        assert_eq!(app.key(code(KeyCode::Tab), &rows, t), Action::Pane);
     }
 
     #[test]
@@ -1949,28 +2367,24 @@ mod tests {
     }
 
     #[test]
-    fn n_asks_for_the_new_prompt_and_its_topic_is_told_once() {
+    fn the_new_prompt_is_on_the_right_and_its_topic_is_told_once() {
         let t = Instant::now();
         let mut app = App::default();
         app.settle(&[]);
         assert!(app.input.is_none(), "the first prompt is written in the main area");
-        assert_eq!(app.key(key('n'), &[], t), Action::Compose { other: false });
+        assert_eq!(app.key(ctrl('n'), &[], t), Action::Compose { other: false });
         let mut rows = vec![item(1, None, 1, State::Open, 0)];
         rows[0].shown = true;
         rows[0].topic = Some((Id::Local(1), "rust".into()));
         app.settle(&rows);
         assert_eq!((app.cursor, app.status.as_str()), (Some(1), "1 → # rust"));
-        assert_eq!(
-            app.key(key('N'), &rows, t),
-            Action::None,
-            "there is no new topic by hand"
-        );
+        assert_eq!(app.key(alt('h'), &rows, t), Action::Compose { other: true });
         app.settle(&rows);
         assert_eq!(app.status, "");
     }
 
     #[test]
-    fn m_moves_a_chat_and_t_renames_its_topic() {
+    fn a_chat_moves_and_its_topic_is_renamed() {
         let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
         rows[0].topic = Some((Id::Local(3), "rust".into()));
         let t = Instant::now();
@@ -1978,7 +2392,7 @@ mod tests {
             cursor: Some(1),
             ..App::default()
         };
-        app.key(key('m'), &rows, t);
+        app.key(alt('t'), &rows, t);
         assert_eq!(
             app.key(enter(), &rows, t),
             Action::Move {
@@ -1986,12 +2400,7 @@ mod tests {
                 to: String::new()
             }
         );
-        assert_eq!(app.key(key('r'), &rows, t), Action::None);
-        assert!(
-            app.input.is_none(),
-            "r only opens a harness's own screen, with alt+shift"
-        );
-        app.key(key('t'), &rows, t);
+        app.key(alt('e'), &rows, t);
         assert_eq!(app.input.as_ref().unwrap().text, "rust");
         app.key(key('y'), &rows, t);
         assert_eq!(
@@ -2002,7 +2411,7 @@ mod tests {
             }
         );
         app.cursor = Some(2);
-        app.key(key('m'), &rows, t);
+        app.key(alt('t'), &rows, t);
         assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
         for (id, typed, want) in [
             (2, ">1", Action::MoveUnder { id: 2, parent: Some(1) }),
@@ -2026,8 +2435,8 @@ mod tests {
             (1, ">x", Action::None),
         ] {
             app.cursor = Some(id);
-            app.key(key('m'), &rows, t);
-            app.paste(typed);
+            app.key(alt('t'), &rows, t);
+            app.paste(typed, &rows);
             assert_eq!(app.key(enter(), &rows, t), want, "{typed}");
             assert_eq!(app.status.is_empty(), want != Action::None, "{typed}");
         }
@@ -2041,25 +2450,25 @@ mod tests {
         app.settle(&rows);
         // 1, then 2 among the closed ones.
         assert_eq!(app.cursor, Some(1));
-        assert_eq!(app.key(key('k'), &rows, t), Action::None, "at the top");
-        assert_eq!(app.key(key('j'), &rows, t), Action::Preview(2));
-        assert_eq!(app.key(key('j'), &rows, t), Action::None, "at the end");
-        assert_eq!(app.key(key('c'), &rows, t), Action::None);
+        assert_eq!(app.key(code(KeyCode::Up), &rows, t), Action::None, "at the top");
+        assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::Preview(2));
+        assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::None, "at the end");
+        assert_eq!(app.key(alt('c'), &rows, t), Action::None);
         rows[1].has_return = true;
-        assert_eq!(app.key(key('c'), &rows, t), Action::Continue(2));
+        assert_eq!(app.key(alt('c'), &rows, t), Action::Continue(2));
         assert_eq!(app.key(enter(), &rows, t), Action::Show(2));
 
         rows.push(item(3, Some(1), 2, State::Open, 3));
         rows[2].shown = true;
         app.settle(&rows);
         assert_eq!(app.cursor, Some(3), "a cut's reply takes the cursor");
-        app.key(key('j'), &rows, t);
+        app.key(code(KeyCode::Down), &rows, t);
         app.settle(&rows);
         assert_eq!(app.cursor, Some(1), "and it stays where the user moves it");
     }
 
     #[test]
-    fn alt_shift_keys_act_on_the_shown_nitty() {
+    fn a_sign_acts_on_the_shown_chat_and_a_key_on_the_one_under_the_cursor() {
         let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
         rows[1].shown = true;
         let t = Instant::now();
@@ -2067,28 +2476,174 @@ mod tests {
             cursor: Some(1),
             ..App::default()
         };
-
-        assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false });
-        assert_eq!(app.key(alt('H'), &rows, t), Action::Compose { other: true });
-        // Alt never types, nor leaves an input being typed.
+        assert_eq!(app.key(alt('x'), &rows, t), Action::Close(1));
+        assert_eq!(app.key(sign(Verb::Close), &rows, t), Action::Close(2));
+        assert_eq!(app.cursor, Some(2));
+        assert_eq!(app.key(sign(Verb::New), &rows, t), Action::Compose { other: false });
+        // A key never types a letter of its own, nor leaves what is typed.
         app.cursor = Some(1);
-        app.key(key('m'), &rows, t);
+        app.key(alt('t'), &rows, t);
         app.key(key('h'), &rows, t);
-        for c in ['N', 'X', 'H'] {
-            assert_eq!(app.key(alt(c), &rows, t), Action::None);
+        for c in [alt('x'), ctrl('n'), ctrl('k'), alt('h')] {
+            assert_eq!(app.key(c, &rows, t), Action::None);
         }
-        assert_eq!(app.input.take().unwrap().text, "h");
-
-        app.cursor = Some(1);
-        assert_eq!(app.key(alt('X'), &rows, t), Action::Close(2));
-        app.cursor = Some(1);
-        assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
+        app.key(key('?'), &rows, t);
+        assert_eq!(app.input.take().unwrap().text, "h?");
 
         rows[1].state = State::Closed;
         rows[1].has_return = true;
         app.cursor = Some(1);
-        assert_eq!(app.key(alt('C'), &rows, t), Action::Continue(2));
-        assert_eq!(app.key(alt('Q'), &rows, t), Action::None);
+        assert_eq!(app.key(sign(Verb::Continue), &rows, t), Action::Continue(2));
+        // In a new prompt no chat is meant.
+        rows[1].shown = false;
+        assert_eq!(app.key(sign(Verb::Continue), &rows, t), Action::None);
+        assert_eq!(app.status, "no chat here");
+
+        // Twice cuts the turn, whichever pane asked.
+        rows[0].shown = true;
+        app.cursor = Some(1);
+        app.pending_r = Some(t);
+        for now in [true, false] {
+            assert_eq!(app.key(alt('r'), &rows, t), Action::Screen { id: Some(1), now });
+        }
+    }
+
+    #[test]
+    fn what_the_right_side_has_typed_here_gives_the_keyboard_back() {
+        let mut rows = vec![item(1, None, 1, State::Open, 0)];
+        rows[0].shown = true;
+        rows[0].topic = Some((Id::Local(3), "rust".into()));
+        let t = Instant::now();
+        let mut app = App {
+            cursor: Some(1),
+            ..App::default()
+        };
+        let esc = code(KeyCode::Esc);
+        app.key(sign(Verb::Rename), &rows, t);
+        assert_eq!(app.key(esc, &rows, t), Action::Leave);
+        app.key(alt('e'), &rows, t);
+        assert_eq!(app.key(esc, &rows, t), Action::None, "it only cancels");
+        assert_eq!(app.key(esc, &rows, t), Action::Leave);
+        app.key(sign(Verb::Move), &rows, t);
+        app.key(enter(), &rows, t);
+        assert!(std::mem::take(&mut app.give_back));
+        app.key(alt('t'), &rows, t);
+        app.key(enter(), &rows, t);
+        assert!(!app.give_back);
+    }
+
+    #[test]
+    fn the_menu_acts_and_goes_back_to_who_opened_it() {
+        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, None, 1, State::Open, 1)];
+        rows[0].shown = true;
+        let t = Instant::now();
+        let mut app = App {
+            cursor: Some(1),
+            ..App::default()
+        };
+        let (esc, mark, down) = (code(KeyCode::Esc), key('?'), code(KeyCode::Down));
+        assert_eq!(app.key(mark, &rows, t), Action::Menu);
+        assert!(screen(&mut app, &rows, 24)[1].contains("new chat"));
+        assert_eq!(app.key(esc, &rows, t), Action::None);
+        app.key(mark, &rows, t);
+        app.key(mark, &rows, t);
+        assert!(app.menu.is_none(), "the same key closes it");
+        app.key(sign(Verb::Menu), &rows, t);
+        assert_eq!(app.key(esc, &rows, t), Action::Leave);
+
+        app.key(mark, &rows, t);
+        app.key(down, &rows, t);
+        assert_eq!(app.key(enter(), &rows, t), Action::Close(1));
+        assert!(!app.give_back);
+        app.key(sign(Verb::Menu), &rows, t);
+        app.key(down, &rows, t);
+        assert_eq!(app.key(enter(), &rows, t), Action::Close(1));
+        assert!(app.give_back);
+        // A shortcut acts at once.
+        app.key(mark, &rows, t);
+        assert_eq!(app.key(alt('m'), &rows, t), Action::Sign(Verb::Mode, 0));
+        assert!(app.menu.is_none());
+
+        app.waits = true;
+        app.key(mark, &rows, t);
+        assert_eq!(app.key(enter(), &rows, t), Action::Stay(Some(1)), "first what waits");
+    }
+
+    #[test]
+    fn back_forward_and_the_next_that_waits() {
+        let mut rows: Vec<Item> = (1..=4).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        let t = Instant::now();
+        let mut app = App::default();
+        let show = |rows: &mut Vec<Item>, id| rows.iter_mut().for_each(|r| r.shown = r.id == id);
+        let long = t + STOP;
+        for id in [1, 2, 3] {
+            show(&mut rows, id);
+            app.stops(&rows, t);
+            app.stops(&rows, long);
+        }
+        // One only passed by does not count, nor one seen from here.
+        show(&mut rows, 4);
+        app.stops(&rows, t);
+        app.focused = true;
+        app.stops(&rows, long);
+        app.stops(&rows, long + STOP);
+        let arrow = |c| KeyEvent::new(c, KeyModifiers::ALT);
+        assert_eq!(app.key(arrow(KeyCode::Left), &rows, t), Action::Preview(3));
+        show(&mut rows, 3);
+        assert_eq!(app.key(sign(Verb::Back), &rows, t), Action::Preview(2));
+        show(&mut rows, 2);
+        assert_eq!(app.key(arrow(KeyCode::Right), &rows, t), Action::Preview(3));
+        show(&mut rows, 3);
+        assert_eq!(app.key(arrow(KeyCode::Right), &rows, t), Action::None);
+        assert_eq!(app.status, "no chat after this one");
+
+        // Listed 4, 3, 2, 1; shown is 3.
+        assert_eq!(app.key(alt('w'), &rows, t), Action::None);
+        assert_eq!(app.status, "no other chat waits for you");
+        for id in [1, 4] {
+            let r = &mut rows[id - 1];
+            (r.run, r.waiting, r.asks) = (Run::Running, true, id == 1);
+            r.question = Some("which?".into());
+        }
+        assert_eq!(app.key(alt('w'), &rows, t), Action::Preview(1));
+        show(&mut rows, 1);
+        assert_eq!(app.key(sign(Verb::Waiting), &rows, t), Action::Preview(4), "around");
+    }
+
+    #[test]
+    fn esc_goes_back_to_where_the_user_came_from() {
+        let mut app = App {
+            cursor: Some(1),
+            ..App::default()
+        };
+        app.focus(true, || Some(Place::Chat(1)));
+        app.focus(true, || panic!("it has the keyboard already"));
+        assert_eq!(app.origin, Some((Place::Chat(1), Some(1))));
+        // A menu in the timeline, opened from here and left, changes nothing.
+        app.cursor = Some(2);
+        app.focus(false, || None);
+        app.focus(true, || Some(Place::Chat(2)));
+        app.key(sign(Verb::Pane), &[], Instant::now());
+        assert_eq!(app.origin, Some((Place::Chat(1), Some(1))));
+        app.focus(false, || None);
+        app.focus(true, || Some(Place::New { other: false }));
+        assert_eq!(app.origin, Some((Place::New { other: false }, Some(2))));
+    }
+
+    #[test]
+    fn a_changed_shortcut_acts_and_the_old_one_does_not() {
+        let own = [("close".to_string(), "M-q".to_string())].into();
+        let rows = vec![item(1, None, 1, State::Open, 0)];
+        let mut app = App {
+            cursor: Some(1),
+            keys: Keys::new(&own, &BTreeMap::new(), "F2").unwrap(),
+            ..App::default()
+        };
+        let t = Instant::now();
+        assert_eq!(app.key(alt('x'), &rows, t), Action::None);
+        assert_eq!(app.key(alt('q'), &rows, t), Action::Close(1));
+        assert!(app.tips().contains(&"alt+q close".to_string()));
+        assert_eq!(app.tips().last().unwrap(), "? all keys");
     }
 
     #[test]
@@ -2116,7 +2671,6 @@ mod tests {
     #[test]
     fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
         let t = Instant::now();
-        let code = |c| KeyEvent::new(c, KeyModifiers::NONE);
         let rows: Vec<Item> = (1..=20)
             .map(|i| {
                 item(
@@ -2145,15 +2699,16 @@ mod tests {
         };
         let before = screen(&mut app, &rows, 16);
         // Scrolled up by hand, so the cursor is not on the last line.
-        app.key(key('k'), &rows, t);
-        app.key(key('k'), &rows, t);
+        app.key(code(KeyCode::Up), &rows, t);
+        app.key(code(KeyCode::Up), &rows, t);
         let lists = screen(&mut app, &rows, 16);
         assert_ne!(before, lists);
 
-        assert_eq!(app.key(key('/'), &rows, t), Action::Search);
-        app.start_search(docs());
+        assert_eq!(app.key(key('/'), &rows, t), Action::Search(String::new()));
+        assert_eq!(app.key(key('j'), &rows, t), Action::Search("j".into()));
+        app.start_search(docs(), "j", &rows);
         screen(&mut app, &rows, 16);
-        for c in ['j', 'o', 'k', 'e'] {
+        for c in ['o', 'k', 'e'] {
             assert_eq!(app.key(key(c), &rows, t), Action::None);
         }
         let s = screen(&mut app, &rows, 16);
@@ -2163,22 +2718,24 @@ mod tests {
             "{s:?}"
         );
         for _ in 0..30 {
-            assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::None);
+            app.key(code(KeyCode::Down), &rows, t);
         }
+        assert_eq!(app.key(code(KeyCode::Up), &rows, t), Action::Preview(3));
+        app.key(code(KeyCode::Down), &rows, t);
         let s = screen(&mut app, &rows, 16);
         assert!(
             s.iter().any(|l| l.starts_with("›t1 ")),
             "the chosen one stays in view: {s:?}"
         );
         app.settle(&rows);
-        assert_eq!(app.key(code(KeyCode::Esc), &rows, t), Action::None);
+        assert_eq!(app.key(code(KeyCode::Esc), &rows, t), Action::Leave);
         assert_eq!(screen(&mut app, &rows, 16), lists);
         assert_eq!(app.cursor, Some(14));
 
         // Enter shows the chosen chat, a closed one too;
         // with nothing found it does nothing.
-        app.start_search(docs());
-        app.paste("jokes\n");
+        app.start_search(docs(), "", &rows);
+        app.paste("jokes\n", &rows);
         for _ in 0..8 {
             app.key(code(KeyCode::Down), &rows, t);
         }
@@ -2193,12 +2750,23 @@ mod tests {
         assert_eq!((app.cursor, app.input.is_none()), (Some(3), true));
 
         // A click on a hit, on either of its lines, shows it.
-        app.start_search(docs());
-        app.paste("jokes");
+        app.start_search(docs(), "", &rows);
+        app.paste("jokes", &rows);
         screen(&mut app, &rows, 16);
         assert_eq!(app.click(1, &rows), Action::None);
         assert_eq!(app.click(5, &rows), Action::Show(17));
         assert!(app.input.is_none());
+
+        // Empty: the recent ones, without the one shown; a blank is not typed.
+        let mut rows = rows;
+        rows[19].shown = true;
+        app.start_search(docs(), "", &rows);
+        app.key(key(' '), &rows, t);
+        let s = screen(&mut app, &rows, 16);
+        assert!(s[1].starts_with(" RECENT") && s[2].starts_with("›t19"), "{s:?}");
+        // What acts on a chat takes the one chosen, and ends the filter.
+        assert_eq!(app.key(alt('x'), &rows, t), Action::Close(19));
+        assert_eq!((app.cursor, app.input.is_none()), (Some(19), true));
     }
 
     #[test]

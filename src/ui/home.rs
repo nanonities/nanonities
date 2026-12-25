@@ -2988,9 +2988,9 @@ mod tests {
     }
 
     #[test]
-    fn alt_shift_arrows_walk_the_chats_and_plain_ones_scroll() {
+    fn alt_arrows_walk_the_chats_and_plain_ones_scroll() {
         let (mut h, _d) = three(Live::default());
-        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let both = KeyModifiers::ALT;
         assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::None, "3 is the last");
         // Two at once: each one counts.
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(2));
@@ -3020,7 +3020,7 @@ mod tests {
     #[test]
     fn opening_moves_a_chat_to_the_bottom_and_stepping_does_not() {
         let (mut h, _d) = three(Live::default());
-        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let both = KeyModifiers::ALT;
         assert_eq!(
             (arrow(&mut h, KeyCode::Up, both), arrow(&mut h, KeyCode::Up, both)),
             (Act::Step(2), Act::Step(1))
@@ -3082,7 +3082,7 @@ mod tests {
             Act::None
         );
         // The last conversation comes in, alone, and the offer goes.
-        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let both = KeyModifiers::ALT;
         assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(3));
         let s = screen(&mut h);
         assert!(
@@ -3101,7 +3101,7 @@ mod tests {
     fn the_map_is_a_band_above_the_timeline() {
         let (mut h, d) = talk(Live::default());
         h.remap();
-        let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let both = KeyModifiers::ALT;
         assert_eq!(
             (
                 press(&mut h, 'M', both),
