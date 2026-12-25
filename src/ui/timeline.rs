@@ -923,6 +923,9 @@ impl Reader {
 
 /// What a key does here: scrolls, or goes to the main area.
 fn key(ctx: &Ctx, app: &mut App, k: KeyEvent) -> Result<()> {
+    if let Some(a) = crate::ui::keys::asked(&ctx.keys().unwrap_or_default(), &k, false) {
+        return crate::ui::keys::pass(ctx, a.verb, a.i);
+    }
     let page = app.height.saturating_sub(2) as isize;
     match k.code {
         KeyCode::Up => app.scroll(-1),
