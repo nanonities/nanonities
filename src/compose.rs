@@ -4,7 +4,8 @@
 //! typed and shows it here instead. Showing a chat ends this pane, so the
 //! text is kept in `.nanonities/draft` until it is sent.
 
-use crate::run::{self, Ctx};
+use crate::ctx::Ctx;
+use crate::run;
 use crate::selected;
 use crate::store::Store;
 use crate::text;

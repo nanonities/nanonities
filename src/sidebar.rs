@@ -11,12 +11,16 @@
 //! has the keyboard: otherwise moving here changes nothing visible.
 
 use crate::create;
+use crate::ctx::Ctx;
 use crate::driver::Job;
-use crate::headless::{self, CONFIRM, Told};
+use crate::headless::CONFIRM;
+use crate::home_pane::{self, Told};
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
-use crate::run::{self, Ctx};
+use crate::run;
 use crate::search::{self, Doc, Field, Hit};
 use crate::selected;
+use crate::submit;
+use crate::target;
 use crate::text::{self, cut, wide};
 use crate::topics::{Id, Topics};
 use anyhow::Result;
@@ -238,7 +242,7 @@ fn asking(ctx: &Ctx, n: &Nitty, pane: &str) -> bool {
 pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let panes = ctx.tmux.panes()?;
     let main = ctx.tmux.workspace()?.map(|w| w.main);
-    let target = crate::headless::shown(ctx)?;
+    let target = crate::home_pane::shown(ctx)?;
     let by_id: BTreeMap<u32, _> = panes
         .iter()
         .filter(|p| p.role == "nitty")
@@ -1231,7 +1235,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Preview(id) => drop(run::show(ctx, id, false)?),
         Action::Answer(key) => {
-            if headless::in_main(ctx)?
+            if home_pane::in_main(ctx)?
                 && let Some(ws) = ctx.tmux.workspace()?
             {
                 ctx.tmux.keys(&ws.main, &[&key])?;
@@ -1282,24 +1286,24 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Map => {
             app.map = crate::map::toggle(&ctx.store)?;
-            app.status = if app.map && !headless::in_main(ctx)? {
+            app.status = if app.map && !home_pane::in_main(ctx)? {
                 "The map is on; it shows above the timeline only.".into()
             } else {
                 String::new()
             };
         }
         Action::Search => app.start_search(ctx.store.docs()?),
-        Action::Close(id) => app.status = headless::ask_close(ctx, id).says(),
+        Action::Close(id) => app.status = submit::ask_close(ctx, id).says(),
         Action::Continue(id) => {
             let n = create::continue_from(&ctx.store, id, None)?;
             app.cursor = Some(n.id);
             run::show(ctx, n.id, true)?;
         }
         Action::Screen { now } => {
-            use crate::headless::Toggled;
+            use crate::submit::Toggled;
             // The chat shown now: the last reread may be older.
-            let id = crate::headless::shown(ctx)?;
-            app.status = match crate::headless::toggle(ctx, id, now)? {
+            let id = crate::home_pane::shown(ctx)?;
+            app.status = match crate::submit::toggle(ctx, id, now)? {
                 Toggled::Busy => {
                     app.pending_r = Some(Instant::now());
                     "A turn is running; alt+shift+r again cuts it.".into()
@@ -1312,7 +1316,7 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         Action::Detach => ctx.tmux.detach()?,
         Action::Stay(id) => {
             // The chat that takes the line now: the last reread may be older.
-            let id = headless::shown(ctx)?.or(id);
+            let id = home_pane::shown(ctx)?.or(id);
             if let Some(one) = crate::shift::keep_new(ctx)? {
                 app.status = format!("{one}: one chat for the whole prompt.");
             } else if let Some(id) = id
@@ -1365,11 +1369,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let started = Instant::now();
     let mut began: Option<u64> = None;
     loop {
-        let start = headless::started(&ctx.store).map(|s| s.at);
+        let start = target::started(&ctx.store).map(|s| s.at);
         if start != began {
             began = start;
             // One that starts over in the middle keeps the chat shown.
-            let new = matches!(headless::target(&ctx.store), Some(headless::Target::New { .. }));
+            let new = matches!(target::target(&ctx.store), Some(target::Target::New { .. }));
             if new && ctx.launch_settings().is_ok_and(|s| s.headless) {
                 app.begin();
                 loaded = None;
@@ -1443,7 +1447,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         right &= !matches!(action, Action::Close(_));
         let tell = |app: &App| {
             if right && !app.status.is_empty() {
-                let _ = headless::tell(ctx, &Told::Note(app.status.clone()));
+                let _ = home_pane::tell(ctx, &Told::Note(app.status.clone()));
             }
         };
         if action == Action::None {

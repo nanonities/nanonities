@@ -8,9 +8,9 @@
 
 use crate::config::{AUTO, OFF};
 use crate::config_file::{set_key, write_config};
+use crate::ctx::Ctx;
 use crate::drive::{self, Live, Request};
 use crate::nitty::State;
-use crate::run::Ctx;
 use anyhow::{Context, Result};
 use std::fs;
 

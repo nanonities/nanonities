@@ -21,11 +21,12 @@
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
 use crate::create;
+use crate::ctx::Ctx;
 use crate::embedding;
 use crate::held::{HANDOFF, HANDOFF_WAIT, PASS, SHIFT, WAIT, through};
 use crate::nitty::{AGENTS, NITTY, Nitty, without_header};
 use crate::notice;
-use crate::run::{self, Ctx};
+use crate::run;
 use crate::split::{self, Plan};
 use crate::store::Store;
 use crate::text::{self, title_of};
@@ -466,7 +467,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
 
 /// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::nitty::Nitty) -> bool {
-    n.meta.harness.as_deref() == Some("claude") && !crate::headless::driven(n)
+    n.meta.harness.as_deref() == Some("claude") && !crate::drive::driven(n)
 }
 
 /// Gives n8s's own words, or a line that waited, to the running session.
@@ -541,7 +542,7 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
         }
         if !here.is_empty() {
             // No hook judges a driven chat's lines: nothing to let through.
-            if !crate::headless::driven(n) {
+            if !crate::drive::driven(n) {
                 fs::write(n.file(PASS), "")?;
             }
             type_in(ctx, n, p, &split::kept(message, &parts, &here))?;
@@ -552,7 +553,7 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>
     }
     if left {
         // One conversation: the end of it is where the next line goes.
-        let at = if crate::headless::in_main(ctx)? {
+        let at = if crate::home_pane::in_main(ctx)? {
             children.len() - 1
         } else {
             0

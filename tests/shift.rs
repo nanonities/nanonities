@@ -9,6 +9,7 @@ use common::{Env, args, lines, wait_for};
 use nanonities::config::Layer;
 use nanonities::create;
 use nanonities::held;
+use nanonities::launch;
 use nanonities::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::run;
 use nanonities::shift;
@@ -417,8 +418,8 @@ fn a_long_turn_is_handed_over_by_itself() {
     assert!(store.get(3).is_err(), "handed over once");
 
     // Resumed, it gets the instructions it started with.
-    let (opened, spec) = run::prepare(&env.ctx, 1, Layer::default(), None).unwrap();
-    assert_eq!(opened, run::Opened::Resumed);
+    let (opened, spec) = launch::prepare(&env.ctx, 1, Layer::default(), None).unwrap();
+    assert_eq!(opened, launch::Opened::Resumed);
     assert!(
         spec.argv
             .iter()
@@ -611,7 +612,7 @@ fn own_edits_are_left_out_and_queued_notes_are_added() {
     fs::write(&agents, "changed while closed\n").unwrap();
     n8s(&["note", "1", "while closed"], n.id, "");
     let first = |m| {
-        run::prepare(&env.ctx, n.id, Layer::default(), m)
+        launch::prepare(&env.ctx, n.id, Layer::default(), m)
             .unwrap()
             .1
             .argv

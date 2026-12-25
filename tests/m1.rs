@@ -6,8 +6,9 @@ mod common;
 use common::{args, args_file, wait_for};
 use nanonities::config::Layer;
 use nanonities::create;
+use nanonities::launch::Opened;
 use nanonities::nitty::{RETURN, State};
-use nanonities::run::{self, Closed, Opened};
+use nanonities::run::{self, Closed};
 use std::fs;
 
 #[test]

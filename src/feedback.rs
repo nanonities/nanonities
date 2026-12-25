@@ -3,9 +3,8 @@
 //! allows it, writes a draft; a popup shows all that will be published, and
 //! n8s sends exactly that after the user's yes. The agent never sends.
 
-use crate::config::Layer;
+use crate::ctx::{Ctx, enabled};
 use crate::nitty::WAITING;
-use crate::run::Ctx;
 use crate::store::Store;
 use crate::text::whole;
 use anyhow::{Context, Result, bail, ensure};
@@ -42,16 +41,6 @@ const KEY: &str = "contributions";
 const QUIET: Duration = Duration::from_millis(600);
 /// Longer addresses are refused by GitHub or cut by browsers.
 const URL_MAX: usize = 8000;
-
-/// Whether the user turned it on, in their own configuration. A project's is
-/// never asked: a cloned one could turn it on.
-pub fn enabled(ctx: &Ctx) -> bool {
-    ctx.global_path
-        .as_ref()
-        .and_then(|p| Layer::load(p).ok())
-        .and_then(|l| l.contributions)
-        == Some(true)
-}
 
 fn enable(path: &Path) -> Result<()> {
     let text = if path.exists() {

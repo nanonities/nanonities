@@ -26,17 +26,21 @@
 use crate::approve;
 use crate::compose::{self, Action, Editor};
 use crate::config;
+use crate::ctx::Ctx;
 use crate::drive::{self, LIVE, Live, Request};
 use crate::driver::{self, Answer, Ask};
 use crate::entry::Entry;
 use crate::flow::Flows;
-use crate::headless::{self, CONFIRM, Sent, Target, Told};
+use crate::headless::CONFIRM;
 use crate::held::WAIT;
+use crate::home_pane::{self, Told};
 use crate::map::{self, Map};
 use crate::mode;
 use crate::nitty::{ASKING, Nitty, State, WAITING};
-use crate::run::{self, Ctx};
+use crate::run;
 use crate::store::Store;
+use crate::submit::{self, Sent};
+use crate::target::{self, Target};
 use crate::text::{columns, visible, whole, wrap};
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader};
 use crate::topics::Topics;
@@ -537,7 +541,7 @@ impl Home {
             .values()
             .map(|k| (k.nitty.id, k.nitty.last_open(&line(k))))
             .collect();
-        self.app.visible = headless::started(&ctx.store).map(|s| self.since(&s));
+        self.app.visible = target::started(&ctx.store).map(|s| self.since(&s));
         self.remap();
         self.poll(true);
         Ok(())
@@ -568,7 +572,7 @@ impl Home {
     }
 
     /// The chats written in or chosen since a start.
-    fn since(&self, s: &headless::Start) -> BTreeSet<u32> {
+    fn since(&self, s: &target::Start) -> BTreeSet<u32> {
         let mut out = s.chosen.clone();
         out.extend(
             self.known
@@ -1493,7 +1497,7 @@ fn send(store: &Store, t: Target, text: String) -> Way {
     let (tx, rx) = mpsc::channel();
     let root = store.root.clone();
     std::thread::spawn(move || {
-        let sent = Ctx::new(Store { root }).and_then(|ctx| headless::submit(&ctx, t, &text));
+        let sent = Ctx::new(Store { root }).and_then(|ctx| submit::submit(&ctx, t, &text));
         let _ = tx.send((text, sent));
     });
     rx
@@ -1505,7 +1509,7 @@ fn close(store: &Store, id: u32) -> JoinHandle<()> {
     let root = store.root.clone();
     std::thread::spawn(move || {
         if let Ok(ctx) = Ctx::new(Store { root }) {
-            headless::ask_close(&ctx, id);
+            submit::ask_close(&ctx, id);
         }
     })
 }
@@ -1547,9 +1551,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut loaded: Option<Instant> = None;
     let mut way: Option<Way> = None;
     let mut closing: Option<JoinHandle<()>> = None;
-    let mut heard = headless::last_told(&ctx.store).map(|t| t.0);
+    let mut heard = home_pane::last_told(&ctx.store).map(|t| t.0);
     // A pane that starts over goes on with the start it finds.
-    let start = || headless::started(&ctx.store).map(|s| s.at);
+    let start = || target::started(&ctx.store).map(|s| s.at);
     let mut began = start();
     loop {
         let at = start();
@@ -1560,8 +1564,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             (told, loaded) = (home.target, None);
         }
         // Before the target, which a close writes first.
-        let news = headless::last_told(&ctx.store).filter(|t| Some(&t.0) != heard.as_ref());
-        let now = headless::target(&ctx.store);
+        let news = home_pane::last_told(&ctx.store).filter(|t| Some(&t.0) != heard.as_ref());
+        let now = target::target(&ctx.store);
         let moved = now != told;
         // Chosen here: it is in its place already.
         let here = now == home.target;
@@ -1639,10 +1643,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     // The left pane follows; a stay is for the chat shown.
                     match home.aim() {
                         t @ Target::Chat(id) => ctx.store.opened(id).and_then(|()| {
-                            if headless::target(&ctx.store) == Some(t) {
+                            if target::target(&ctx.store) == Some(t) {
                                 Ok(())
                             } else {
-                                headless::set_target(&ctx.store, t)
+                                target::set_target(&ctx.store, t)
                             }
                         }),
                         Target::New { .. } => Ok(()),
@@ -1676,7 +1680,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
             // Shown in its own screen, or not at all: the input stays with
             // the target both panes know.
-            if chosen.is_some_and(|id| headless::target(&ctx.store) != Some(Target::Chat(id))) {
+            if chosen.is_some_and(|id| target::target(&ctx.store) != Some(Target::Chat(id))) {
                 home.target = told;
             }
         }
@@ -2823,12 +2827,12 @@ mod tests {
         fs::write(store.get(3).unwrap().file(crate::nitty::WROTE), (at - 1).to_string()).unwrap();
         fs::write(store.get(1).unwrap().file(crate::nitty::WROTE), (at - 1).to_string()).unwrap();
         assert_eq!(
-            h.since(&headless::Start {
+            h.since(&target::Start {
                 at,
                 chosen: BTreeSet::new()
             }),
             [2].into()
         );
-        assert_eq!(h.since(&headless::Start { at, chosen: [1].into() }), [1, 2].into());
+        assert_eq!(h.since(&target::Start { at, chosen: [1].into() }), [1, 2].into());
     }
 }

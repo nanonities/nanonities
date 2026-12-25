@@ -8,10 +8,10 @@
 //! and exit. One that ignores it is left alone.
 
 use crate::config::IdleLimits;
+use crate::ctx::Ctx;
 use crate::drive::{self, Live, Request, driven};
 use crate::held::{HANDOFF_WAIT, PASS, SHIFT};
 use crate::nitty::{State, WAITING};
-use crate::run::Ctx;
 use crate::sidebar::{Item, Run};
 use crate::tmux::Pane;
 use anyhow::Result;

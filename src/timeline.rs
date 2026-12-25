@@ -18,10 +18,11 @@
 //! scroll bar stands on the right edge. There the conversations stand by when
 //! the user last opened them (point 21).
 
+use crate::ctx::Ctx;
 use crate::entry::Entry;
 use crate::flow::Flows;
 use crate::nitty::{Nitty, State, WAITING};
-use crate::run::{self, Ctx};
+use crate::run;
 use crate::selected::selected_path;
 use crate::sidebar::{midturn, urgency};
 use crate::store::Store;
