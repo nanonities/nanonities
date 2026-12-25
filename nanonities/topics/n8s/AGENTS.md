@@ -90,6 +90,25 @@ Decided (2026-12-24, nitty 135; built for claude in nitty 136, `src/app/relay.rs
      120k 101. The relay bounds the length of a build, it does not save
      money; reading less does.
 
+Decided (2026-12-25, nitty 233):
+
+9. The read guard. Point 8 is not lowered, and the user's own words are
+   not summarized. Before a tool runs, n8s refuses a large file read or a
+   command that would dump a lot of text, and tells the model to read a
+   small part. Claude and pi. The size is a starting value, not a
+   measurement.
+   Built (nitty 234, `src/app/read_guard.rs`): one rule, both harnesses.
+   A read with no limit, or a limit over 200 lines, is refused when the
+   file is over 16,000 bytes. A command that prints such a file (`cat` and
+   the like), asks `head` or `tail` for more than 200 lines, or prints a
+   long `sed` range, is refused unless a later `head`, `tail` or `wc`
+   keeps the output small. 200 lines and 16,000 bytes are starting values,
+   not a measurement. A command whose size is not known before it runs
+   (`rg`, `git log`, `cargo test`) is not refused. An image is not a text
+   read. Claude: `before_tool` and `n8s claude-before`, a `PreToolUse`
+   deny, including a subagent's call. Pi: `tool_call` in `pi-shift.ts`,
+   which calls `n8s read-guard` and can block before the tool runs.
+
 ## The composer (decided 2026-12-22)
 
 n8s hides the harness's screen and draws the conversation itself. This
@@ -836,6 +855,14 @@ into main):
     root is split: it keeps what every chat needs, the rest goes to
     `nanonities/kinds/talk.md` and `nanonities/kinds/task.md`.
 
+Decided (2026-12-25, nitty 238): the keep-reads-small rule is one of
+point 15's rules true in any project. It is written once, in
+`src/domain/protocol.md`; the talk and task protocols do not repeat it.
+n8s does not scan another project's `AGENTS.md`, and does not suggest
+adding or cleaning lines there. The text names no tools; when a read is
+too large, the read guard names the knobs (The slice, point 9).
+Built (nitty 238, `src/domain/protocol.md`), merged.
+
 ## Contributions
 
 Users of n8s suggest improvements to n8s itself, as an issue or a pull
@@ -1396,8 +1423,13 @@ rename.
   (UI points 22 to 25), which `src/ui/home.rs` draws in the map's band.
   `src/ui/band.rs`: the band's height, and whether the map or the statistics
   have it.
-- `src/app/relay.rs`: the relay (The slice, point 8). `src/domain/relay.rs`:
-  `Relay`, the states of one turn, and its transitions.
+- `src/app/relay.rs`: the relay (The slice, point 8). `before_tool` also
+  applies the read guard. `src/domain/relay.rs`: `Relay`, the states of one
+  turn, and its transitions.
+- `src/app/read_guard.rs`: the read guard (The slice, point 9). One rule for
+  both harnesses: Claude through `relay::before_tool`, pi through
+  `n8s read-guard` on `tool_call`. Starting sizes, not a measurement:
+  200 lines, 16,000 bytes.
 - `src/app/fallback.rs`: the switch to the fallback harness at claude's limit
   (Harness and LLM): what to ask, the answers kept, the chats to move, their
   seed. `src/domain/limit.rs`: `UsageLimit`, the 5-hour or weekly limit, and

@@ -12,8 +12,6 @@ What a chat that builds needs besides the root `AGENTS.md`.
   warnings` and `cargo test 2>&1 | tail -20` pass; nothing needs to be
   unset. More about the tests is in the n8s topic's file, "State of the
   code".
-- Keep output short: search first, read only the lines you need, cut long
-  output with `tail`.
 - When something is built, say so at its point in the topic's file, and
   update "State of the code" there when a module is added or changes its
   job.

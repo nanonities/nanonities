@@ -78,6 +78,17 @@ Decided:
 
 ## Working rules
 
+Decided (2026-12-25, nitty 236): keep reads small. The cost is the bytes
+that enter the context, not which tool returned them, so this file names
+no tools. The read guard names the knobs when a read is too large (n8s
+topic, The slice, point 9). Decided (2026-12-25, nitty 238): the same
+rule for every project is in the binary, `src/domain/protocol.md`. n8s
+does not copy it into another project's `AGENTS.md` (n8s topic,
+Closing).
+
+- Search first, then read a small range. Do not dump a file or a long
+  command: that text stays in the context and is reread on every later
+  request.
 - An agent never pushes, adds a remote, opens a pull request or uploads
   anything by itself. If the user has enabled contributions, n8s may send
   an issue or a pull request from the user's fork, after showing exactly
