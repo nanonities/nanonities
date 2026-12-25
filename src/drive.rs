@@ -19,7 +19,7 @@ use crate::driver::{Answer, Ask, Driver, Event, Job};
 use crate::entry::Entry;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, RESUMED, WAITING};
-use crate::run::Ctx;
+use crate::store::Store;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -467,22 +467,24 @@ fn stop(child: &mut Child, busy: bool) {
     }
 }
 
-pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
-    let n = ctx.store.get(id)?;
+pub fn run(
+    store: &Store,
+    id: u32,
+    mut argv: Vec<String>,
+    permission_mode: impl FnOnce() -> Result<Option<String>>,
+) -> Result<()> {
+    let n = store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
     let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
     let mut s = Session::new(
         driver(harness).with_context(|| format!("no headless driver for chat {id}"))?,
-        Approvals::new(&ctx.store),
+        Approvals::new(store),
     );
     s.live.gated = harness == Harness::Claude && crate::hooks::gated(&argv);
     if harness == Harness::Claude {
         // alt+m may have come since the command was made; from here on, with
         // the lock held, it tells this process.
-        let mode = ctx
-            .launch_settings()?
-            .permission_mode
-            .filter(|m| s.live.gated || m != config::AUTO);
+        let mode = permission_mode()?.filter(|m| s.live.gated || m != config::AUTO);
         crate::drive_claude::set_mode(&mut argv, mode.as_deref());
     }
     println!("chat {id} runs headless: its conversation is in the timeline.");

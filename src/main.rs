@@ -462,7 +462,10 @@ fn main() -> Result<()> {
         }
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Home => nanonities::home::run(&Ctx::new(Store::find(&cwd)?)?)?,
-        Cmd::Drive { id, argv } => nanonities::drive::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,
+        Cmd::Drive { id, argv } => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            nanonities::drive::run(&ctx.store, id, argv, || Ok(ctx.launch_settings()?.permission_mode))?
+        }
         Cmd::Notice { id } => {
             let store = Store::find(&cwd)?;
             let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
