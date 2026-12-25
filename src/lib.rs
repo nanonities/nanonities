@@ -33,6 +33,7 @@ pub mod shift;
 pub mod sidebar;
 pub mod split;
 pub mod stats;
+pub mod text;
 pub mod thread;
 pub mod timeline;
 pub mod tmux;

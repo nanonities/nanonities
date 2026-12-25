@@ -58,26 +58,6 @@ pub fn prompt_of(n: &Nitty) -> &str {
     &n.seed
 }
 
-/// `text` in lines of at most `width` characters, broken at spaces where
-/// there is one.
-pub fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut out = Vec::new();
-    for line in text.split('\n') {
-        let mut rest: Vec<char> = line.replace('\t', "    ").chars().collect();
-        while rest.len() > width {
-            let (end, next) = match rest[..=width].iter().rposition(|c| *c == ' ') {
-                Some(i) if i > 0 => (i, i + 1),
-                _ => (width, width),
-            };
-            out.push(rest[..end].iter().collect());
-            rest.drain(..next);
-        }
-        out.push(rest.into_iter().collect());
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,12 +88,5 @@ mod tests {
         assert_eq!(prompt_of(&c), "go on");
         let d = store.create(None, "t", &format!("The user said yes to building what nitty 1 \"x\" settled. Its return:\n\n- a\n\n{BUILD}\n\nthe thing")).unwrap();
         assert_eq!(prompt_of(&d), "the thing");
-    }
-
-    #[test]
-    fn wraps_at_spaces() {
-        assert_eq!(wrap("one two three", 7), ["one two", "three"]);
-        assert_eq!(wrap("abcdefgh\nx", 3), ["abc", "def", "gh", "x"]);
-        assert_eq!(wrap("", 3), [""]);
     }
 }

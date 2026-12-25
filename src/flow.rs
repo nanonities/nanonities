@@ -9,8 +9,9 @@
 //! created. No model is called.
 
 use crate::nitty::{Nitty, Store, replace};
+use crate::text::cut;
 use crate::thread::{self, Entry};
-use crate::timeline::{Turn, cut, turns};
+use crate::timeline::{Turn, turns};
 use anyhow::Result;
 use std::collections::BTreeMap;
 

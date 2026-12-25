@@ -21,9 +21,10 @@
 use crate::flow::Flows;
 use crate::harness::{CLOSING_PREFIX, HANDOFF_PREFIX};
 use crate::nitty::{Nitty, State, Store, WAITING, without_header};
-use crate::prompt::{prompt_of, selected_path, wrap};
+use crate::prompt::{prompt_of, selected_path};
 use crate::run::{self, Ctx};
 use crate::sidebar::{midturn, urgency};
+use crate::text::{cut, wrap};
 use crate::thread::{self, Entry};
 use crate::topics::Topics;
 use anyhow::Result;
@@ -335,26 +336,6 @@ fn divider(id: u32, chat: &Chat, width: usize, cross: bool) -> Line<'static> {
     text.push_str(&"─".repeat(fill));
     text.push_str(end);
     Line::from(text).cyan().bold()
-}
-
-/// `text` on one line of at most `width` columns, cut with `…`.
-pub(crate) fn cut(text: &str, width: usize) -> String {
-    let (mut out, mut used) = (String::new(), 0);
-    for (i, word) in text.split_whitespace().enumerate() {
-        for c in (i > 0).then_some(' ').into_iter().chain(word.chars()) {
-            used += Span::raw(c.to_string()).width();
-            if used > width {
-                while Span::raw(out.as_str()).width() + 1 > width && out.pop().is_some() {}
-                return if width == 0 {
-                    out
-                } else {
-                    format!("{}…", out.trim_end())
-                };
-            }
-            out.push(c);
-        }
-    }
-    out
 }
 
 /// `● 49 · the prompt, cut…  running`: the state stands on the right.

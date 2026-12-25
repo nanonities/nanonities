@@ -4,9 +4,9 @@
 //! n8s sends exactly that after the user's yes. The agent never sends.
 
 use crate::config::Layer;
-use crate::home::whole;
 use crate::nitty::{Store, WAITING};
 use crate::run::Ctx;
+use crate::text::whole;
 use anyhow::{Context, Result, bail, ensure};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
@@ -119,7 +119,7 @@ fn write(dir: &Path, text: &str, footer: &str) -> Result<()> {
     }
     fs::write(
         &path,
-        format!("# {}\n\n{text}\n\n{footer}\n", crate::shift::title_of(text)),
+        format!("# {}\n\n{text}\n\n{footer}\n", crate::text::title_of(text)),
     )?;
     seen(dir)
 }

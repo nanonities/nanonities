@@ -9,6 +9,7 @@
 use crate::config::Layer;
 use crate::nitty::{Nitty, RETURN, State, Store, WAITING};
 use crate::run::{self, Ctx};
+use crate::text::section;
 use crate::thread;
 use anyhow::{Context, Result};
 use std::collections::BTreeSet;
@@ -22,25 +23,8 @@ const PROMPT_MAX: usize = 1000;
 
 /// A return cut at its last heading `Next`: what comes before, and the task
 /// below it. None without such a heading, or with nothing under it.
-fn next(ret: &str) -> Option<(&str, &str)> {
+pub(crate) fn next(ret: &str) -> Option<(&str, &str)> {
     section(ret, |name| name.eq_ignore_ascii_case("next"))
-}
-
-/// `text` cut at its last heading that `is` takes, given without its `#`s.
-pub(crate) fn section(text: &str, is: impl Fn(&str) -> bool) -> Option<(&str, &str)> {
-    let mut at = 0;
-    let mut found = None;
-    let mut fenced = false;
-    for line in text.split_inclusive('\n') {
-        let start = at;
-        at += line.len();
-        fenced ^= line.trim_start().starts_with("```");
-        let name = line.trim_start_matches('#').trim().trim_end_matches(':');
-        if !fenced && line.starts_with('#') && is(name) {
-            found = Some((text[..start].trim(), text[at..].trim()));
-        }
-    }
-    found.filter(|(_, task)| !task.is_empty())
 }
 
 /// Open nitties whose session wrote a return with a `Next` section in the
@@ -85,7 +69,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     let shown = run::is_shown(ctx, id)?;
     // Not told: the conversation goes on in the build.
     run::end(ctx, id)?;
-    let title = crate::shift::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
+    let title = crate::text::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
     let child = ctx.store.create_kind(Some(id), &title, &seed, Some(id), &kind)?;
     run::open(
         ctx,
@@ -112,7 +96,7 @@ pub fn write(root: &Path, n: &Nitty) -> Result<()> {
 }
 
 /// The collected return. `transcript` is the session's, and its path.
-fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String {
+pub(crate) fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String {
     let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.meta.title);
     out.push_str("Collected by n8s when the chat closed; no model wrote it.\n\n");
 
@@ -207,7 +191,6 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nitty::Store;
 
     #[test]
     fn files_are_unique_relative_and_only_those_that_changed() {

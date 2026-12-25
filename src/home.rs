@@ -31,9 +31,9 @@ use crate::headless::{self, CONFIRM, Sent, Target, Told};
 use crate::map::{self, Map};
 use crate::mode;
 use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
-use crate::prompt::wrap;
 use crate::run::{self, Ctx};
 use crate::shift::WAIT;
+use crate::text::{columns, visible, whole, wrap};
 use crate::thread::Entry;
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
 use crate::topics::Topics;
@@ -197,33 +197,6 @@ pub struct Home {
     tall: bool,
 }
 
-/// `text` with nothing hidden: a control or an invisible character, which a
-/// terminal would leave out, gets a sign. Line breaks stay.
-pub(crate) fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
-    text.trim_end().chars().flat_map(|c| {
-        let (c, times) = match c {
-            '\t' => (' ', 4),
-            '\n' => (c, 1),
-            '\0'..='\x1f' => (char::from_u32(0x2400 + c as u32).unwrap_or('�'), 1),
-            // Among them the tag characters, which can carry a whole text.
-            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{fe00}'..='\u{fe0e}' | '\u{e0000}'..='\u{e0fff}' => ('�', 1),
-            '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => ('�', 1),
-            c if c.is_control() => ('�', 1),
-            c => (c, 1),
-        };
-        std::iter::repeat_n(c, times)
-    })
-}
-
-/// The columns a character takes.
-fn columns(c: char) -> usize {
-    if c.is_ascii() {
-        1
-    } else {
-        Span::raw(c.to_string()).width()
-    }
-}
-
 /// `text` on one line of at most `width` columns: whole if it fits, else cut
 /// and followed by `note`.
 fn one_line(text: &str, width: usize, note: &str) -> String {
@@ -242,29 +215,6 @@ fn one_line(text: &str, width: usize, note: &str) -> String {
             kept = out.len();
         }
     }
-    out
-}
-
-/// `text` in lines of at most `width` columns, broken after a space where
-/// there is one. Nothing is left out.
-pub(crate) fn whole(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(2);
-    let (mut out, mut line, mut used) = (Vec::new(), String::new(), 0);
-    for c in visible(text) {
-        if c == '\n' {
-            out.push(std::mem::take(&mut line));
-            used = 0;
-            continue;
-        }
-        if used + columns(c) > width {
-            let rest = line.rfind(' ').map(|i| line.split_off(i + 1)).unwrap_or_default();
-            used = rest.chars().map(columns).sum();
-            out.push(std::mem::replace(&mut line, rest));
-        }
-        line.push(c);
-        used += columns(c);
-    }
-    out.push(line);
     out
 }
 

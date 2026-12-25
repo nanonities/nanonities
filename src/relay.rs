@@ -188,7 +188,7 @@ fn left(handoff: &str) -> Option<(&str, &str)> {
             .iter()
             .any(|s| name.to_lowercase().starts_with(s))
     };
-    crate::closing::section(handoff, is).filter(|(_, task)| {
+    crate::text::section(handoff, is).filter(|(_, task)| {
         let said = task
             .trim_start_matches(['-', '*', ' '])
             .trim_end_matches(['.', ' ', '\n'])

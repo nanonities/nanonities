@@ -83,7 +83,7 @@ pub fn parts(message: &str, min_words: usize) -> Vec<Range<usize>> {
     let mut short_first = false;
     for r in raw {
         let text = &message[r.clone()];
-        let short = crate::classify::words(text) < min_words;
+        let short = crate::text::words(text) < min_words;
         match out.last_mut() {
             Some(prev) if short || short_first || (!numbered && refers_back(text)) => {
                 prev.end = r.end;
@@ -105,7 +105,7 @@ pub fn parts(message: &str, min_words: usize) -> Vec<Range<usize>> {
 /// Text the user did not type: code, a terminal's output, Markdown from a
 /// reply, wrapped or long prose.
 fn is_paste(message: &str) -> bool {
-    if crate::classify::words(message) > ShiftCfg::SPLIT_MAX_WORDS
+    if crate::text::words(message) > ShiftCfg::SPLIT_MAX_WORDS
         || ["```", "**", OPEN, CLOSE, "[Pasted", "[nanonities]"]
             .iter()
             .any(|s| message.contains(s))

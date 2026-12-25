@@ -10,6 +10,7 @@
 //! starting values (config `[shift]`).
 
 use crate::config::ShiftCfg;
+use crate::text::words;
 use anyhow::{Context, Result};
 use model2vec_rs::model::StaticModel;
 use std::sync::OnceLock;
@@ -207,10 +208,6 @@ pub fn reply_score(message: &str, reply: &str, min_words: usize) -> Result<f32> 
         return Ok(0.0);
     }
     Ok(scores(message, &lines)?.into_iter().fold(0.0, f32::max))
-}
-
-pub fn words(text: &str) -> usize {
-    text.split_whitespace().filter(|w| !w.is_empty()).count()
 }
 
 /// The text the new line is compared to: the title, then the recent lines.

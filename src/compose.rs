@@ -7,6 +7,7 @@
 use crate::nitty::Store;
 use crate::prompt;
 use crate::run::{self, Ctx};
+use crate::text;
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -101,7 +102,7 @@ impl Editor {
     pub(crate) fn lines(&self, width: usize) -> (Vec<String>, usize) {
         let mut typed = self.text.clone();
         typed.insert(self.at, '▏');
-        let lines = prompt::wrap(&typed.into_iter().collect::<String>(), width);
+        let lines = text::wrap(&typed.into_iter().collect::<String>(), width);
         let row = lines.iter().position(|l| l.contains('▏')).unwrap_or(0);
         (lines, row)
     }

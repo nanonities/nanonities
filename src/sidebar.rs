@@ -12,12 +12,11 @@
 
 use crate::drive::Job;
 use crate::headless::{self, CONFIRM, Told};
-use crate::map::wide;
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::prompt;
 use crate::run::{self, Ctx};
 use crate::search::{self, Doc, Field, Hit};
-use crate::timeline::cut;
+use crate::text::{self, cut, wide};
 use crate::topics::{Id, Topics};
 use anyhow::Result;
 use ratatui::crossterm::event::{
@@ -858,7 +857,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let area = f.area();
     let input_height = app.input.as_ref().map_or(0, |i| {
         let width = area.width.max(1) as usize;
-        2 + prompt::wrap(&format!("{}▏", i.text), width)
+        2 + text::wrap(&format!("{}▏", i.text), width)
             .len()
             .min(area.height as usize / 2) as u16
     });
@@ -934,7 +933,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     }
     if let Some(i) = &app.input {
         let mut text = vec![Line::from(""), Line::from(i.label.clone().bold())];
-        let typed = prompt::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
+        let typed = text::wrap(&format!("{}▏", i.text), input.width.max(1) as usize);
         // The end of a long input stays in view.
         let skip = typed.len().saturating_sub(input.height.saturating_sub(2) as usize);
         text.extend(typed.into_iter().skip(skip).map(Line::from));

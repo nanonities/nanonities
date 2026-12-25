@@ -24,6 +24,7 @@ use crate::nitty::{AGENTS, ASKING, NITTY, Nitty, Store, WAITING, without_header}
 use crate::notice;
 use crate::run::{self, Ctx};
 use crate::split::{self, Plan};
+use crate::text::{self, title_of};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -148,7 +149,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         split_below: Some(settings.split_below),
     };
     let answer = classify::is_answer(message, reply) || classify::is_yes_no(message, reply);
-    let score = if answer || classify::words(message) < cfg.min_words() || context.trim().is_empty() {
+    let score = if answer || text::words(message) < cfg.min_words() || context.trim().is_empty() {
         None
     } else {
         classify::score(message, &context).ok()
@@ -694,7 +695,7 @@ fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
 }
 
 /// Starts a new subject's session, on the harness of the nitty it came from.
-fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
+pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
     let layer = crate::config::Layer {
         harness: n.meta.harness.clone(),
         llm: n.meta.llm.clone(),
@@ -880,19 +881,6 @@ pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u3
         }
         Err(_) => Some(n.id),
     }
-}
-
-pub fn title_of(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("untitled");
-    if line.chars().count() <= 60 {
-        return line.to_string();
-    }
-    let cut: String = line.chars().take(59).collect();
-    format!("{}…", cut.trim_end())
 }
 
 #[cfg(test)]
