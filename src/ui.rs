@@ -6,6 +6,7 @@ pub mod feedback_popup;
 pub mod home;
 pub mod keys;
 pub mod map;
+pub mod menu;
 pub mod pane;
 pub mod sidebar;
 pub mod stats;

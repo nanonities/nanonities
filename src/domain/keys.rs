@@ -36,12 +36,13 @@ pub enum Verb {
     List,
     Mode,
     Map,
+    Stats,
     Menu,
     Quit,
 }
 
 /// Each verb, its name in `[keys]`, its key, and what the menu calls it.
-const VERBS: [(Verb, &str, &str, &str); 28] = [
+const VERBS: [(Verb, &str, &str, &str); 29] = [
     (Verb::Pane, "pane", "Tab", "the other pane"),
     (Verb::Up, "up", "M-Up", "the chat above"),
     (Verb::Down, "down", "M-Down", "the chat below"),
@@ -68,6 +69,7 @@ const VERBS: [(Verb, &str, &str, &str); 28] = [
     (Verb::List, "list", "M-l", "list all that waits"),
     (Verb::Mode, "mode", "M-m", "claude's auto mode"),
     (Verb::Map, "map", "M-M", "map on or off"),
+    (Verb::Stats, "stats", "", "statistics on or off"),
     (Verb::Menu, "menu", "?", "all keys"),
     (Verb::Quit, "quit", "", "leave n8s"),
 ];
@@ -367,6 +369,13 @@ impl Keys {
             Some(k) => Some(k.label()),
             None => self.on_screen(verb.name()),
         }
+    }
+
+    /// The key of the answer `i`, from 0.
+    pub fn option(&self, i: usize) -> Option<String> {
+        let first = *self.own.get(&Verb::Option)?;
+        let code = Code::Char(char::from_digit(i as u32 + 1, 10)?);
+        Some(Key { code, ..first }.label())
     }
 
     /// The alt+shift key of `name`.
