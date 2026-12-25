@@ -79,7 +79,7 @@ impl Slot {
     }
 }
 
-fn wide(s: &str) -> usize {
+pub(crate) fn wide(s: &str) -> usize {
     Span::raw(s).width()
 }
 
@@ -276,7 +276,7 @@ impl Map {
             let (mark, mut text) = match state {
                 _ if s.aside => (Style::default().dark_gray(), Style::default().dark_gray()),
                 Doing::Asks => (Style::default().red().bold(), Style::default()),
-                Doing::Running => (Style::default().yellow(), Style::default()),
+                Doing::Running | Doing::Background => (Style::default().yellow(), Style::default()),
                 Doing::Waiting => (Style::default().cyan(), Style::default()),
                 Doing::Finished | Doing::Ended => (Style::default().dim(), Style::default()),
                 Doing::Closed => (Style::default(), Style::default().dark_gray()),

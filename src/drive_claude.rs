@@ -8,7 +8,7 @@
 //! Those arrive only with `--permission-prompt-tool stdio`, a value that
 //! `--help` does not list: without it claude denies what it would ask for.
 
-use crate::drive::{Answer, Ask, Driver, Event, Question, command};
+use crate::drive::{Answer, Ask, Driver, Event, Job, Question, command};
 use crate::thread::fold;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -125,6 +125,14 @@ fn ask(id: &str, r: &Value) -> Ask {
     ask
 }
 
+fn job(v: &Value) -> Job {
+    let line = |k: &str| v[k].as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty());
+    Job {
+        name: line("description").or(line("task_type")).unwrap_or_else(|| "a job".into()),
+        since: v["start_time"].as_u64().map_or_else(crate::clock::seconds, |ms| ms / 1000),
+    }
+}
+
 impl Driver for Claude {
     fn argv(&self, mut argv: Vec<String>, known: bool) -> Vec<String> {
         // A session that ended before its first turn cannot be resumed.
@@ -214,6 +222,7 @@ impl Driver for Claude {
                 self.terminal = names(&v["terminal_slash_commands"]).collect();
                 vec![Event::Began]
             }
+            "system" if v["subtype"] == "background_tasks_changed" => vec![Event::Jobs(v["tasks"].as_array().into_iter().flatten().map(job).collect())],
             "system" if v["subtype"] == "compact_boundary" => vec![Event::Tool("context compacted".into())],
             "stream_event" => {
                 let d = &v["event"]["delta"];
@@ -284,6 +293,20 @@ mod tests {
         assert_eq!(c.refuse("/home/v is a path"), None);
         assert!(c.refuse("/resume").unwrap().contains("alt+shift+r"));
         assert!(c.refuse("/doctor").is_some() && c.refuse("/clear").unwrap().contains("alt+shift+n"));
+    }
+
+    /// As claude 2.1.358 wrote it.
+    #[test]
+    fn the_jobs_in_the_background_are_listed_whole() {
+        let mut c = Claude::default();
+        let tasks = |t: Value| json!({"type":"system","subtype":"background_tasks_changed","tasks":t});
+        let e = one(&mut c, tasks(json!([
+            {"task_id":"b1","task_type":"local_bash","description":"Nap\n now","start_time":1798189894572u64},
+            {"task_id":"b2","task_type":"local_bash","description":"","start_time":1798189895000u64},
+        ])));
+        let job = |name: &str, since| Job { name: name.into(), since };
+        assert_eq!(e, Event::Jobs(vec![job("Nap now", 1798189894), job("local_bash", 1798189895)]));
+        assert_eq!(one(&mut c, tasks(json!([]))), Event::Jobs(Vec::new()));
     }
 
     #[test]

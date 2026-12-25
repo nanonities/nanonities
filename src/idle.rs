@@ -135,11 +135,15 @@ fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
     if driven(&n) {
         // No screen of its own: what it asks or has not sent is in its state.
         let live = Live::load(&n);
-        let free = !live.busy && live.asks.is_empty() && live.queue.is_empty() && drive::requests(&n.dir, live.read).0.is_empty();
-        return Ok(free.then_some(harness));
+        return Ok((is_free(&live) && drive::requests(&n.dir, live.read).0.is_empty()).then_some(harness));
     }
     let name = n.meta.harness.as_deref().unwrap_or_default();
     Ok(input_empty(name, &ctx.tmux.capture_styled(&pane.id)?).then_some(harness))
+}
+
+/// Whether a driven chat has nothing left to do or to ask.
+fn is_free(live: &Live) -> bool {
+    !live.busy && live.asks.is_empty() && live.jobs.is_empty() && live.queue.is_empty()
 }
 
 /// The processes started by `pid`; none when it cannot be read.
@@ -302,6 +306,12 @@ mod tests {
     use super::*;
 
     const L: Limits = Limits { after: 3600.0, cap: 2, quiet: 300.0 };
+
+    #[test]
+    fn a_chat_with_jobs_in_the_background_is_kept() {
+        assert!(is_free(&Live::default()));
+        assert!(!is_free(&Live { jobs: vec![drive::Job::default()], ..Live::default() }));
+    }
 
     #[test]
     fn a_chat_is_due_by_time_or_over_the_cap() {

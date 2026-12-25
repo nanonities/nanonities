@@ -67,6 +67,8 @@ const QUESTION: usize = 8;
 /// for the one before it. A starting value.
 const SEEN: Duration = Duration::from_millis(400);
 
+/// The columns a background job's name may take there: its time follows.
+const JOB: usize = 40;
 /// The star of the progress line: it opens and closes, one shape per `TICK`.
 const STAR: [&str; 10] = ["·", "✢", "✳", "✶", "✻", "✽", "✻", "✶", "✳", "✢"];
 /// What a running turn is called, one word for the whole turn. They claim
@@ -247,10 +249,9 @@ fn whole(text: &str, width: usize) -> Vec<String> {
     out
 }
 
-/// `✻ Weaving… 1m 05s · 4 tool calls`: the star pulses and a light runs over
+/// `✻ Weaving… 1m 05s · 4 tool calls`, `word` being `Weaving…`: the star pulses and a light runs over
 /// the word. `frame` counts `TICK`s.
 fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
-    let word = format!("{word}…");
     let mut out = vec![Span::raw(format!("{} ", STAR[frame % STAR.len()])).yellow().bold()];
     // The light's middle: it comes in and goes out at the edges.
     let at = frame % (word.chars().count() + DARK);
@@ -262,15 +263,6 @@ fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
     Line::from(out)
 }
 
-/// `45s`, `1m 05s`, `2h 03m`.
-fn lasted(secs: u64) -> String {
-    match secs {
-        0..60 => format!("{secs}s"),
-        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
-        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
-    }
-}
-
 impl Known {
     fn doing(&self) -> Doing {
         let live = self.live.as_ref();
@@ -278,6 +270,7 @@ impl Known {
             State::Closed => Doing::Closed,
             _ if self.asking || live.is_some_and(|l| !l.asks.is_empty()) => Doing::Asks,
             _ if live.is_some_and(|l| l.busy) || (self.screen && !self.waiting) => Doing::Running,
+            _ if self.driven && live.is_some_and(|l| !l.jobs.is_empty()) => Doing::Background,
             _ if (self.driven || self.screen) && self.question => Doing::Waiting,
             _ if self.driven || self.screen => Doing::Finished,
             _ => Doing::Ended,
@@ -540,7 +533,7 @@ impl Home {
     /// send. Its turn is in the transcript.
     fn left(n: &Nitty) -> Option<Live> {
         let live = Live::load(n);
-        (!live.note.is_empty() || !live.queue.is_empty()).then(|| Live { busy: false, turn: None, asks: Vec::new(), ..live })
+        (!live.note.is_empty() || !live.queue.is_empty()).then(|| Live { busy: false, turn: None, asks: Vec::new(), jobs: Vec::new(), ..live })
     }
 
     /// Reads what the drivers wrote since the last time. Lays the timeline
@@ -1040,26 +1033,31 @@ impl Home {
         if !own.is_empty() { format!("! waits for your answer in its own screen: {} ({})", own.join(", "), if hidden { "choose it on the left" } else { "click its line" }) } else { String::new() }
     }
 
-    /// The line above the input while the chat it names works, or while a
-    /// line is on its way. None when it stopped to ask.
+    /// The line above the input while the chat it names works, in a turn or
+    /// in the background, or while a line is on its way. None when it stopped to ask.
     fn working(&self, millis: u128) -> Option<Line<'static>> {
         let frame = (millis / TICK.as_millis()) as usize;
         if self.sending {
-            return Some(progress("Sending", "", frame));
+            return Some(progress("Sending…", "", frame));
         }
-        let live = self.chat().filter(|k| k.doing() == Doing::Running)?.live.as_ref().filter(|l| l.busy)?;
+        let k = self.chat()?;
+        if k.doing() == Doing::Background {
+            let (name, more, time) = drive::jobs_say(&k.live.as_ref()?.jobs, (millis / 1000) as u64)?;
+            return Some(progress(&format!("In background: {}{more}", one_line(&name, JOB, "")), &format!("· {time}"), frame));
+        }
+        let live = Some(k).filter(|k| k.doing() == Doing::Running)?.live.as_ref().filter(|l| l.busy)?;
         let turn = live.turn.as_ref();
         // A driver of an older build does not say since when.
         let since = if live.since.is_empty() { turn.map_or("", |t| t.at.as_str()) } else { &live.since };
         let since = crate::clock::parse(since);
         let word = WORDS[since.unwrap_or(0) as usize % WORDS.len()];
-        let mut note: Vec<String> = since.map(|s| lasted(((millis / 1000) as u64).saturating_sub(s))).into_iter().collect();
+        let mut note: Vec<String> = since.map(|s| crate::clock::lasted(((millis / 1000) as u64).saturating_sub(s))).into_iter().collect();
         match turn.map_or(0, |t| t.entries.iter().filter(|e| matches!(e, Entry::Tool(_))).count()) {
             0 => {}
             1 => note.push("1 tool call".into()),
             n => note.push(format!("{n} tool calls")),
         }
-        Some(progress(word, &note.join(" · "), frame))
+        Some(progress(&format!("{word}…"), &note.join(" · "), frame))
     }
 
     fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
@@ -1396,6 +1394,36 @@ mod tests {
     }
 
     #[test]
+    fn background_jobs_have_a_moving_line_and_come_after_asks_and_turns() {
+        let job = |name: &str, since| drive::Job { name: name.into(), since };
+        let (mut h, _d) = home(Live { jobs: vec![job("Run the tests", 1_000)], ..Live::default() });
+        let at = |h: &Home, ms: u128| h.working(1_000_000 + ms).unwrap();
+        assert_eq!(at(&h, 250_000).to_string().chars().skip(2).collect::<String>(), "In background: Run the tests · 4m 10s");
+        assert_ne!(at(&h, 250_000), at(&h, 250_100));
+        assert!(at(&h, 251_000).to_string().ends_with("4m 11s"));
+        assert!(screen(&mut h).contains("In background: Run the tests · "));
+        let k = h.known.get_mut(&1).unwrap();
+        // The last reply ended with a question: the jobs still come first.
+        (k.waiting, k.question) = (true, true);
+        assert_eq!(k.doing(), Doing::Background);
+        k.live.as_mut().unwrap().busy = true;
+        assert_eq!(k.doing(), Doing::Running);
+        k.live.as_mut().unwrap().asks.push(Ask::default());
+        assert_eq!(k.doing(), Doing::Asks);
+        let live = k.live.as_mut().unwrap();
+        (live.busy, live.asks) = (false, Vec::new());
+        live.jobs = vec![job(&"long ".repeat(20), 1_000), job("b", 2_000)];
+        assert!(at(&h, 5_000).to_string().ends_with("… +1 · 5s"), "{}", at(&h, 5_000));
+        let k = h.known.get_mut(&1).unwrap();
+        k.live.as_mut().unwrap().jobs.clear();
+        assert_eq!(k.doing(), Doing::Waiting);
+        // What a process that was killed left behind.
+        k.live.as_mut().unwrap().jobs = vec![job("a", 1)];
+        k.driven = false;
+        assert_eq!(k.doing(), Doing::Ended);
+    }
+
+    #[test]
     fn a_running_turn_has_a_moving_line_above_the_input() {
         let since = "2026-12-23T10:00:00Z";
         let live = Live { busy: true, since: since.into(), turn: turn(vec![Entry::Tool("a".into()), Entry::Tool("b".into())]), ..Live::default() };
@@ -1419,7 +1447,7 @@ mod tests {
         assert_eq!(h.working(start), None);
         h.sending = true;
         assert!(h.working(start).unwrap().to_string().contains("Sending…"));
-        assert_eq!([lasted(9), lasted(60), lasted(7_380)], ["9s", "1m 00s", "2h 03m"]);
+        assert_eq!([crate::clock::lasted(9), crate::clock::lasted(60), crate::clock::lasted(7_380)], ["9s", "1m 00s", "2h 03m"]);
     }
 
     #[test]

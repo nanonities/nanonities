@@ -10,6 +10,8 @@
 //! panes. The title bar and the selected row light up only while this pane
 //! has the keyboard: otherwise moving here changes nothing visible.
 
+use crate::drive::Job;
+use crate::map::wide;
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::prompt;
 use crate::headless::{self, CONFIRM, Told};
@@ -35,6 +37,10 @@ const EXCERPT: usize = 21;
 /// The mark of a running session with network traffic, one per `FRAME`.
 const MOVING: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const FRAME: Duration = Duration::from_millis(100);
+
+/// The mark of a chat with jobs in the background, one per `TURN` frames.
+const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
+const TURN: usize = 4;
 
 /// Whether a nitty's harness runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +70,8 @@ pub struct Item {
     pub waiting: bool,
     /// It stopped in the middle of a turn: it cannot go on without an answer.
     pub asks: bool,
+    /// What runs in the background, when its turn ended and it asks nothing.
+    pub jobs: Vec<Job>,
     /// What it asks: inside a turn, or at the end of its last reply.
     pub question: Option<String>,
     /// When it began to run, or its turn ended, in seconds since the epoch;
@@ -88,6 +96,8 @@ impl Item {
         match (self.state, self.run) {
             (State::Proposed, _) => "○",
             (State::Open, Run::Running) if self.asks => "!",
+            // Before the return: a build waits for them.
+            (State::Open, Run::Running) if !self.jobs.is_empty() => "◐",
             _ if self.has_return => "↩",
             (State::Open, Run::Running) if self.waiting && self.question.is_some() => "◆",
             (State::Open, Run::Running) if self.waiting => "✓",
@@ -110,6 +120,7 @@ impl Item {
                 None if self.since == 0 => "stopped".into(),
                 None => format!("finished · {}", crate::clock::local(self.since, now)),
             },
+            (State::Open, Run::Running) if !self.jobs.is_empty() => self.jobs_say(now, usize::MAX),
             (State::Open, Run::Running) => match now.saturating_sub(self.since) {
                 0..60 => "running".into(),
                 s @ 60..3600 => format!("running · {} min", s / 60),
@@ -122,6 +133,18 @@ impl Item {
 }
 
 impl Item {
+    /// `in background: Run the tests +1 · 4m 10s` in `room` columns. Short of
+    /// room the first words go, then the job's name is cut, never the time.
+    fn jobs_say(&self, now: u64, room: usize) -> String {
+        let Some((name, more, time)) = crate::drive::jobs_say(&self.jobs, now) else { return String::new() };
+        let tail = format!("{more} · {time}");
+        let whole = format!("in background: {name}{tail}");
+        if wide(&whole) <= room {
+            return whole;
+        }
+        format!("bg: {}{tail}", cut(&name, room.saturating_sub(4 + wide(&tail))))
+    }
+
     /// Whether its row is in "Recent chats": it works, needs the user or did
     /// not start. What is finished, stopped or closed is below.
     fn current(&self) -> bool {
@@ -144,13 +167,15 @@ fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
 
 /// Whether a chat with this mark works, or cannot go on without the user.
 pub(crate) fn midturn(mark: &str) -> bool {
-    matches!(mark, "!" | "●")
+    matches!(mark, "!" | "●" | "◐")
 }
 
 /// How much a mark matters among those of one conversation: what cannot go on
-/// without the user, what works, what asks, what is finished, then the rest.
+/// without the user, what works, what asks, what has jobs in the background,
+/// what is finished, then the rest. In one chat the jobs come before the
+/// question; those of another chat do not hide it.
 pub(crate) fn urgency(mark: &str) -> usize {
-    ["!", "●", "◆", "✓", "○", "◌", "↩"].iter().rev().position(|m| *m == mark).map_or(0, |i| i + 1)
+    ["!", "●", "◆", "◐", "✓", "○", "◌", "↩"].iter().rev().position(|m| *m == mark).map_or(0, |i| i + 1)
 }
 
 /// The rows of "Recent chats" and of "Closed chats", the newest line on top: of
@@ -222,10 +247,11 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
             let ask = live.as_ref().and_then(|l| l.asks.first());
             let asks = ask.is_some() || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id));
             let ended = std::fs::metadata(n.file(WAITING)).ok();
+            let jobs = live.as_ref().filter(|l| !asks && !l.busy).map(|l| l.jobs.clone()).unwrap_or_default();
             let wrote = n.last_write();
             let question = match ask {
                 Some(a) => Some(a.questions.first().map_or(if a.wants.is_empty() { &a.title } else { &a.wants }, |q| &q.text).clone()),
-                None if !asks && ended.is_some() && n.meta.state == State::Open => crate::thread::question(&ctx.store.root, n),
+                None if !asks && jobs.is_empty() && ended.is_some() && n.meta.state == State::Open => crate::thread::question(&ctx.store.root, n),
                 None => None,
             };
             let since = match &ended {
@@ -244,8 +270,9 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
                 wrote,
-                waiting: asks || ended.is_some(),
+                waiting: asks || (jobs.is_empty() && ended.is_some()),
                 asks,
+                jobs,
                 question,
                 since,
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
@@ -915,6 +942,7 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
         "!" => ("!", style.red().bold()),
         "●" if moving => (MOVING[app.frame % MOVING.len()], style.cyan()),
         m if moving => (m, style.cyan()),
+        "◐" => (TURNING[app.frame / TURN % TURNING.len()], if moving { style.cyan() } else { style }),
         "✓" => ("✓", style.dim()),
         m => (m, style),
     };
@@ -927,7 +955,9 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     };
     let title = fit(&r.title, width.saturating_sub(wide(lead) + 2 + usage.len()));
     let blank = " ".repeat(wide(lead) + 2);
-    let state = fit(&speaks.says(now), width.saturating_sub(blank.len()));
+    let room = width.saturating_sub(blank.len());
+    let says = if speaks.mark() == "◐" { speaks.jobs_say(now, room) } else { speaks.says(now) };
+    let state = fit(&says, room);
     [
         Line::from(vec![Span::styled(lead, style), Span::styled(mark, tint), Span::styled(format!(" {title}"), style), Span::styled(usage, meter)]),
         Line::from(Span::styled(blank + &state, under)),
@@ -1304,6 +1334,7 @@ mod tests {
             wrote,
             waiting: false,
             asks: false,
+            jobs: Vec::new(),
             question: None,
             since: 0,
             shown: false,
@@ -1499,6 +1530,37 @@ mod tests {
         assert_ne!(app.click_at(25, 1, &rows), Action::Map);
         // Without chats there is no heading to stand beside.
         assert!(!screen(&mut App::default(), &[], 11).join("").contains("map"));
+    }
+
+    #[test]
+    fn jobs_in_the_background_show_with_their_time_and_stay_on_top() {
+        let now = 1_798_000_000;
+        let job = |name: &str| Job { name: name.into(), since: now - 250 };
+        let mut rows = vec![item(1, None, 1, State::Open, 5), item(2, None, 1, State::Open, 9)];
+        rows[0].jobs = vec![job("Run the tests")];
+        rows[0].has_return = true;
+        assert_eq!((rows[0].mark(), rows[0].says(now).as_str()), ("◐", "in background: Run the tests · 4m 10s"));
+        assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the tests · 4m 10s");
+        rows[0].jobs.push(job("b"));
+        assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the t… +1 · 4m 10s");
+        assert_eq!(sections(&rows), [vec![1, 0], vec![]]);
+        // An ask comes first.
+        rows[0].asks = true;
+        assert_eq!(rows[0].mark(), "!");
+        rows[0].asks = false;
+        // The mark turns.
+        let mut app = App::default();
+        let first = screen(&mut app, &rows, 20).join("\n");
+        app.frame += TURN;
+        let then = screen(&mut app, &rows, 20).join("\n");
+        assert!(first.contains("◐ t1") && then.contains("◓ t1") && first.contains("bg: "), "{first}\n{then}");
+        // Of an earlier chat of a conversation: over a finished one, not
+        // over its question.
+        rows[1].flow = 1;
+        rows[1].waiting = true;
+        assert_eq!(speaks(&rows, &rows[1]).id, 1);
+        rows[1].question = Some("which?".into());
+        assert_eq!(speaks(&rows, &rows[1]).id, 2);
     }
 
     #[test]

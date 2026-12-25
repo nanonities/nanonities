@@ -181,7 +181,7 @@ fn left(handoff: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether this chat's turn has ended with a handoff that n8s asked for and
-/// that leaves work.
+/// that leaves work, and nothing runs in the background any more.
 pub fn is_ready(n: &Nitty) -> bool {
     n.meta.state == State::Open
         && state(n).is_some_and(|s| s == ASKED || s == STOPPED)
@@ -189,6 +189,7 @@ pub fn is_ready(n: &Nitty) -> bool {
         // Empty: the turn ended, and was not cut short.
         && fs::metadata(n.file(WAITING)).is_ok_and(|m| m.len() == 0)
         && fs::read_to_string(n.file(HANDOFF)).is_ok_and(|h| left(&h).is_some())
+        && !crate::drive::has_jobs(n)
 }
 
 pub fn ready(store: &Store) -> Result<Vec<u32>> {
@@ -308,6 +309,11 @@ mod tests {
         assert!(is_ready(&n));
         fs::write(n.file(HANDOFF), "Half.\n\n## Next step\n\nThe tests.").unwrap();
         assert!(is_ready(&n));
+        let lock = fs::File::create(n.file(crate::drive::LOCK)).unwrap();
+        lock.lock().unwrap();
+        crate::drive::Live { jobs: vec![Default::default()], ..Default::default() }.save(&n.dir).unwrap();
+        assert!(!is_ready(&n), "a job runs in the background");
+        drop(lock);
         fs::write(n.file(WAITING), crate::nitty::RESUMED).unwrap();
         assert!(!is_ready(&n), "cut short by the user");
         fs::remove_file(n.file(WAITING)).unwrap();

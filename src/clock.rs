@@ -52,6 +52,15 @@ pub fn span(secs: u64) -> String {
     }
 }
 
+/// `45s`, `1m 05s`, `2h 03m`.
+pub fn lasted(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}s"),
+        60..3600 => format!("{}m {:02}s", secs / 60, secs % 60),
+        _ => format!("{}h {:02}m", secs / 3600, secs % 3600 / 60),
+    }
+}
+
 /// When something ended, as the user's clock says it: `14:52`, or `23 Dec`
 /// when that was not today. Both in seconds since the epoch.
 pub fn local(secs: u64, now: u64) -> String {
