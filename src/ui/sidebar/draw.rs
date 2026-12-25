@@ -4,7 +4,7 @@ use super::{App, Kind, sections};
 use crate::app::rows::{Item, speaks};
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::search::Field;
-use crate::domain::text::{self, cut};
+use crate::domain::text::{self, truncate};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
@@ -280,7 +280,7 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     let lead = if selected { "›" } else { " " };
     let usage = r.usage.map(|p| format!(" {p}%")).unwrap_or_default();
     let fit = |text: &str, room: usize| {
-        let text = cut(text, room);
+        let text = truncate(text, room);
         let pad = " ".repeat(room.saturating_sub(wide(&text)));
         text + &pad
     };
@@ -317,7 +317,7 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
 fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     let width = area.width as usize;
     let height = area.height as usize;
-    let cut = |s: &str, room: usize| -> String {
+    let shorten = |s: &str, room: usize| -> String {
         if s.chars().count() <= room {
             s.to_string()
         } else {
@@ -349,11 +349,15 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
         }
         let lead = if chosen { "›" } else { " " };
         let room = width.saturating_sub(3);
-        let line = format!("{lead}{:<room$} {}", cut(&h.title, room), row.map_or(" ", Item::mark));
+        let line = format!(
+            "{lead}{:<room$} {}",
+            shorten(&h.title, room),
+            row.map_or(" ", Item::mark)
+        );
         let to = Some(h.id);
         all.push((to, Line::from(Span::styled(line, style))));
         if h.field != Field::Title {
-            let under = cut(&format!("  {} {}", h.field.name(), h.excerpt), width);
+            let under = shorten(&format!("  {} {}", h.field.name(), h.excerpt), width);
             all.push((to, Line::from(under.dark_gray())));
         }
         if chosen {

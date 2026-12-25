@@ -17,7 +17,7 @@ const PROMPT_MAX: usize = 1000;
 
 /// A return cut at its last heading `Next`: what comes before, and the task
 /// below it. None without such a heading, or with nothing under it.
-pub(crate) fn next(ret: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_next(ret: &str) -> Option<(&str, &str)> {
     section(ret, |name| name.eq_ignore_ascii_case("next"))
 }
 
@@ -164,7 +164,7 @@ mod tests {
             store.create(None, "t", "").unwrap();
         }
         let old = store.get(NittyId(2)).unwrap().file(RETURN);
-        let n = crate::app::moves::to(&store, NittyId(2), Some(NittyId(1))).unwrap();
+        let n = crate::app::moves::move_to(&store, NittyId(2), Some(NittyId(1))).unwrap();
         let t = serde_json::json!({"message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":old}}]}}).to_string();
         assert!(files(&t, dir.path(), &n.dir).is_empty());
     }
@@ -172,13 +172,13 @@ mod tests {
     #[test]
     fn the_task_is_the_last_next_section() {
         assert_eq!(
-            next("- Decided: x\n\n## Next\n\nBuild x\n\n### Tests\nall"),
+            split_next("- Decided: x\n\n## Next\n\nBuild x\n\n### Tests\nall"),
             Some(("- Decided: x", "Build x\n\n### Tests\nall"))
         );
-        assert_eq!(next("a\n# next:\nb"), Some(("a", "b")));
-        assert_eq!(next("a\n## Next\n"), None);
-        assert_eq!(next("a\n## Next steps\nb"), None);
-        assert_eq!(next("Next\nb\n```\n## Next\nc\n```"), None);
+        assert_eq!(split_next("a\n# next:\nb"), Some(("a", "b")));
+        assert_eq!(split_next("a\n## Next\n"), None);
+        assert_eq!(split_next("a\n## Next steps\nb"), None);
+        assert_eq!(split_next("Next\nb\n```\n## Next\nc\n```"), None);
     }
 
     #[test]

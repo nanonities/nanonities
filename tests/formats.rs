@@ -5,7 +5,7 @@
 use nanonities::app::{relay, shift};
 use nanonities::domain::nitty::Nitty;
 use nanonities::domain::nitty::NittyId;
-use nanonities::domain::shift::Cut;
+use nanonities::domain::shift::HoldReason;
 use nanonities::store::{Store, held};
 use std::fs;
 use std::path::Path;
@@ -289,7 +289,7 @@ fn due(store: &Store) -> Vec<(String, bool)> {
     let due = shift::due(store).unwrap().into_iter();
     due.map(|id| {
         let offer = held::offer(&store.get(id).unwrap()).unwrap().unwrap();
-        (offer.line, offer.cut == Cut::Budget)
+        (offer.line, offer.reason == HoldReason::Budget)
     })
     .collect()
 }

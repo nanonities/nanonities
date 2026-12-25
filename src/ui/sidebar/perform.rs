@@ -88,7 +88,7 @@ pub(super) fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             }
         }
         Action::MoveUnder { id, parent } => {
-            crate::app::moves::to(&ctx.store, id, parent)?;
+            crate::app::moves::move_to(&ctx.store, id, parent)?;
             app.status = match parent {
                 Some(p) => format!("{id} → under {p}"),
                 None => format!("{id} → top level"),
@@ -136,13 +136,13 @@ pub(super) fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             };
         }
         Action::Detach => ctx.tmux.detach()?,
-        Action::Stay(id) => {
+        Action::KeepHere(id) => {
             // The chat that takes the line now: the last reread may be older.
             let id = home_pane::shown(ctx)?.or(id);
             if let Some(one) = crate::app::shift::keep_new(ctx)? {
                 app.status = format!("{one}: one chat for the whole prompt.");
             } else if let Some(id) = id
-                && crate::app::shift::stay(ctx, id)?
+                && crate::app::shift::keep_here(ctx, id)?
             {
                 app.status = format!("{id}: staying in this session.");
             }

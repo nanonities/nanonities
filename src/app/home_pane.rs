@@ -14,11 +14,11 @@ use std::fs;
 pub const HOME: &str = "home";
 
 /// The last thing the line under the input has to say.
-const TOLD: &str = "told.json";
+const FILE: &str = "told.json";
 
 /// What the line under the input tells, whichever pane or key asked.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub enum Told {
+pub enum Report {
     /// The chat closed: it folds.
     Closed(NittyId),
     /// Its turn runs: asked again within [`CONFIRM`], it is cut.
@@ -26,33 +26,33 @@ pub enum Told {
     Note(String),
 }
 
-impl Told {
+impl Report {
     pub fn says(&self) -> String {
         match self {
-            Told::Closed(id) => format!("{id} closed"),
-            Told::Running(id) => format!("{id}: a turn is running: again to cut it and close"),
-            Told::Note(s) => s.clone(),
+            Report::Closed(id) => format!("{id} closed"),
+            Report::Running(id) => format!("{id}: a turn is running: again to cut it and close"),
+            Report::Note(s) => s.clone(),
         }
     }
 }
 
-/// Tells it under the input, when the timeline has the right side.
-pub fn tell(ctx: &Ctx, told: &Told) -> Result<()> {
+/// Shows it under the input, when the timeline has the right side.
+pub fn report(ctx: &Ctx, report: &Report) -> Result<()> {
     if !in_main(ctx)? {
         return Ok(());
     }
     let at = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    let path = ctx.store.dir().join(TOLD);
+    let path = ctx.store.dir().join(FILE);
     let tmp = path.with_extension(format!("{}.new", std::process::id()));
-    fs::write(&tmp, serde_json::to_string(&(at.to_string(), told))?)?;
+    fs::write(&tmp, serde_json::to_string(&(at.to_string(), report))?)?;
     Ok(fs::rename(&tmp, path)?)
 }
 
-/// What was told last, and a stamp that is new each time.
-pub fn last_told(store: &Store) -> Option<(String, Told)> {
-    serde_json::from_str(&fs::read_to_string(store.dir().join(TOLD)).ok()?).ok()
+/// What was reported last, and a stamp that is new each time.
+pub fn last_report(store: &Store) -> Option<(String, Report)> {
+    serde_json::from_str(&fs::read_to_string(store.dir().join(FILE)).ok()?).ok()
 }
 
 /// Whether the timeline has the right side.

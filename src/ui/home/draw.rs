@@ -2,11 +2,11 @@
 
 use super::Home;
 use super::asks::{Key, key_of, offered};
-use super::input::{Hit, told_kinds};
+use super::input::{AskButton, told_kinds};
 use super::known::Host;
 use super::run::TICK;
 use crate::app::headless::CONFIRM;
-use crate::app::home_pane::Told;
+use crate::app::home_pane::Report;
 use crate::app::mode;
 use crate::app::monitor;
 use crate::app::target::Target;
@@ -20,7 +20,7 @@ use crate::domain::shift::WAIT;
 use crate::domain::text::{columns, visible, whole, wide, wrap};
 use crate::harness::driver::{self, Answer, Ask};
 use crate::ui::band;
-use crate::ui::timeline::{CROSS, CROSS_WIDTH};
+use crate::ui::timeline::{CLOSE, CLOSE_WIDTH};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
@@ -29,7 +29,7 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use std::time::SystemTime;
 
 /// Under the input while a cut waits.
-pub(super) const CUT: &str = "new context · alt+shift+s stay";
+pub(super) const HELD: &str = "new context · alt+shift+s stay";
 /// In the empty right side of a start.
 pub(super) const LAST: &str = "alt+shift+↑ last conversation";
 /// The most lines the model's description of a call gets.
@@ -99,7 +99,7 @@ impl Home {
     /// is shown under its first chat's, and the line goes to its latest.
     pub(super) fn title(&self, harnesses: (Harness, Harness)) -> String {
         let (default, second) = harnesses;
-        let k = match self.aim() {
+        let k = match self.destination() {
             Target::New { other } => return format!(" → new chat · {} ", if other { second } else { default }),
             Target::Chat(id) => match self.known.get(&id) {
                 Some(k) => k,
@@ -129,9 +129,9 @@ impl Home {
     }
 
     /// The lines above the input: what is asked, and the answers there are.
-    fn ask_lines(&self, width: usize) -> Vec<(Line<'static>, Option<Hit>)> {
+    fn ask_lines(&self, width: usize) -> Vec<(Line<'static>, Option<AskButton>)> {
         let Some((id, a)) = self.ask() else { return Vec::new() };
-        let mut out: Vec<(Line<'static>, Option<Hit>)> = Vec::new();
+        let mut out: Vec<(Line<'static>, Option<AskButton>)> = Vec::new();
         let head = |l: String| {
             Line::from(vec![
                 Span::raw(l.chars().take(1).collect::<String>()).red().bold(),
@@ -147,7 +147,7 @@ impl Home {
             };
             (
                 Line::from(format!("  {waiting} wait for an answer; {keys}")).dark_gray(),
-                Some(Hit::List),
+                Some(AskButton::List),
             )
         });
         if let Some(q) = self.question() {
@@ -182,7 +182,7 @@ impl Home {
             } else {
                 out.push((
                     Line::from("  click here to type an answer; alt+n no answer").dark_gray(),
-                    Some(Hit::Write(id)),
+                    Some(AskButton::Write(id)),
                 ));
             }
             return out;
@@ -216,7 +216,7 @@ impl Home {
             };
             out.push((
                 Line::from(format!("  {}", one_line(short, inner, note))).dark_gray(),
-                Some(Hit::Full),
+                Some(AskButton::Full),
             ));
         }
         if let Some(why) = &a.always_asked {
@@ -225,14 +225,14 @@ impl Home {
                 None,
             ));
         }
-        let mut offer = |text: String, hit: Hit| {
+        let mut offer = |text: String, button: AskButton| {
             out.extend(
                 whole(&text, width)
                     .into_iter()
-                    .map(|l| (Line::from(l).cyan(), Some(hit.clone()))),
+                    .map(|l| (Line::from(l).cyan(), Some(button.clone()))),
             )
         };
-        offer("  alt+y  yes, this time".into(), Hit::Answer(Answer::Allow));
+        offer("  alt+y  yes, this time".into(), AskButton::Answer(Answer::Allow));
         let (what, others) = (
             if a.always_asked.is_some() {
                 "this and all else"
@@ -243,21 +243,21 @@ impl Home {
         );
         offer(
             format!("  alt+a  yes to {what} in {id}, until its turn ends"),
-            Hit::Auto(false),
+            AskButton::Auto(false),
         );
         if others {
             offer(
                 "  alt+shift+a  the same in every chat running now".into(),
-                Hit::Auto(true),
+                AskButton::Auto(true),
             );
         }
         if !a.kinds.is_empty() {
             offer(
                 format!("  alt+g  yes to {} in every chat, from now on", told_kinds(offered(a))),
-                Hit::Lasting,
+                AskButton::Lasting,
             );
         }
-        offer("  alt+n  no".into(), Hit::Answer(Answer::Deny));
+        offer("  alt+n  no".into(), AskButton::Answer(Answer::Deny));
         if let Some(why) = &a.no_kind {
             out.extend(
                 whole(&format!("  not offered for good: {why}"), width)
@@ -332,15 +332,15 @@ impl Home {
     }
 
     /// The line under the input: what just happened, else what waits.
-    pub(super) fn told(&self) -> String {
+    pub(super) fn status_text(&self) -> String {
         // "Again" holds only as long as it would be taken.
-        if let Some((told, at)) = &self.report
-            && !(matches!(told, Told::Running(_)) && at.elapsed() >= CONFIRM)
+        if let Some((report, at)) = &self.report
+            && !(matches!(report, Report::Running(_)) && at.elapsed() >= CONFIRM)
         {
-            return told.says();
+            return report.says();
         }
-        if self.cut.is_some_and(|at| at.elapsed() < WAIT) {
-            return CUT.into();
+        if self.held_since.is_some_and(|at| at.elapsed() < WAIT) {
+            return HELD.into();
         }
         if !self.status.is_empty() {
             return self.status.clone();
@@ -444,7 +444,7 @@ impl Home {
         // next line goes to.
         let open = self
             .target
-            .or(Some(self.aim()))
+            .or(Some(self.destination()))
             .and_then(|t| if let Target::Chat(id) = t { Some(id) } else { None });
         let chats = &self.app.chats;
         let area = self.map.draw(
@@ -496,8 +496,8 @@ impl Home {
         let skip = asked.len().saturating_sub(usize::from(ask_height));
         self.ask_rows.clear();
         let mut lines = Vec::new();
-        for (i, (line, hit)) in asked.into_iter().skip(skip).enumerate() {
-            self.ask_rows.extend(hit.map(|h| (ask.y + i as u16, h)));
+        for (i, (line, button)) in asked.into_iter().skip(skip).enumerate() {
+            self.ask_rows.extend(button.map(|h| (ask.y + i as u16, h)));
             lines.push(line);
         }
         f.render_widget(Paragraph::new(lines), ask);
@@ -520,20 +520,20 @@ impl Home {
             .chat()
             .filter(|k| k.nitty.state() != State::Proposed)
             .map(|k| k.nitty.id);
-        self.cross = closes.map(|id| {
+        self.close_button = closes.map(|id| {
             (
-                Rect::new(input.right().saturating_sub(CROSS_WIDTH + 1), input.y, CROSS_WIDTH, 1),
+                Rect::new(input.right().saturating_sub(CLOSE_WIDTH + 1), input.y, CLOSE_WIDTH, 1),
                 id,
             )
         });
-        // On the lower edge; the cross stays on the upper one.
+        // On the lower edge; the `✕` stays on the upper one.
         let title: String = self.title(harnesses).chars().take(width.saturating_sub(4)).collect();
         let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(edge)
             .title_bottom(title);
         if closes.is_some() {
-            block = block.title_top(Line::from(CROSS).right_aligned());
+            block = block.title_top(Line::from(CLOSE).right_aligned());
         }
         f.render_widget(Paragraph::new(body).block(block), input);
 
@@ -565,11 +565,11 @@ impl Home {
         ])
         .areas(foot);
         f.render_widget(Paragraph::new(mode), middle);
-        let told = self.told();
-        let line = if told.is_empty() {
+        let status = self.status_text();
+        let line = if status.is_empty() {
             Line::from("↵ send  alt+↵ new line").dark_gray()
         } else {
-            Line::from(told.replace('\n', " ")).yellow()
+            Line::from(status.replace('\n', " ")).yellow()
         };
         f.render_widget(Paragraph::new(line), left);
         f.render_widget(Paragraph::new(more).yellow(), right);

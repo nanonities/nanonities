@@ -32,7 +32,7 @@ fn draft_path(store: &Store) -> PathBuf {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum Action {
+pub enum EditorAction {
     None,
     /// Starts a chat with the text.
     Send,
@@ -128,9 +128,9 @@ impl Editor {
         i
     }
 
-    pub fn key(&mut self, key: KeyEvent) -> Action {
+    pub fn key(&mut self, key: KeyEvent) -> EditorAction {
         if key.kind == KeyEventKind::Release {
-            return Action::None;
+            return EditorAction::None;
         }
         self.error.clear();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
@@ -139,8 +139,8 @@ impl Editor {
             KeyCode::Enter if alt || ctrl || key.modifiers.contains(KeyModifiers::SHIFT) => self.insert("\n"),
             KeyCode::Char('j') if ctrl => self.insert("\n"),
             KeyCode::Enter if self.text().trim().is_empty() => {}
-            KeyCode::Enter => return Action::Send,
-            KeyCode::Esc => return Action::Leave,
+            KeyCode::Enter => return EditorAction::Send,
+            KeyCode::Esc => return EditorAction::Leave,
             KeyCode::Char('h' | 'H') if alt => self.other = !self.other,
             KeyCode::Left => self.at = self.at.saturating_sub(1),
             KeyCode::Right => self.at = (self.at + 1).min(self.text.len()),
@@ -165,7 +165,7 @@ impl Editor {
             KeyCode::Char(c) if !ctrl && !alt => self.insert(&c.to_string()),
             _ => {}
         }
-        Action::None
+        EditorAction::None
     }
 }
 
@@ -269,23 +269,25 @@ pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
             Event::Key(k) => ed.key(k),
             Event::Paste(s) => {
                 ed.insert(&s);
-                Action::None
+                EditorAction::None
             }
             Event::FocusGained => {
                 ed.focused = true;
-                Action::None
+                EditorAction::None
             }
             Event::FocusLost => {
                 ed.focused = false;
-                Action::None
+                EditorAction::None
             }
-            _ => Action::None,
+            _ => EditorAction::None,
         };
         let done = match action {
-            Action::None if ed.text() != before => fs::write(draft_path(&ctx.store), ed.text()).map_err(Into::into),
-            Action::None => Ok(()),
-            Action::Send => send(ctx, &mut ed),
-            Action::Leave => leave(ctx),
+            EditorAction::None if ed.text() != before => {
+                fs::write(draft_path(&ctx.store), ed.text()).map_err(Into::into)
+            }
+            EditorAction::None => Ok(()),
+            EditorAction::Send => send(ctx, &mut ed),
+            EditorAction::Leave => leave(ctx),
         };
         if let Err(e) = done {
             ed.error = format!("{e:#}");
@@ -299,7 +301,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
-    fn press(ed: &mut Editor, code: KeyCode, m: KeyModifiers) -> Action {
+    fn press(ed: &mut Editor, code: KeyCode, m: KeyModifiers) -> EditorAction {
         ed.key(KeyEvent::new(code, m))
     }
 
@@ -308,7 +310,7 @@ mod tests {
         let mut ed = Editor::new("", Harness::Pi, false);
         assert_eq!(
             press(&mut ed, KeyCode::Enter, KeyModifiers::NONE),
-            Action::None,
+            EditorAction::None,
             "nothing to send"
         );
         ed.insert("hello wrld\r\nmore");
@@ -323,8 +325,8 @@ mod tests {
         press(&mut ed, KeyCode::Enter, KeyModifiers::ALT);
         press(&mut ed, KeyCode::Char('x'), KeyModifiers::NONE);
         assert_eq!(ed.text(), "hello world\nx");
-        assert_eq!(press(&mut ed, KeyCode::Enter, KeyModifiers::NONE), Action::Send);
-        assert_eq!(press(&mut ed, KeyCode::Esc, KeyModifiers::NONE), Action::Leave);
+        assert_eq!(press(&mut ed, KeyCode::Enter, KeyModifiers::NONE), EditorAction::Send);
+        assert_eq!(press(&mut ed, KeyCode::Esc, KeyModifiers::NONE), EditorAction::Leave);
         assert_eq!(ed.text(), "hello world\nx", "leaving keeps the text");
     }
 

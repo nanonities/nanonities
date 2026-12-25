@@ -112,7 +112,7 @@ pub fn title_of(text: &str) -> String {
 }
 
 /// `text` on one line of at most `width` columns, cut with `…`.
-pub(crate) fn cut(text: &str, width: usize) -> String {
+pub(crate) fn truncate(text: &str, width: usize) -> String {
     let (mut out, mut used) = (String::new(), 0);
     for (i, word) in text.split_whitespace().enumerate() {
         for c in (i > 0).then_some(' ').into_iter().chain(word.chars()) {

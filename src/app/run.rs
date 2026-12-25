@@ -6,7 +6,7 @@
 //! session, it shows a card with a prompt (see `pane.rs`).
 
 use crate::app::ctx::Ctx;
-use crate::app::home_pane::{Told, tell};
+use crate::app::home_pane::{self, Report};
 use crate::app::launch::{Opened, prepare, window_name};
 use crate::app::target::{Target, set_target, target};
 use crate::app::tmux::{self, ID, ROLE, STATE, Workspace};
@@ -231,5 +231,5 @@ pub fn closed(ctx: &Ctx, id: NittyId) -> Result<()> {
     if over && target(&ctx.store).is_none_or(|t| matches!(t, Target::Chat(at) if flows.together(at, id))) {
         set_target(&ctx.store, Target::New { other: false })?;
     }
-    tell(ctx, &Told::Closed(id))
+    home_pane::report(ctx, &Report::Closed(id))
 }

@@ -57,7 +57,7 @@ fn after_an_empty_start_no_row_is_selected_until_one_is_chosen() {
     let mut app = App::default();
     app.settle(&rows);
     assert_eq!(app.cursor, Some(NittyId(1)));
-    app.begin();
+    app.start_empty();
     // The last reread before the timeline changed, then the ones after.
     app.settle(&rows);
     rows[0].shown = false;
@@ -67,7 +67,7 @@ fn after_an_empty_start_no_row_is_selected_until_one_is_chosen() {
     assert!(!screen(&mut app, &rows, 24).iter().any(|l| l.starts_with('›')));
     assert_eq!(app.key(key('x'), &rows, Instant::now()), Action::None);
     assert_eq!(app.step(&rows, 1), Action::Preview(NittyId(2)), "the first row");
-    app.begin();
+    app.start_empty();
     app.settle(&rows);
     // Chosen on the right side.
     rows[0].shown = true;
@@ -1082,7 +1082,7 @@ fn an_alt_key_may_come_from_the_right_side_and_clears_the_status() {
     app.status = "old".into();
     assert_eq!(
         app.event(stay.clone(), &rows, Instant::now()),
-        Action::Stay(Some(NittyId(1)))
+        Action::KeepHere(Some(NittyId(1)))
     );
     assert_eq!(app.status, "");
     app.key(key('m'), &rows, Instant::now());

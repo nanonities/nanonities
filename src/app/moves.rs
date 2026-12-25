@@ -19,7 +19,7 @@ use std::path::Path;
 
 /// Moves chat `id` and its replies under `parent`, or to the top without
 /// one, in the topic it was in. Returns the chat at its new place.
-pub fn to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Nitty> {
+pub fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Nitty> {
     let _lock = store.lock()?;
     let n = store.get(id)?;
     let base = match parent {
@@ -122,7 +122,7 @@ mod tests {
             (2, None),
             (2, Some(3)),
         ] {
-            to(&store, NittyId(id), parent.map(NittyId)).unwrap();
+            move_to(&store, NittyId(id), parent.map(NittyId)).unwrap();
             assert_eq!(tree(&store).len(), 4, "links are not chats: {:?}", tree(&store));
             for old in &olds {
                 fs::write(old.file(RETURN), format!("{id} {}", old.id)).unwrap();
@@ -159,7 +159,10 @@ mod tests {
             (2, Some(1)),
             (4, None),
         ] {
-            assert!(to(&store, NittyId(id), parent.map(NittyId)).is_err(), "{id} {parent:?}");
+            assert!(
+                move_to(&store, NittyId(id), parent.map(NittyId)).is_err(),
+                "{id} {parent:?}"
+            );
         }
         assert_eq!(tree(&store), before);
     }
@@ -177,12 +180,12 @@ mod tests {
         }
         .save(&store)
         .unwrap();
-        to(&store, NittyId(3), None).unwrap();
+        move_to(&store, NittyId(3), None).unwrap();
         assert_eq!(
             Topics::load(&store).unwrap().list,
             [topic(1, vec![NittyId(1), NittyId(3)]), topic(2, vec![NittyId(4)])]
         );
-        to(&store, NittyId(4), Some(NittyId(3))).unwrap();
+        move_to(&store, NittyId(4), Some(NittyId(3))).unwrap();
         assert_eq!(
             Topics::load(&store).unwrap().list,
             [topic(1, vec![NittyId(1), NittyId(3)])]
@@ -195,7 +198,7 @@ mod tests {
         fs::write(store.get(NittyId(2)).unwrap().file(AGENTS), "known\n").unwrap();
         fs::write(store.get(NittyId(4)).unwrap().file(AGENTS), "other\n").unwrap();
         crate::store::notice::snapshot(&store, &store.get(NittyId(3)).unwrap()).unwrap();
-        to(&store, NittyId(2), Some(NittyId(4))).unwrap();
+        move_to(&store, NittyId(2), Some(NittyId(4))).unwrap();
         let note = crate::store::notice::take(&store, &store.get(NittyId(3)).unwrap())
             .unwrap()
             .unwrap();
@@ -212,7 +215,7 @@ mod tests {
         let summary = |id| store.get(id).unwrap().file("AGENTS.md");
         std::fs::write(summary(NittyId(2)), "one\ntwo\n").unwrap();
         crate::store::notice::snapshot(&store, &store.get(NittyId(3)).unwrap()).unwrap();
-        to(&store, NittyId(2), None).unwrap();
+        move_to(&store, NittyId(2), None).unwrap();
         std::fs::write(summary(NittyId(2)), "1\ntwo\n").unwrap();
         let edit = crate::store::notice::Edit::Replace(vec![("one".into(), "1".into(), false)]);
         crate::store::notice::own_edit(&store, &store.get(NittyId(3)).unwrap(), &summary(NittyId(2)), &edit).unwrap();

@@ -41,10 +41,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// Closes the chat whose heading, or input box, it stands on.
-pub(crate) const CROSS: &str = " ✕ ";
+pub(crate) const CLOSE: &str = " ✕ ";
 
 /// Its columns, all of which take the click.
-pub(crate) const CROSS_WIDTH: u16 = 3;
+pub(crate) const CLOSE_WIDTH: u16 = 3;
 
 /// What a divider or a folded line says of a chat.
 #[derive(Debug, Clone, PartialEq)]

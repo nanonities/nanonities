@@ -117,8 +117,8 @@ pub struct App {
     /// It did just now: what the next reread finds shown is of before.
     fresh: bool,
     /// The newest chat known when the sidebar started, or whose topic the
-    /// status line told since.
-    told: Option<NittyId>,
+    /// status line announced since.
+    announced: Option<NittyId>,
     pub input: Option<Input>,
     /// What the input finds, while it is a search.
     search: Search,
@@ -160,7 +160,7 @@ impl Default for App {
             last_shown: None,
             empty: false,
             fresh: false,
-            told: None,
+            announced: None,
             input: None,
             search: Search::default(),
             pending_r: None,
@@ -201,7 +201,7 @@ impl App {
     }
 
     /// `n8s` started empty (The composer, point 20).
-    pub fn begin(&mut self) {
+    pub fn start_empty(&mut self) {
         (self.cursor, self.offset) = (None, 0);
         (self.empty, self.fresh) = (true, true);
         self.status.clear();
@@ -220,19 +220,19 @@ impl App {
         if moved || (self.index(rows).is_none() && !none) {
             self.cursor = shown.or_else(|| rows.first().map(|r| r.id));
         }
-        self.tell(rows);
+        self.announce(rows);
     }
 
     /// Says once where a new chat went.
-    fn tell(&mut self, rows: &[Item]) {
-        let Some(told) = self.told else {
-            self.told = Some(rows.iter().map(|r| r.id).max().unwrap_or(NittyId(0)));
+    fn announce(&mut self, rows: &[Item]) {
+        let Some(newest) = self.announced else {
+            self.announced = Some(rows.iter().map(|r| r.id).max().unwrap_or(NittyId(0)));
             return;
         };
-        if let Some(r) = rows.iter().find(|r| r.shown && r.parent.is_none() && r.id > told)
+        if let Some(r) = rows.iter().find(|r| r.shown && r.parent.is_none() && r.id > newest)
             && let Some((_, topic)) = &r.topic
         {
-            self.told = Some(r.id);
+            self.announced = Some(r.id);
             if self.status.is_empty() {
                 self.status = went(r.id, topic);
             }
@@ -245,7 +245,7 @@ impl App {
 
     /// Opens the search input over `docs`.
     fn start_search(&mut self, docs: Vec<Doc>) {
-        self.input = Some(self.fresh(Kind::Search, "Search"));
+        self.input = Some(self.new_input(Kind::Search, "Search"));
         self.search = Search {
             docs,
             lists: self.offset,
@@ -268,7 +268,7 @@ impl App {
         }
     }
 
-    fn fresh(&self, kind: Kind, label: &str) -> Input {
+    fn new_input(&self, kind: Kind, label: &str) -> Input {
         Input {
             kind,
             label: label.to_string(),

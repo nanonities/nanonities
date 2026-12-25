@@ -5,7 +5,7 @@
 
 use crate::app::create;
 use crate::app::ctx::Ctx;
-use crate::app::returns::next;
+use crate::app::returns::split_next;
 use crate::app::run;
 use crate::domain::config::Layer;
 use crate::domain::nitty::NittyId;
@@ -30,7 +30,7 @@ pub fn builds_ready(store: &Store) -> Result<Vec<NittyId>> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
         if written >= u128::from(n.last_write())
-            && n.read_return()?.is_some_and(|r| next(&r).is_some())
+            && n.read_return()?.is_some_and(|r| split_next(&r).is_some())
             && !crate::harness::drive::has_jobs(&n)
         {
             out.push(n.id);
@@ -46,7 +46,7 @@ pub fn builds_ready(store: &Store) -> Result<Vec<NittyId>> {
 pub fn start_build(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let ret = n.read_return()?.unwrap_or_default();
-    let (settled, task) = next(&ret).with_context(|| format!("nitty {id}: no `Next` in its return"))?;
+    let (settled, task) = split_next(&ret).with_context(|| format!("nitty {id}: no `Next` in its return"))?;
     let (kind, task) = crate::store::of_task(&ctx.store.root, task);
     let seed = format!(
         "The user said yes to building what nitty {id} \"{}\" settled. Its return:\n\n{settled}\n\n{}\n\n{task}",

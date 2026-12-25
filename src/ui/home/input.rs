@@ -1,4 +1,4 @@
-//! What a key or a click does to the state, and what it asks for (`Act`).
+//! What a key or a click does to the state, and what it asks for (`Action`).
 
 use super::Home;
 use super::asks::offered;
@@ -7,7 +7,7 @@ use crate::domain::activity::Doing;
 use crate::domain::nitty::{NittyId, State};
 use crate::harness::drive::Request;
 use crate::harness::driver::Answer;
-use crate::ui::compose::Action;
+use crate::ui::compose::EditorAction;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
@@ -17,7 +17,7 @@ const WHEEL: isize = 3;
 
 /// What a key or a click asks for.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Act {
+pub(super) enum Action {
     None,
     Send(String),
     /// For the chats' drivers.
@@ -25,11 +25,11 @@ pub(super) enum Act {
     /// These kinds of command are approved for good, and this ask with them.
     Approve(Vec<String>, NittyId, Request),
     /// The input's target becomes this chat, and the keyboard goes there.
-    Aim(NittyId),
+    Focus(NittyId),
     /// The same for a chat the user opens: the time is kept, and with it the
     /// chat's place at the bottom.
     Open(NittyId),
-    /// As [`Act::Aim`]; the keyboard stays where it is.
+    /// As [`Action::Focus`]; the keyboard stays where it is.
     Step(NittyId),
     /// Turns auto mode on or off.
     Mode,
@@ -39,11 +39,11 @@ pub(super) enum Act {
     Close(NittyId),
 }
 
-impl Act {
+impl Action {
     /// The chat that becomes the input's target.
     pub(super) fn chosen(&self) -> Option<NittyId> {
         match self {
-            Act::Aim(id) | Act::Open(id) | Act::Step(id) => Some(*id),
+            Action::Focus(id) | Action::Open(id) | Action::Step(id) => Some(*id),
             _ => None,
         }
     }
@@ -51,7 +51,7 @@ impl Act {
 
 /// What a click on a line above the input does.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum Hit {
+pub(super) enum AskButton {
     Answer(Answer),
     /// Yes to all until the turn ends; in every running chat, if `true`.
     Auto(bool),
@@ -66,7 +66,7 @@ pub(super) enum Hit {
 }
 
 impl Home {
-    pub(super) fn event(&mut self, e: Event, now: Instant) -> Act {
+    pub(super) fn event(&mut self, e: Event, now: Instant) -> Action {
         match e {
             Event::Key(k) => return self.key(k, now),
             Event::Mouse(m) => return self.mouse(m, now),
@@ -75,23 +75,26 @@ impl Home {
             Event::FocusLost => self.editor.focused = false,
             Event::Resize(..) => {}
         }
-        Act::None
+        Action::None
     }
 
     /// A chat is chosen with a click: its conversation goes to the bottom.
-    pub(super) fn open(&mut self, id: NittyId) -> Act {
+    pub(super) fn open(&mut self, id: NittyId) -> Action {
         self.app.touch(id);
-        self.set(Target::Chat(id));
-        Act::Open(id)
+        self.set_target(Target::Chat(id));
+        Action::Open(id)
     }
 
     /// The chat whose `✕` is there, on its heading or on the input box.
-    pub(super) fn cross(&self, x: u16, y: u16) -> Option<NittyId> {
-        let boxed = self.cross.filter(|(at, _)| at.contains((x, y).into())).map(|c| c.1);
+    pub(super) fn close_button_at(&self, x: u16, y: u16) -> Option<NittyId> {
+        let boxed = self
+            .close_button
+            .filter(|(at, _)| at.contains((x, y).into()))
+            .map(|c| c.1);
         // Under the full text, the timeline's headings are not on screen.
         boxed.or_else(|| {
             self.app
-                .cross(x, y.checked_sub(self.band())?)
+                .close_button_at(x, y.checked_sub(self.band())?)
                 .filter(|_| !self.covered())
         })
     }
@@ -99,34 +102,38 @@ impl Home {
     /// Alt+Shift+↑/↓: to the chat above or below, as the timeline has them.
     /// It stays in its place, or each step would go back and forth between
     /// the same two.
-    pub(super) fn step(&mut self, by: isize) -> Act {
-        let at = if let Target::Chat(id) = self.aim() {
+    pub(super) fn step(&mut self, by: isize) -> Action {
+        let at = if let Target::Chat(id) = self.destination() {
             Some(id)
         } else {
             None
         };
         let Some(id) = self.app.neighbour(at, by) else {
-            return Act::None;
+            return Action::None;
         };
-        self.set(Target::Chat(id));
-        Act::Step(id)
+        self.set_target(Target::Chat(id));
+        Action::Step(id)
     }
 
-    pub(super) fn answer(&mut self, answer: Answer, now: Instant) -> Act {
-        let Some(key) = self.current(now) else { return Act::None };
+    pub(super) fn answer(&mut self, answer: Answer, now: Instant) -> Action {
+        let Some(key) = self.current(now) else {
+            return Action::None;
+        };
         let (chat, id) = (key.0, key.1.clone());
         self.settle(key, now);
-        Act::Tell(vec![(chat, Request::Answer { id, answer })])
+        Action::Tell(vec![(chat, Request::Answer { id, answer })])
     }
 
     /// Yes to all that this chat asks until its turn ends, or that every
     /// chat running now does. The one on screen gets its yes too, even if it is
     /// always asked: it was asked. The next such one is asked again.
-    pub(super) fn auto(&mut self, all: bool, now: Instant) -> Act {
+    pub(super) fn auto(&mut self, all: bool, now: Instant) -> Action {
         if self.permission().is_none() {
-            return Act::None;
+            return Action::None;
         }
-        let Some(key) = self.current(now) else { return Act::None };
+        let Some(key) = self.current(now) else {
+            return Action::None;
+        };
         let running = self
             .known
             .iter()
@@ -140,11 +147,11 @@ impl Home {
             },
         ));
         self.settle(key, now);
-        Act::Tell(out)
+        Action::Tell(out)
     }
 
     /// Ends every auto-yes.
-    fn auto_off(&mut self) -> Act {
+    fn auto_off(&mut self) -> Action {
         let on: Vec<_> = self
             .known
             .iter()
@@ -152,30 +159,32 @@ impl Home {
             .map(|(id, _)| (*id, Request::Auto(false)))
             .collect();
         if on.is_empty() {
-            return Act::None;
+            return Action::None;
         }
         self.status = "auto-yes is off".into();
-        Act::Tell(on)
+        Action::Tell(on)
     }
 
     /// Yes to this kind of command, in every chat, from now on.
-    fn lasting(&mut self, now: Instant) -> Act {
+    fn lasting(&mut self, now: Instant) -> Action {
         let Some((_, a)) = self.permission() else {
-            return Act::None;
+            return Action::None;
         };
         let kinds = offered(a).to_vec();
         if kinds.is_empty() {
             self.status = "this one cannot be approved for good: alt+y or alt+n".into();
-            return Act::None;
+            return Action::None;
         }
-        let Some(key) = self.current(now) else { return Act::None };
+        let Some(key) = self.current(now) else {
+            return Action::None;
+        };
         let (chat, id) = (key.0, key.1.clone());
         self.settle(key, now);
         self.status = format!(
             "approved in every chat: {} (n8s approvals lists them)",
             told_kinds(&kinds)
         );
-        Act::Approve(
+        Action::Approve(
             kinds,
             chat,
             Request::Answer {
@@ -186,27 +195,27 @@ impl Home {
     }
 
     /// A reply to the model's question on screen; the last one sends them.
-    pub(super) fn reply(&mut self, text: String, now: Instant) -> Act {
+    pub(super) fn reply(&mut self, text: String, now: Instant) -> Action {
         if self.current(now).is_none() {
-            return Act::None;
+            return Action::None;
         }
         let Some(count) = self.ask().map(|(_, a)| a.questions.len()) else {
-            return Act::None;
+            return Action::None;
         };
         let Some((_, _, replies)) = &mut self.asked else {
-            return Act::None;
+            return Action::None;
         };
         replies.push(text);
         if replies.len() < count {
-            return Act::None;
+            return Action::None;
         }
         let replies = std::mem::take(replies);
         self.answer(Answer::Replies(replies), now)
     }
 
-    pub(super) fn key(&mut self, k: KeyEvent, now: Instant) -> Act {
+    pub(super) fn key(&mut self, k: KeyEvent, now: Instant) -> Action {
         if k.kind == KeyEventKind::Release {
-            return Act::None;
+            return Action::None;
         }
         self.report = None;
         let alt = k.modifiers.contains(KeyModifiers::ALT);
@@ -221,16 +230,16 @@ impl Home {
             KeyCode::Char('m' | 'M')
                 if alt && (k.code == KeyCode::Char('M') || k.modifiers.contains(KeyModifiers::SHIFT)) =>
             {
-                return Act::Map;
+                return Action::Map;
             }
-            KeyCode::Char('m') if alt => return Act::Mode,
+            KeyCode::Char('m') if alt => return Action::Mode,
             KeyCode::Char('l') if alt => self.toggle_list(),
             KeyCode::Char('n') if alt && self.ask().is_some() => return self.answer(Answer::Deny, now),
             KeyCode::Char('v' | 'V') if alt && permission => self.toggle_full(),
             KeyCode::Char(c @ '1'..='9') if alt => {
                 let i = c as usize - '1' as usize;
                 let label = self.question().and_then(|q| q.options.get(i)).map(|o| o.0.clone());
-                return label.map_or(Act::None, |l| self.reply(l, now));
+                return label.map_or(Action::None, |l| self.reply(l, now));
             }
             KeyCode::Up | KeyCode::Down if alt && k.modifiers.contains(KeyModifiers::SHIFT) => {
                 return self.step(if k.code == KeyCode::Up { -1 } else { 1 });
@@ -243,53 +252,55 @@ impl Home {
             KeyCode::Esc if self.list.is_some() => self.list = None,
             KeyCode::Esc if self.reading() => self.full = None,
             KeyCode::Esc if self.busy() => {
-                let Target::Chat(id) = self.aim() else { return Act::None };
+                let Target::Chat(id) = self.destination() else {
+                    return Action::None;
+                };
                 self.status = "interrupting…".into();
-                return Act::Tell(vec![(id, Request::Interrupt)]);
+                return Action::Tell(vec![(id, Request::Interrupt)]);
             }
             KeyCode::Esc => {
                 self.status.clear();
                 let Some(id) = self.app.last_chat() else {
-                    return Act::None;
+                    return Action::None;
                 };
-                self.set(Target::Chat(id));
-                return Act::Aim(id);
+                self.set_target(Target::Chat(id));
+                return Action::Focus(id);
             }
             // Only a new chat chooses its harness.
             KeyCode::Char('h' | 'H') if alt => {
-                if let Target::New { other } = self.aim() {
+                if let Target::New { other } = self.destination() {
                     self.target = Some(Target::New { other: !other });
                 }
             }
             // Enter alone starts a chat that was only proposed.
             KeyCode::Enter if self.editor.text().trim().is_empty() && !alt => {
                 if !self.sending && self.chat().is_some_and(|k| k.nitty.state() == State::Proposed) {
-                    return Act::Send(String::new());
+                    return Action::Send(String::new());
                 }
             }
             _ => {
-                if self.editor.key(k) == Action::Send {
+                if self.editor.key(k) == EditorAction::Send {
                     // `/feedback` answers no question.
                     if self.typing().is_some() && crate::app::feedback::command(&self.editor.text()).is_none() {
                         // Not taken: what was typed is not lost.
                         if self.current(now).is_none() {
-                            return Act::None;
+                            return Action::None;
                         }
                         let text = self.editor.take();
                         return self.reply(text, now);
                     }
                     if self.sending {
                         self.status = "the line before this one is still on its way".into();
-                        return Act::None;
+                        return Action::None;
                     }
-                    return Act::Send(self.editor.take());
+                    return Action::Send(self.editor.take());
                 }
             }
         }
-        Act::None
+        Action::None
     }
 
-    pub(super) fn mouse(&mut self, m: MouseEvent, now: Instant) -> Act {
+    pub(super) fn mouse(&mut self, m: MouseEvent, now: Instant) -> Action {
         let mapped = self.map.holds(m.column, m.row);
         let counted = self.stats.holds(m.column, m.row);
         match m.kind {
@@ -304,7 +315,7 @@ impl Home {
                     self.stats.click(m.column, m.row)
                 };
                 let Some(id) = id else {
-                    return Act::None;
+                    return Action::None;
                 };
                 (self.full, self.list) = (None, None);
                 return self.open(id);
@@ -313,16 +324,18 @@ impl Home {
             MouseEventKind::ScrollDown => self.scroll(WHEEL),
             MouseEventKind::Drag(MouseButton::Left) => drop(self.app.drag(m.row)),
             MouseEventKind::Up(_) => self.app.release(),
-            MouseEventKind::Down(MouseButton::Left) if self.cross(m.column, m.row).is_some() => {
-                return self.cross(m.column, m.row).map_or(Act::None, Act::Close);
+            MouseEventKind::Down(MouseButton::Left) if self.close_button_at(m.column, m.row).is_some() => {
+                return self
+                    .close_button_at(m.column, m.row)
+                    .map_or(Action::None, Action::Close);
             }
             MouseEventKind::Down(MouseButton::Left) => match self.ask_rows.iter().find(|(y, _)| *y == m.row).cloned() {
-                Some((_, Hit::Answer(answer))) => return self.answer(answer, now),
-                Some((_, Hit::Auto(all))) => return self.auto(all, now),
-                Some((_, Hit::Lasting)) => return self.lasting(now),
-                Some((_, Hit::Full)) => self.toggle_full(),
-                Some((_, Hit::List)) => self.toggle_list(),
-                Some((_, Hit::Write(id))) => return self.open(id),
+                Some((_, AskButton::Answer(answer))) => return self.answer(answer, now),
+                Some((_, AskButton::Auto(all))) => return self.auto(all, now),
+                Some((_, AskButton::Lasting)) => return self.lasting(now),
+                Some((_, AskButton::Full)) => self.toggle_full(),
+                Some((_, AskButton::List)) => self.toggle_list(),
+                Some((_, AskButton::Write(id))) => return self.open(id),
                 None if self.list.is_some() => {
                     if let Some((_, key)) = self.list_rows.iter().rfind(|(y, _)| *y == m.row).cloned() {
                         (self.picked, self.list) = (Some(key), None);
@@ -336,15 +349,15 @@ impl Home {
             },
             _ => {}
         }
-        Act::None
+        Action::None
     }
 
-    pub(super) fn click(&mut self, y: u16) -> Act {
+    pub(super) fn click(&mut self, y: u16) -> Action {
         // A folded line opens at the bottom, a heading stays where it is. But a
         // chat that waits for an answer shows what it asks, at its end.
         let folded = self.app.folded_at(y);
         let Some(mut id) = self.app.click(y) else {
-            return Act::None;
+            return Action::None;
         };
         let asks = |id: &NittyId| self.known.get(id).is_some_and(|k| k.doing() == Doing::Asks);
         if !asks(&id)
@@ -359,7 +372,7 @@ impl Home {
         self.target = Some(Target::Chat(id));
         self.status.clear();
         self.report = None;
-        if folded { Act::Open(id) } else { Act::Aim(id) }
+        if folded { Action::Open(id) } else { Action::Focus(id) }
     }
 }
 
