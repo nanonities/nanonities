@@ -2,11 +2,17 @@ use anyhow::Result;
 use clap::{Parser, Subcommand};
 use nanonities::classify::Verdict;
 use nanonities::config::Layer;
-use nanonities::nitty::{RETURN, State, Store};
-use nanonities::run::{self, Closed, Ctx, Opened};
+use nanonities::create;
+use nanonities::ctx::Ctx;
+use nanonities::held;
+use nanonities::launch::Opened;
+use nanonities::nitty::{RETURN, State};
+use nanonities::pane;
+use nanonities::run::{self, Closed};
 use nanonities::shift;
+use nanonities::sidebar;
+use nanonities::store::Store;
 use nanonities::topics::Id;
-use nanonities::{pane, sidebar};
 
 /// A tree of short LLM agent sessions: one subject per session. Alone, opens
 /// the project's workspace, and creates `.nanonities/` on first run.
@@ -300,7 +306,7 @@ fn main() -> Result<()> {
             }
         }
         Cmd::Continue { id, title } => {
-            let n = Store::find(&cwd)?.continue_from(id, title.as_deref())?;
+            let n = create::continue_from(&Store::find(&cwd)?, id, title.as_deref())?;
             println!("{} {}", n.id, n.meta.title);
         }
         Cmd::Move { id, parent } => {
@@ -453,16 +459,19 @@ fn main() -> Result<()> {
                 let text = std::io::read_to_string(std::io::stdin())?;
                 nanonities::feedback::taken(&ctx, id, &format!("/feedback {text}"))?;
             } else {
-                nanonities::feedback::run(&ctx, id)?;
+                nanonities::feedback_popup::run(&ctx, id)?;
             }
         }
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,
         Cmd::Home => nanonities::home::run(&Ctx::new(Store::find(&cwd)?)?)?,
-        Cmd::Drive { id, argv } => nanonities::drive::run(&Ctx::new(Store::find(&cwd)?)?, id, argv)?,
+        Cmd::Drive { id, argv } => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            nanonities::drive::run(&ctx.store, id, argv, || Ok(ctx.launch_settings()?.permission_mode))?
+        }
         Cmd::Notice { id } => {
             let store = Store::find(&cwd)?;
             let line = std::io::read_to_string(std::io::stdin()).unwrap_or_default();
-            shift::through(&store, id, &line)?;
+            held::through(&store, id, &line)?;
             let n = store.get(id)?;
             if let Some(note) = nanonities::notice::added(&store, &n)? {
                 print!("{note}");

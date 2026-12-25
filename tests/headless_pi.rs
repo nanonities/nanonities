@@ -4,8 +4,14 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
+use nanonities::ctx;
+use nanonities::drive;
+use nanonities::entry;
+use nanonities::headless;
+use nanonities::held;
 use nanonities::nitty::{State, WAITING};
-use nanonities::{drive, headless, run, shift, thread};
+use nanonities::run;
+use nanonities::thread;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -129,8 +135,8 @@ fn pi_chats_run_headless_too() {
         ),
     )
     .unwrap();
-    let ctx = run::Ctx::with(
-        nanonities::nitty::Store {
+    let ctx = ctx::Ctx::with(
+        nanonities::store::Store {
             root: env.ctx.store.root.clone(),
         },
         nanonities::tmux::Tmux {
@@ -222,7 +228,7 @@ fn pi_chats_run_headless_too() {
     wait_for("the turn's end", || waiting(1));
     t.keys(&ws.sidebar, &["M-R"]).unwrap();
     sees(&env, &format!("pi's screen of {session}"));
-    assert!(!headless::driven(&store.get(1).unwrap()));
+    assert!(!drive::driven(&store.get(1).unwrap()));
     t.keys(&ws.sidebar, &["M-R"]).unwrap();
     wait_for("the timeline back", || main_pane(&env) == home);
     t.type_line(&home, "back again").unwrap();
@@ -273,13 +279,13 @@ fn pi_chats_run_headless_too() {
     t.type_line(&home, "yes, build").unwrap();
     wait_for("the build", || store.get(3).is_ok_and(|n| n.meta.state == State::Open));
     let closed = store.get(2).unwrap();
-    assert_eq!((closed.meta.state, headless::driven(&closed)), (State::Closed, false));
+    assert_eq!((closed.meta.state, drive::driven(&closed)), (State::Closed, false));
     wait_for("the turn's end", || waiting(3));
-    assert!(headless::driven(&store.get(3).unwrap()));
+    assert!(drive::driven(&store.get(3).unwrap()));
 
     // Left idle, its process ends; the next line resumes it.
-    assert!(!file(1, shift::PASS).exists());
-    let limits = nanonities::idle::Limits {
+    assert!(!file(1, held::PASS).exists());
+    let limits = nanonities::config::IdleLimits {
         after: 60.0,
         cap: 0,
         quiet: 0.0,
@@ -289,7 +295,7 @@ fn pi_chats_run_headless_too() {
     let mut tick = |now| {
         idle.tick(
             ctx,
-            &nanonities::sidebar::gather(ctx).unwrap(),
+            &nanonities::rows::gather(ctx).unwrap(),
             &Default::default(),
             limits,
             now,
@@ -299,7 +305,7 @@ fn pi_chats_run_headless_too() {
     assert_eq!(tick(now), [0u32; 0]);
     std::thread::sleep(std::time::Duration::from_millis(2100));
     assert_eq!(tick(now + 100), [1], "3 is shown");
-    wait_for("the end", || !headless::driven(&store.get(1).unwrap()));
+    wait_for("the end", || !drive::driven(&store.get(1).unwrap()));
     headless::send(ctx, 1, "still here").unwrap();
     wait_for("the resume", || {
         lines(store, 1).iter().any(|l| l.contains("still here"))
@@ -310,7 +316,7 @@ fn pi_chats_run_headless_too() {
     let all = thread::of(&store.root, &store.get(1).unwrap());
     for line in ["go on", "then this", "no key", "now then", "back again", "still here"] {
         assert_eq!(
-            all.iter().filter(|e| **e == thread::Entry::User(line.into())).count(),
+            all.iter().filter(|e| **e == entry::Entry::User(line.into())).count(),
             1,
             "{line} in {all:?}"
         );

@@ -7,14 +7,15 @@
 //! One that would start too far to the right starts anew on the left, after
 //! the title of the chat it came out of.
 
-use crate::nitty::Store;
-use crate::timeline::{Doing, cut};
+use crate::activity::Doing;
+use crate::store::Store;
+use crate::text::{cut, wide};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Style, Stylize};
-use ratatui::text::{Line, Span};
+use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
@@ -81,10 +82,6 @@ impl Slot {
     fn end(&self) -> usize {
         self.x + 2 + wide(&self.text)
     }
-}
-
-pub(crate) fn wide(s: &str) -> usize {
-    Span::raw(s).width()
 }
 
 /// The lanes laid out for a width: the slots, and the lines between them.

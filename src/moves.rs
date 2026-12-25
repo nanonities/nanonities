@@ -8,7 +8,8 @@
 //! folder, and everything written there arrives. The links are kept: a closed
 //! chat that is reopened still knows its first path. The store skips them.
 
-use crate::nitty::{Nitty, Store, log};
+use crate::nitty::Nitty;
+use crate::store::{Store, log};
 use crate::topics::{Topic, Topics};
 use anyhow::{Context, Result, bail};
 use std::fs;

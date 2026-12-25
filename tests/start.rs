@@ -4,8 +4,14 @@
 mod common;
 
 use common::{Env, Server, wait_for};
-use nanonities::nitty::{Store, WAITING};
-use nanonities::{headless, prompt, run, tmux};
+use nanonities::drive;
+use nanonities::nitty::WAITING;
+use nanonities::run;
+use nanonities::selected;
+use nanonities::store::Store;
+use nanonities::submit;
+use nanonities::target;
+use nanonities::tmux;
 use std::fs;
 use std::process::Command;
 
@@ -94,7 +100,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
         server: Server(env.dir.path().join("terminals.sock").display().to_string()),
     };
     let waiting = |id: u32| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
-    let selected = || fs::read_to_string(prompt::selected_path(store)).unwrap_or_default();
+    let selected = || fs::read_to_string(selected::selected_path(store)).unwrap_or_default();
     const LAST: &str = "alt+shift+↑ last conversation";
 
     // The first run has no conversation to offer.
@@ -144,7 +150,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     );
     assert!(t.panes().unwrap().iter().any(|p| p.id == home && p.active));
     assert!(
-        headless::driven(&store.get(1).unwrap()) && headless::driven(&store.get(2).unwrap()),
+        drive::driven(&store.get(1).unwrap()) && drive::driven(&store.get(2).unwrap()),
         "nothing was stopped"
     );
 
@@ -184,7 +190,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     // the first line is a new chat without a parent.
     run::show(&env.ctx, 2, true).unwrap();
     shows(&env, &["→ Second talk"], &[]);
-    headless::toggle(&env.ctx, Some(2), false).unwrap();
+    submit::toggle(&env.ctx, Some(2), false).unwrap();
     shows(&env, &["fake screen"], &[]);
     terms.leave();
     terms.n8s();
@@ -205,9 +211,9 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     std::thread::sleep(std::time::Duration::from_millis(1500));
     shows(&env, &["→ Third talk", "3 · new chat"], &["2 · "]);
     assert_eq!(
-        headless::target(&Store {
+        target::target(&Store {
             root: store.root.clone()
         }),
-        Some(headless::Target::Chat(3))
+        Some(target::Target::Chat(3))
     );
 }
