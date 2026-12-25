@@ -5,8 +5,8 @@
 //! The timeline is an accordion (point 12) of conversations (point 18): only
 //! the one the input writes to is open. A line the user sends folds every
 //! other one, and so does choosing one, with a click, with Alt+Shift+↑/↓ or in
-//! the left pane. A line goes to the conversation's latest chat, whichever of
-//! its chats was chosen; a subject cut goes on in the same flow.
+//! the left pane. A line goes to the conversation's end, whichever of its chats
+//! was chosen; a subject cut placed under it goes on in the same flow.
 //!
 //! The conversation comes from the transcripts, as in the timeline alone; the
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
@@ -174,6 +174,10 @@ pub struct Home {
     /// None: the last block's chat. The chat that was chosen; the line goes
     /// where [`Home::aim`] says.
     target: Option<Target>,
+    /// The end the target stood for when it was chosen. A chat above siblings
+    /// is in several conversations, and one that goes on elsewhere does not
+    /// take the next line.
+    pin: Option<(NittyId, NittyId)>,
     /// When a line was held for a new chat.
     cut: Option<Instant>,
     known: BTreeMap<NittyId, Known>,
@@ -345,10 +349,27 @@ impl Home {
     fn aim(&self) -> Target {
         match self.target.or(self.app.last_chat().map(Target::Chat)) {
             Some(Target::Chat(id)) if self.known.get(&id).is_none_or(|k| k.nitty.state() != State::Proposed) => {
-                Target::Chat(self.app.flows.of(id))
+                Target::Chat(self.end(id))
             }
             t => t.unwrap_or(Target::New { other: false }),
         }
+    }
+
+    /// The end of the conversation the target `id` stands for.
+    fn end(&self, id: NittyId) -> NittyId {
+        let now = self.app.flows.of(id);
+        match self.pin {
+            // Written in again, the target is an end itself.
+            Some((of, end)) if of == id && now != id => self.app.flows.of(end),
+            _ => now,
+        }
+    }
+
+    fn pin(&mut self) {
+        self.pin = match self.target {
+            Some(Target::Chat(id)) => Some((id, self.end(id))),
+            _ => None,
+        };
     }
 
     fn chat(&self) -> Option<&Known> {
@@ -550,6 +571,7 @@ impl Home {
             .collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.set_flows(Flows::new(self.known.values().map(|k| &k.nitty)));
+        self.pin();
         // The time of the last line is only for chats of before it was kept.
         let line = |k: &Known| k.base.last().and_then(|t| t.at);
         self.app.opened = self
@@ -603,7 +625,7 @@ impl Home {
                 .map(|k| k.nitty.id),
         );
         if let Some(Target::Chat(id)) = self.target {
-            out.insert(id);
+            out.extend([id, self.end(id)]);
         }
         out
     }
@@ -678,6 +700,9 @@ impl Home {
         self.status.clear();
         self.report = None;
         self.cut = None;
+        // Chosen again, it stands for where the last line went.
+        self.pin = None;
+        self.pin();
         if let Target::Chat(id) = t {
             self.app.bring(id);
             self.app.fold_all_but(Some(id));
@@ -1033,7 +1058,7 @@ impl Home {
     }
 
     /// `→ title · claude 12% · running, esc interrupts`. No id: a conversation
-    /// is shown under its first chat's, and the line goes to its latest.
+    /// is shown under its end's, where the line goes.
     fn title(&self, harnesses: (Harness, Harness)) -> String {
         let (default, second) = harnesses;
         let k = match self.aim() {
@@ -2367,11 +2392,11 @@ mod tests {
         assert!(!screen(&mut h).contains("again to cut"));
     }
 
-    /// [`three`], where 2 came from 1 and 3 from 2.
+    /// [`three`], where 2 is under 1 and 3 under 2.
     fn talk(live: Live) -> (Home, tempfile::TempDir) {
         let (mut h, d) = three(live);
         for id in [2, 3] {
-            h.known.get_mut(&NittyId(id)).unwrap().nitty.from = Some(NittyId(id - 1));
+            h.known.get_mut(&NittyId(id)).unwrap().nitty.ancestors = (1..id).map(NittyId).collect();
         }
         h.app.flows = Flows::new(h.known.values().map(|k| &k.nitty));
         h.poll(true);
@@ -2399,7 +2424,7 @@ mod tests {
         h.sent();
         assert_eq!(
             (h.target, h.app.open.clone()),
-            (Some(Target::Chat(NittyId(3))), [NittyId(1)].into())
+            (Some(Target::Chat(NittyId(3))), [NittyId(3)].into())
         );
         // The hint of a cut, for as long as the line waits.
         h.sending = false;
@@ -2411,7 +2436,32 @@ mod tests {
         // One of it closed: the rest goes on.
         close(&mut h, NittyId(1));
         h.reported(Told::Closed(NittyId(1)), Instant::now());
-        assert_eq!(h.app.open, [NittyId(1)].into());
+        assert_eq!(h.app.open, [NittyId(3)].into());
+    }
+
+    #[test]
+    fn a_sibling_made_elsewhere_does_not_take_the_next_line() {
+        let (mut h, _d) = talk(Live::default());
+        // 2 and 3 are both under 1; the last line was in 2.
+        let wrote = |h: &mut Home, id, at| {
+            let file = h.known[&NittyId(id)].nitty.file(crate::domain::nitty::WROTE);
+            fs::write(file, u64::to_string(&at)).unwrap();
+            h.app.set_flows(Flows::new(h.known.values().map(|k| &k.nitty)));
+        };
+        h.known.get_mut(&NittyId(3)).unwrap().nitty.ancestors = vec![NittyId(1)];
+        wrote(&mut h, 2, u64::MAX - 2);
+        h.set(Target::Chat(NittyId(1)));
+        assert_eq!(h.aim(), Target::Chat(NittyId(2)));
+        wrote(&mut h, 3, u64::MAX - 1);
+        h.pin();
+        assert_eq!(h.app.flows.of(NittyId(1)), NittyId(3));
+        assert_eq!(h.aim(), Target::Chat(NittyId(2)));
+        // Chosen again, it is the latest.
+        h.set(Target::Chat(NittyId(1)));
+        assert_eq!(h.aim(), Target::Chat(NittyId(3)));
+        // Written in itself, it goes on by itself.
+        wrote(&mut h, 1, u64::MAX);
+        assert_eq!(h.aim(), Target::Chat(NittyId(1)));
     }
 
     #[test]

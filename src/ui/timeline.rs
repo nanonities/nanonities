@@ -1068,7 +1068,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::create;
+    use crate::domain::nitty::Session;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1202,10 +1202,10 @@ mod tests {
                     == [
                         "› one",
                         "ONE",
-                        "› two",
-                        "TWO",
                         "› one again",
                         "AGAIN",
+                        "› two",
+                        "TWO",
                         "› three",
                         "THREE"
                     ],
@@ -1345,11 +1345,11 @@ mod tests {
         assert!(!a.follow, "it is folded: nobody looks there");
         // Any chat of a conversation moves all of it.
         let mut a = one_flow(true, &[], &[]);
-        assert_eq!(order(&a), [NittyId(9), NittyId(1)]);
+        assert_eq!(order(&a), [NittyId(9), NittyId(3)]);
         a.touch(NittyId(9));
-        assert_eq!(order(&a), [NittyId(1), NittyId(9)]);
+        assert_eq!(order(&a), [NittyId(3), NittyId(9)]);
         a.opened.insert(NittyId(2), Timestamp::at("2100-01-01T00:00:00Z"));
-        assert_eq!(order(&a), [NittyId(9), NittyId(1)]);
+        assert_eq!(order(&a), [NittyId(9), NittyId(3)]);
     }
 
     #[test]
@@ -1402,12 +1402,15 @@ mod tests {
     }
 
     /// Chats 1, 2, 3 of one conversation, with 9 beside it. 1 was written in
-    /// before and after 2, as when it kept a part of a split line.
+    /// before and after 2: its turns stay together.
     fn one_flow(accordion: bool, open: &[NittyId], running: &[NittyId]) -> App {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
-        for from in [None, Some(1), Some(2)] {
-            create::create_from(&store, None, "t", "t", from.map(NittyId)).unwrap();
+        for parent in [None, Some(1), Some(2)] {
+            let n = store.create(parent.map(NittyId), "t", "t").unwrap();
+            store
+                .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+                .unwrap();
         }
         let turns = vec![
             (NittyId(1), vec![turn(10, "one", "ONE"), turn(30, "one again", "AGAIN")]),
@@ -1418,7 +1421,7 @@ mod tests {
         let flows = Flows::new(&store.all().unwrap());
         App {
             accordion,
-            open: open.iter().copied().collect(),
+            open: open.iter().map(|id| flows.of(*id)).collect(),
             flows,
             ..app(turns, running)
         }
@@ -1439,10 +1442,10 @@ mod tests {
             [
                 "› one",
                 "ONE",
-                "› two",
-                "TWO",
                 "› one again",
                 "AGAIN",
+                "› two",
+                "TWO",
                 "› three",
                 "THREE"
             ]
@@ -1459,16 +1462,16 @@ mod tests {
         let heading = a.rows.iter().rposition(|r| r.kind == Kind::Divider).unwrap() as u16;
         assert_eq!(
             (a.cross(42, heading), a.click(heading)),
-            (Some(NittyId(1)), Some(NittyId(3)))
+            (Some(NittyId(3)), Some(NittyId(3)))
         );
-        assert_eq!(a.open, [NittyId(1)].into(), "the other conversation folds");
+        assert_eq!(a.open, [NittyId(3)].into(), "the other conversation folds");
         a.fold(NittyId(2));
         assert_eq!(
             text(&a).last().unwrap().trim_end(),
             "◆ 3 · three                  waiting for you"
         );
         a.fold_all_but(Some(NittyId(1)));
-        assert_eq!(a.open, [NittyId(1)].into());
+        assert_eq!(a.open, [NittyId(3)].into());
         a.go_to(NittyId(2));
         assert!(!a.follow && a.to_end == Some(NittyId(2)), "to its part of the flow");
         // The read-only pane has the same flow.
@@ -1484,13 +1487,13 @@ mod tests {
             .insert(NittyId(9), Rc::new(vec![turn(0, "other", &"x\n".repeat(50))]));
         a.layout(44);
         a.height = 6;
-        // The folded line has the latest chat's id, the heading the first one's.
+        // The folded line has the latest chat's id, as the heading has.
         let at = a.rows.iter().position(|r| r.kind == Kind::Folded).unwrap();
         assert_eq!(a.rows[at].key.0, NittyId(3));
         a.top = at - 1;
         assert_eq!(
             (a.click(1), a.open.clone(), a.follow),
-            (Some(NittyId(3)), [NittyId(1)].into(), true)
+            (Some(NittyId(3)), [NittyId(3)].into(), true)
         );
         assert_eq!(
             (a.rows[0].kind, a.rows[0].key.0, a.last_chat()),

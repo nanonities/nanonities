@@ -5,7 +5,6 @@
 //! project; its depth is the level, with no limit: 1 a chat, 2 and
 //! deeper a reply. `n8s move` leaves a link at the old place. Each folder holds:
 //! - `nitty.md`: TOML front matter between `+++` lines, then the seed;
-//! - `AGENTS.md`: the summary for everything below, written by sessions;
 //! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
 //!   by the session when the user asks for it;
 //! - `conversation.md`: what was said here, written when a chat comes out of

@@ -413,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_is_given_once_and_only_for_the_files_above() {
+    fn the_notice_is_given_once_and_never_for_a_parents_file() {
         let (_d, store) = store();
         let root = store.root.join(AGENTS);
         fs::write(&root, "## A\none\n").unwrap();
@@ -423,25 +423,16 @@ mod tests {
         let a2 = store.create(Some(a.id), "a2", "").unwrap();
         assert_eq!(
             watched(&store, &a2),
-            vec![
-                PathBuf::from("AGENTS.md"),
-                PathBuf::from("nanonities/kinds/talk.md"),
-                PathBuf::from(".nanonities/nitties/1/AGENTS.md"),
-                PathBuf::from(".nanonities/nitties/1/2/AGENTS.md"),
-            ]
+            vec![PathBuf::from("AGENTS.md"), PathBuf::from("nanonities/kinds/talk.md"),]
         );
         for n in [&a2, &b] {
             snapshot(&store, n).unwrap();
         }
         assert_eq!(take(&store, &a2).unwrap(), None);
 
-        // a's summary changes: only a2, below it, is told.
-        fs::write(a.file(AGENTS), "## Decided\nuse tabs\n").unwrap();
-        let note = take(&store, &a2).unwrap().expect("a2 sees a's change");
-        assert!(note.starts_with(MARK), "{note}");
-        assert!(note.contains("+use tabs"), "{note}");
-        assert_eq!(take(&store, &a2).unwrap(), None, "given once");
-        assert_eq!(take(&store, &b).unwrap(), None, "a sibling's file is not watched");
+        // An older n8s had a summary in each folder: the tree gives nothing.
+        fs::write(a.file(AGENTS), "use tabs\n").unwrap();
+        assert_eq!(take(&store, &a2).unwrap(), None);
 
         // The root changes: both are told.
         fs::write(&root, "## A\none\ntwo\n").unwrap();

@@ -499,7 +499,13 @@ pub fn commit(ctx: &Ctx, id: NittyId) -> Result<Vec<NittyId>> {
     if let Some((_, plan)) = head.split_once(" split ") {
         return commit_split(ctx, &n, message, plan.parse()?);
     }
-    let child = new_subject(ctx, &n, message, "", message.trim())?;
+    // Over budget, the line goes on with this chat's topic: no placement.
+    let parent = if head.ends_with(" budget") {
+        Some(n.id)
+    } else {
+        placement(ctx, &n, message)
+    };
+    let child = new_subject(ctx, &n, parent, message, "", message.trim())?;
     fs::remove_file(path)?;
     if let Some(p) = running(ctx, &n)?
         && is_claude(&n)
@@ -534,7 +540,15 @@ fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<Nitt
     for group in &new {
         let own = split::text(message, &parts, group);
         let seed = split::marked(message, &parts, group);
-        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed)?);
+        let about = split::unnumbered(&own);
+        children.push(new_subject(
+            ctx,
+            n,
+            placement(ctx, n, about),
+            about,
+            split::NOTE,
+            &seed,
+        )?);
     }
     fs::remove_file(n.file(SHIFT))?;
     if let Some(p) = &pane {
@@ -719,10 +733,9 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<NittyId>>> {
     Ok(Some(ids))
 }
 
-/// Creates the nitty of a new subject: titled and placed by `about`, seeded
-/// with the names of `n` and of its parent, a `note` if any, and `line`.
-fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<NittyId> {
-    let parent = placement(ctx, n, about);
+/// Creates the nitty of a new subject under `parent`: titled by `about`,
+/// seeded with the names of `n` and of its parent, a `note` if any, and `line`.
+fn new_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, about: &str, note: &str, line: &str) -> Result<NittyId> {
     let under = match parent.and_then(|p| ctx.store.get(p).ok()) {
         Some(p) => format!("{} \"{}\", the chat it is shown under.", p.id, p.title),
         None => "none, a top-level chat.".into(),

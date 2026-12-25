@@ -92,7 +92,7 @@ fn regroup(topics: &mut Topics, id: NittyId, old_top: Option<NittyId>, is_top: b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::nitty::{AGENTS, LOG, RETURN};
+    use crate::domain::nitty::{LOG, RETURN};
 
     /// 1 > 2 > 3, and 4 at the top.
     fn store() -> (tempfile::TempDir, Store) {
@@ -186,39 +186,6 @@ mod tests {
         assert_eq!(
             Topics::load(&store).unwrap().list,
             [topic(1, vec![NittyId(1), NittyId(3)])]
-        );
-    }
-
-    #[test]
-    fn a_moved_parents_summary_is_not_news_but_the_new_parents_is() {
-        let (_d, store) = store();
-        fs::write(store.get(NittyId(2)).unwrap().file(AGENTS), "known\n").unwrap();
-        fs::write(store.get(NittyId(4)).unwrap().file(AGENTS), "other\n").unwrap();
-        crate::store::notice::snapshot(&store, &store.get(NittyId(3)).unwrap()).unwrap();
-        to(&store, NittyId(2), Some(NittyId(4))).unwrap();
-        let note = crate::store::notice::take(&store, &store.get(NittyId(3)).unwrap())
-            .unwrap()
-            .unwrap();
-        assert!(note.contains("+other") && !note.contains("known"), "{note}");
-        assert_eq!(
-            crate::store::notice::take(&store, &store.get(NittyId(3)).unwrap()).unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn an_own_edit_right_after_a_move_is_not_noted() {
-        let (_d, store) = store();
-        let summary = |id| store.get(id).unwrap().file("AGENTS.md");
-        std::fs::write(summary(NittyId(2)), "one\ntwo\n").unwrap();
-        crate::store::notice::snapshot(&store, &store.get(NittyId(3)).unwrap()).unwrap();
-        to(&store, NittyId(2), None).unwrap();
-        std::fs::write(summary(NittyId(2)), "1\ntwo\n").unwrap();
-        let edit = crate::store::notice::Edit::Replace(vec![("one".into(), "1".into(), false)]);
-        crate::store::notice::own_edit(&store, &store.get(NittyId(3)).unwrap(), &summary(NittyId(2)), &edit).unwrap();
-        assert_eq!(
-            crate::store::notice::take(&store, &store.get(NittyId(3)).unwrap()).unwrap(),
-            None
         );
     }
 }
