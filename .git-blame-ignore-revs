@@ -1,0 +1,4 @@
+# Commits that only format. Use: git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# Format with rustfmt, 120 columns
+5d838a03e3dfbeb2f0312e39cca5f43e3c783995
