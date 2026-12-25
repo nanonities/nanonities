@@ -86,11 +86,25 @@ mod tests {
     fn the_prompt_is_the_users_line() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
-        let a = store.create(None, "t", "New subject, from nitty 1 \"x\".\nParent: /p\n\nthe line\n\nand more").unwrap();
+        let a = store
+            .create(
+                None,
+                "t",
+                "New subject, from nitty 1 \"x\".\nParent: /p\n\nthe line\n\nand more",
+            )
+            .unwrap();
         assert_eq!(prompt_of(&a), "the line\n\nand more");
         let b = store.create(None, "t", "a prompt\n\nin two parts").unwrap();
         assert_eq!(prompt_of(&b), "a prompt\n\nin two parts");
-        let c = store.create(None, "t", &format!("Continues nitty 1 \"x\", whose context went over budget. Its handoff:\n\n- a\n\n{LINE}\n\ngo on")).unwrap();
+        let c = store
+            .create(
+                None,
+                "t",
+                &format!(
+                    "Continues nitty 1 \"x\", whose context went over budget. Its handoff:\n\n- a\n\n{LINE}\n\ngo on"
+                ),
+            )
+            .unwrap();
         assert_eq!(prompt_of(&c), "go on");
         let d = store.create(None, "t", &format!("The user said yes to building what nitty 1 \"x\" settled. Its return:\n\n- a\n\n{BUILD}\n\nthe thing")).unwrap();
         assert_eq!(prompt_of(&d), "the thing");

@@ -45,12 +45,21 @@ const URL_MAX: usize = 8000;
 /// Whether the user turned it on, in their own configuration. A project's is
 /// never asked: a cloned one could turn it on.
 pub fn enabled(ctx: &Ctx) -> bool {
-    ctx.global_path.as_ref().and_then(|p| Layer::load(p).ok()).and_then(|l| l.contributions) == Some(true)
+    ctx.global_path
+        .as_ref()
+        .and_then(|p| Layer::load(p).ok())
+        .and_then(|l| l.contributions)
+        == Some(true)
 }
 
 fn enable(path: &Path) -> Result<()> {
-    let text = if path.exists() { fs::read_to_string(path)? } else { String::new() };
-    let new = crate::mode::set_key(&text, KEY, "true", |l| l.contributions = Some(true)).with_context(|| format!("in {}", path.display()))?;
+    let text = if path.exists() {
+        fs::read_to_string(path)?
+    } else {
+        String::new()
+    };
+    let new = crate::mode::set_key(&text, KEY, "true", |l| l.contributions = Some(true))
+        .with_context(|| format!("in {}", path.display()))?;
     crate::mode::write_config(path, &new)
 }
 
@@ -94,7 +103,12 @@ fn footer(ctx: &Ctx, id: Option<u32>) -> Result<String> {
         None => None,
     };
     let harness = harness.map_or_else(|| ctx.default_harness(), Ok)?;
-    Ok(format!("{FOOTER}{}, {} {}, {harness}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH))
+    Ok(format!(
+        "{FOOTER}{}, {} {}, {harness}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ))
 }
 
 /// The user's text as the draft. One that was not sent is kept aside.
@@ -103,7 +117,10 @@ fn write(dir: &Path, text: &str, footer: &str) -> Result<()> {
     if path.exists() {
         fs::rename(&path, dir.join(OLD))?;
     }
-    fs::write(&path, format!("# {}\n\n{text}\n\n{footer}\n", crate::shift::title_of(text)))?;
+    fs::write(
+        &path,
+        format!("# {}\n\n{text}\n\n{footer}\n", crate::shift::title_of(text)),
+    )?;
     seen(dir)
 }
 
@@ -130,7 +147,9 @@ pub fn offered(ctx: &Ctx) -> Result<Option<u32>> {
     if !enabled(ctx) || !ctx.tmux.attached() {
         return Ok(None);
     }
-    let Some((id, dir)) = drafted(&ctx.store)? else { return Ok(None) };
+    let Some((id, dir)) = drafted(&ctx.store)? else {
+        return Ok(None);
+    };
     // Freed before the popup starts, which takes it.
     if lock(&ctx.store)?.is_none() {
         return Ok(None);
@@ -156,7 +175,11 @@ fn drafted(store: &Store) -> Result<Option<(u32, PathBuf)>> {
 
 /// `None` while a popup is open.
 fn lock(store: &Store) -> Result<Option<File>> {
-    let f = OpenOptions::new().write(true).create(true).truncate(false).open(store.dir().join(LOCK))?;
+    let f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(store.dir().join(LOCK))?;
     Ok(f.try_lock().is_ok().then_some(f))
 }
 
@@ -171,7 +194,10 @@ impl Draft {
     fn parse(text: &str) -> Option<Draft> {
         let (title, body) = text.trim().split_once('\n').unwrap_or((text.trim(), ""));
         let title = title.trim_start_matches('#').trim().to_string();
-        (!title.is_empty()).then(|| Draft { title, body: body.trim().to_string() })
+        (!title.is_empty()).then(|| Draft {
+            title,
+            body: body.trim().to_string(),
+        })
     }
 }
 
@@ -180,7 +206,9 @@ fn read(dir: &Path) -> Result<Option<Draft>> {
     if !path.exists() {
         return Ok(None);
     }
-    Ok(Draft::parse(&fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?))
+    Ok(Draft::parse(
+        &fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?,
+    ))
 }
 
 /// Who sends it.
@@ -207,7 +235,12 @@ struct Programs {
 impl Default for Programs {
     fn default() -> Self {
         let browser = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-        Programs { gh: "gh".into(), browser: browser.into(), limit: Duration::from_secs(30), watch: Duration::from_secs(3) }
+        Programs {
+            gh: "gh".into(),
+            browser: browser.into(),
+            limit: Duration::from_secs(30),
+            watch: Duration::from_secs(3),
+        }
     }
 }
 
@@ -267,14 +300,26 @@ impl Programs {
     /// Opens the issue; its address.
     fn create(&self, d: &Draft) -> Result<String> {
         let repo = format!("{HOST}/{REPO}");
-        self.gh(&["issue", "create", "--repo", &repo, "--title", &d.title, "--body", &d.body])
+        self.gh(&[
+            "issue", "create", "--repo", &repo, "--title", &d.title, "--body", &d.body,
+        ])
     }
 
     fn browse(&self, d: &Draft) -> Result<()> {
-        let url = format!("https://{HOST}/{REPO}/issues/new?title={}&body={}", encode(&d.title), encode(&d.body));
-        ensure!(url.len() <= URL_MAX, "too long for the browser: shorten it, or log in with `gh auth login`");
+        let url = format!(
+            "https://{HOST}/{REPO}/issues/new?title={}&body={}",
+            encode(&d.title),
+            encode(&d.body)
+        );
+        ensure!(
+            url.len() <= URL_MAX,
+            "too long for the browser: shorten it, or log in with `gh auth login`"
+        );
         let mut c = Command::new(&self.browser);
-        c.arg(url).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        c.arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
         // SAFETY: only setsid, which is async-signal-safe. In its own session
         // the browser outlives the popup's terminal.
         unsafe {
@@ -287,7 +332,11 @@ impl Programs {
         let start = Instant::now();
         while start.elapsed() < self.watch {
             if let Some(s) = child.try_wait()? {
-                ensure!(s.success(), "{} could not open a browser; you can log in with `gh auth login`", self.browser);
+                ensure!(
+                    s.success(),
+                    "{} could not open a browser; you can log in with `gh auth login`",
+                    self.browser
+                );
                 return Ok(());
             }
             std::thread::sleep(Duration::from_millis(20));
@@ -300,7 +349,13 @@ impl Programs {
 /// Percent-encoded, for a query.
 fn encode(text: &str) -> String {
     text.bytes()
-        .map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+                char::from(b).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
         .collect()
 }
 
@@ -342,7 +397,19 @@ struct Popup {
 impl Popup {
     fn new(dir: PathBuf, config: Option<PathBuf>, footer: String, on: bool, programs: Programs) -> Popup {
         let page = if on { Page::Preview } else { Page::Notice };
-        Popup { dir, config, footer, programs, page, draft: None, account: None, scroll: 0, size: (0, 0), status: String::new(), last: Instant::now() }
+        Popup {
+            dir,
+            config,
+            footer,
+            programs,
+            page,
+            draft: None,
+            account: None,
+            scroll: 0,
+            size: (0, 0),
+            status: String::new(),
+            last: Instant::now(),
+        }
     }
 
     /// Takes up the draft and the account, to show them.
@@ -395,7 +462,11 @@ impl Popup {
     }
 
     fn enable(&mut self) -> Result<()> {
-        enable(self.config.as_deref().context("there is no home folder for the configuration")?)?;
+        enable(
+            self.config
+                .as_deref()
+                .context("there is no home folder for the configuration")?,
+        )?;
         self.page = Page::Preview;
         Ok(())
     }
@@ -409,11 +480,16 @@ impl Popup {
             self.status = "it changed since it was shown: read it again; nothing was sent".into();
             return Ok(());
         }
-        let Some(draft) = &self.draft else { bail!("there is no draft") };
+        let Some(draft) = &self.draft else {
+            bail!("there is no draft")
+        };
         let path = self.dir.join(DRAFT);
         match &self.account {
             Some(Account::Gh(_)) => {
-                let url = self.programs.create(draft).context("look at the repository before you send it again")?;
+                let url = self
+                    .programs
+                    .create(draft)
+                    .context("look at the repository before you send it again")?;
                 self.page = Page::Done(format!("Sent: {url}"));
                 let _ = fs::remove_file(path);
             }
@@ -439,7 +515,9 @@ impl Popup {
                 let account = match &self.account {
                     None => "asking gh…".to_string(),
                     Some(Account::Gh(login)) => format!("{login}, with gh"),
-                    Some(Account::Browser) => "the one logged in in your browser, where you submit it (gh has no login)".into(),
+                    Some(Account::Browser) => {
+                        "the one logged in in your browser, where you submit it (gh has no login)".into()
+                    }
                     Some(Account::Unknown(e)) => format!("unknown: {e}"),
                 };
                 let mut out = text(&format!("A public issue on {HOST}/{REPO}\nAccount: {account}"));
@@ -458,7 +536,11 @@ impl Popup {
     }
 
     fn notice(&self) -> String {
-        let path = self.config.as_ref().map(|p| p.display().to_string()).unwrap_or_default();
+        let path = self
+            .config
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
         format!(
             "Feedback about n8s is off. Before you turn it on:\n\n\
              - It is sent as an issue on {HOST}/{REPO}. Issues are public, under your GitHub account; others may keep a copy even if it is deleted later.\n\
@@ -472,7 +554,9 @@ impl Popup {
     fn draw(&mut self, f: &mut Frame) {
         let keys = match self.page {
             Page::Notice => "alt+o turn it on · esc cancel, the draft is kept",
-            Page::Preview if self.account == Some(Account::Browser) => "alt+y open it in the browser · alt+e edit · esc cancel, the draft is kept",
+            Page::Preview if self.account == Some(Account::Browser) => {
+                "alt+y open it in the browser · alt+e edit · esc cancel, the draft is kept"
+            }
             Page::Preview => "alt+y send · alt+e edit · esc cancel, the draft is kept",
             Page::Done(_) => "enter close",
         };
@@ -480,20 +564,37 @@ impl Popup {
         let inner = block.inner(f.area());
         f.render_widget(block, f.area());
         let width = usize::from(inner.width);
-        let status = if self.status.is_empty() { Vec::new() } else { whole(&self.status, width) };
+        let status = if self.status.is_empty() {
+            Vec::new()
+        } else {
+            whole(&self.status, width)
+        };
         // The end of an error says least: the preview keeps its place.
         let rows = u16::try_from(status.len()).unwrap_or(u16::MAX).min(inner.height / 3);
-        let [text, at, told, last] = Layout::vertical([Constraint::Min(1), Constraint::Length(1), Constraint::Length(rows), Constraint::Length(1)]).areas(inner);
+        let [text, at, told, last] = Layout::vertical([
+            Constraint::Min(1),
+            Constraint::Length(1),
+            Constraint::Length(rows),
+            Constraint::Length(1),
+        ])
+        .areas(inner);
         let lines = self.lines(width);
         self.size = (lines.len(), usize::from(text.height));
         self.scroll = self.scroll.min(self.size.0.saturating_sub(self.size.1));
         let end = (self.scroll + self.size.1).min(lines.len());
         if lines.len() > self.size.1 {
-            let more = format!("lines {} to {end} of {} · ↑ ↓ to read it all", self.scroll + 1, lines.len());
+            let more = format!(
+                "lines {} to {end} of {} · ↑ ↓ to read it all",
+                self.scroll + 1,
+                lines.len()
+            );
             f.render_widget(Line::from(more).yellow(), at);
         }
         f.render_widget(Paragraph::new(lines[self.scroll..end].to_vec()), text);
-        f.render_widget(Paragraph::new(status.into_iter().map(Line::from).collect::<Vec<_>>()).yellow(), told);
+        f.render_widget(
+            Paragraph::new(status.into_iter().map(Line::from).collect::<Vec<_>>()).yellow(),
+            told,
+        );
         f.render_widget(Line::from(keys).cyan(), last);
     }
 }
@@ -504,7 +605,11 @@ fn edit(path: &Path) -> Result<()> {
     let editor = set("VISUAL").or_else(|| set("EDITOR")).unwrap_or_else(|| "vi".into());
     let mut words = editor.split_whitespace();
     let program = words.next().context("no editor")?;
-    let status = Command::new(program).args(words).arg(path).status().with_context(|| format!("running {program}"))?;
+    let status = Command::new(program)
+        .args(words)
+        .arg(path)
+        .status()
+        .with_context(|| format!("running {program}"))?;
     ensure!(status.success(), "{program} failed: {status}");
     Ok(())
 }
@@ -512,7 +617,13 @@ fn edit(path: &Path) -> Result<()> {
 /// What the popup runs, for the draft of a chat or of a new prompt.
 pub fn run(ctx: &Ctx, id: Option<u32>) -> Result<()> {
     let Some(_held) = lock(&ctx.store)? else { return Ok(()) };
-    let mut p = Popup::new(folder(ctx, id)?, ctx.global_path.clone(), footer(ctx, id)?, enabled(ctx), Programs::default());
+    let mut p = Popup::new(
+        folder(ctx, id)?,
+        ctx.global_path.clone(),
+        footer(ctx, id)?,
+        enabled(ctx),
+        Programs::default(),
+    );
     let mut terminal = ratatui::init();
     let done = event_loop(&mut p, &mut terminal);
     ratatui::restore();
@@ -528,7 +639,8 @@ fn event_loop(p: &mut Popup, terminal: &mut DefaultTerminal) -> Result<()> {
             terminal.draw(|f| p.draw(f))?;
             if let Err(e) = p.load() {
                 p.status = format!("{e:#}");
-                p.account.get_or_insert(Account::Unknown("the draft could not be read".into()));
+                p.account
+                    .get_or_insert(Account::Unknown("the draft could not be read".into()));
             }
             fresh(p)?;
         }
@@ -604,11 +716,25 @@ mod tests {
                  issue) printf '%s\\0' \"$@\" >> {d}/sent; echo https://github.com/i/1 ;; esac\n"
             ),
         );
-        let browser = script("browser", format!("[ -e {d}/browser.fail ] && exit 3\nprintf '%s' \"$1\" >> {d}/opened\n"));
+        let browser = script(
+            "browser",
+            format!("[ -e {d}/browser.fail ] && exit 3\nprintf '%s' \"$1\" >> {d}/opened\n"),
+        );
         fs::write(dir.path().join("login"), "ada\n").unwrap();
-        let programs = Programs { gh, browser, limit: Duration::from_secs(10), watch: Duration::from_secs(10) };
+        let programs = Programs {
+            gh,
+            browser,
+            limit: Duration::from_secs(10),
+            watch: Duration::from_secs(10),
+        };
         write(dir.path(), text, FOOT).unwrap();
-        let mut p = Popup::new(dir.path().to_path_buf(), Some(dir.path().join("conf/config.toml")), FOOT.into(), on, programs);
+        let mut p = Popup::new(
+            dir.path().to_path_buf(),
+            Some(dir.path().join("conf/config.toml")),
+            FOOT.into(),
+            on,
+            programs,
+        );
         p.load().unwrap();
         (dir, p)
     }
@@ -623,27 +749,53 @@ mod tests {
 
     fn press(p: &mut Popup, code: KeyCode, alt: bool) -> Act {
         let at = p.last + QUIET;
-        p.key(KeyEvent::new(code, if alt { KeyModifiers::ALT } else { KeyModifiers::NONE }), at)
+        p.key(
+            KeyEvent::new(code, if alt { KeyModifiers::ALT } else { KeyModifiers::NONE }),
+            at,
+        )
     }
 
     #[test]
     fn only_the_command_is_taken() {
         assert_eq!(command("/feedback"), Some(""));
         assert_eq!(command(" /feedback  a b\nc "), Some("a b\nc"));
-        assert_eq!([command("/feedbacks a"), command("see /feedback"), command("feedback")], [None; 3]);
+        assert_eq!(
+            [command("/feedbacks a"), command("see /feedback"), command("feedback")],
+            [None; 3]
+        );
     }
 
     #[test]
     fn what_is_sent_is_what_was_shown() {
         let (dir, mut p) = popup(true, "Add a --dark flag\n\nWith $(id) and `x` \"y\"");
         let shown = text_of(&p, 200);
-        assert_eq!(shown[..2], ["A public issue on github.com/nanonities/nanonities", "Account: ada, with gh"]);
+        assert_eq!(
+            shown[..2],
+            [
+                "A public issue on github.com/nanonities/nanonities",
+                "Account: ada, with gh"
+            ]
+        );
         assert!(!shown.concat().contains("secret-token"));
         p.send().unwrap();
         let (title, body) = (shown[3].clone(), shown[5..].join("\n"));
         assert_eq!(title, "Add a --dark flag");
-        assert!(body.contains("With $(id) and `x` \"y\"") && body.ends_with(FOOT), "{body}");
-        let want = ["issue", "create", "--repo", "github.com/nanonities/nanonities", "--title", &title, "--body", &body, ""].join("\0");
+        assert!(
+            body.contains("With $(id) and `x` \"y\"") && body.ends_with(FOOT),
+            "{body}"
+        );
+        let want = [
+            "issue",
+            "create",
+            "--repo",
+            "github.com/nanonities/nanonities",
+            "--title",
+            &title,
+            "--body",
+            &body,
+            "",
+        ]
+        .join("\0");
         assert_eq!(has(&dir, "sent").unwrap(), want);
         assert_eq!(p.page, Page::Done("Sent: https://github.com/i/1".into()));
         assert!(has(&dir, DRAFT).is_none() && has(&dir, "opened").is_none());
@@ -695,7 +847,14 @@ mod tests {
         p.send().unwrap();
         let url = has(&dir, "opened").unwrap();
         let d = p.draft.clone().unwrap();
-        assert_eq!(url, format!("https://github.com/nanonities/nanonities/issues/new?title={}&body={}", encode(&d.title), encode(&d.body)));
+        assert_eq!(
+            url,
+            format!(
+                "https://github.com/nanonities/nanonities/issues/new?title={}&body={}",
+                encode(&d.title),
+                encode(&d.body)
+            )
+        );
         assert!(url.contains("title=Gr%C3%B6%C3%9Fe%20%26%20more%3F&body=Gr"));
         assert!(has(&dir, "sent").is_none() && has(&dir, DRAFT).is_none() && has(&dir, OLD).is_some());
         // Without any `gh`, and too long for an address.
@@ -719,7 +878,13 @@ mod tests {
         assert!(p.send().is_err());
         fs::write(dir.path().join("gh.slow"), "").unwrap();
         p.programs.limit = Duration::from_millis(100);
-        assert!(p.programs.create(p.draft.as_ref().unwrap()).unwrap_err().to_string().contains("no answer"));
+        assert!(
+            p.programs
+                .create(p.draft.as_ref().unwrap())
+                .unwrap_err()
+                .to_string()
+                .contains("no answer")
+        );
         assert!(has(&dir, "sent").is_none() && has(&dir, "opened").is_none() && has(&dir, DRAFT).is_some());
     }
 

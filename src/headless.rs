@@ -11,8 +11,8 @@
 
 use crate::classify::Verdict;
 use crate::config::Layer;
-use crate::drive::{self, INBOX, LIVE, Live, Request};
 pub use crate::drive::driven;
+use crate::drive::{self, INBOX, LIVE, Live, Request};
 use crate::flow::Flows;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, State, Store, WAITING};
@@ -50,7 +50,9 @@ const TOLD: &str = "told.json";
 pub enum Target {
     Chat(u32),
     /// A new chat; on the other harness than the configured one if `other`.
-    New { other: bool },
+    New {
+        other: bool,
+    },
 }
 
 fn target_path(store: &Store) -> PathBuf {
@@ -79,7 +81,10 @@ pub fn started(store: &Store) -> Option<Start> {
     let text = fs::read_to_string(store.dir().join(START)).ok()?;
     let mut lines = text.lines();
     let at = lines.next()?.parse().ok()?;
-    Some(Start { at, chosen: lines.filter_map(|l| l.parse().ok()).collect() })
+    Some(Start {
+        at,
+        chosen: lines.filter_map(|l| l.parse().ok()).collect(),
+    })
 }
 
 /// Starts empty: a new prompt, and nothing chosen. The panes may be running;
@@ -88,7 +93,9 @@ pub fn started(store: &Store) -> Option<Start> {
 pub fn begin(store: &Store) -> Result<()> {
     set_target(store, Target::New { other: false })?;
     crate::prompt::select(store, None)?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis());
     crate::nitty::replace(&store.dir().join(START), &format!("{now}\n"))
 }
 
@@ -159,12 +166,20 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
     let n = ctx.store.get(id)?;
     let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
     let driver = drive::driver(harness).context("no headless driver")?;
-    let first = spec.argv.iter().position(|a| a == "--").map(|at| spec.argv.split_off(at).remove(1));
+    let first = spec
+        .argv
+        .iter()
+        .position(|a| a == "--")
+        .map(|at| spec.argv.split_off(at).remove(1));
 
     // What the last process never sent goes before the new line.
     let old = Live::load(&n);
     let (unread, _) = drive::requests(&n.dir, old.read);
-    let unsent = old.queue.into_iter().map(Request::Line).chain(unread.into_iter().filter(|r| matches!(r, Request::Line(_))));
+    let unsent = old
+        .queue
+        .into_iter()
+        .map(Request::Line)
+        .chain(unread.into_iter().filter(|r| matches!(r, Request::Line(_))));
     let mut inbox = String::new();
     for r in unsent.chain(first.or(alone.map(String::from)).map(Request::Line)) {
         inbox.push_str(&serde_json::to_string(&r)?);
@@ -181,7 +196,10 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
     let tags = [(ID, id_text.as_str()), (ROLE, "nitty"), (STATE, "running")];
     // A pane left from the harness's own screen shows a card: it goes.
     let old = ctx.tmux.pane_of(id)?;
-    let pane = match ctx.tmux.launch(&run::window_name(&n), &ctx.store.root, &argv, &env, &tags) {
+    let pane = match ctx
+        .tmux
+        .launch(&run::window_name(&n), &ctx.store.root, &argv, &env, &tags)
+    {
         Ok(p) => p,
         // A process that ended at once took its pane with it. The line is
         // kept, as after any end; the timeline says why.
@@ -189,7 +207,10 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
             let mut live = Live::load(&n);
             if live.note.is_empty() {
                 let (unread, read) = drive::requests(&n.dir, 0);
-                live.queue = unread.into_iter().filter_map(|r| if let Request::Line(l) = r { Some(l) } else { None }).collect();
+                live.queue = unread
+                    .into_iter()
+                    .filter_map(|r| if let Request::Line(l) = r { Some(l) } else { None })
+                    .collect();
                 (live.read, live.note) = (read, format!("the session did not start: {e:#}"));
                 live.save(&n.dir)?;
             }
@@ -204,7 +225,9 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
     }
     // Held by the lock, not by the pane: a harness that ends at once has
     // left its reason in the chat's folder.
-    wait("starting the session", || Ok(pane.is_empty() || driven(&n) || ctx.tmux.pane_of(id)?.is_none()))?;
+    wait("starting the session", || {
+        Ok(pane.is_empty() || driven(&n) || ctx.tmux.pane_of(id)?.is_none())
+    })?;
     Ok((opened, pane))
 }
 
@@ -231,7 +254,9 @@ pub fn send(ctx: &Ctx, id: u32, text: &str) -> Result<()> {
 pub fn stop(ctx: &Ctx, n: &Nitty) -> Result<()> {
     if driven(n) {
         drive::request(&n.dir, &Request::Stop)?;
-        wait("ending the session", || Ok(!driven(n) && ctx.tmux.pane_of(n.id)?.is_none()))?;
+        wait("ending the session", || {
+            Ok(!driven(n) && ctx.tmux.pane_of(n.id)?.is_none())
+        })?;
     }
     Ok(())
 }
@@ -272,7 +297,9 @@ pub fn tell(ctx: &Ctx, told: &Told) -> Result<()> {
     if !in_main(ctx)? {
         return Ok(());
     }
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
     let path = ctx.store.dir().join(TOLD);
     let tmp = path.with_extension(format!("{}.new", std::process::id()));
     fs::write(&tmp, serde_json::to_string(&(at.to_string(), told))?)?;
@@ -287,7 +314,9 @@ pub fn last_told(store: &Store) -> Option<(String, Told)> {
 /// Whether this chat's close was asked for just before. It counts once.
 fn asked(store: &Store, id: u32) -> bool {
     let path = store.dir().join(ASKED);
-    let soon = fs::metadata(&path).and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e < CONFIRM));
+    let soon = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|e| e < CONFIRM));
     let same = fs::read_to_string(&path).is_ok_and(|s| s.trim() == id.to_string());
     let _ = fs::remove_file(path);
     soon && same
@@ -300,10 +329,16 @@ fn asked(store: &Store, id: u32) -> bool {
 pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
     let act = || -> Result<Told> {
         let all = ctx.store.all()?;
-        let state = all.iter().find(|n| n.id == id).with_context(|| format!("no nitty {id}"))?.meta.state;
+        let state = all
+            .iter()
+            .find(|n| n.id == id)
+            .with_context(|| format!("no nitty {id}"))?
+            .meta
+            .state;
         let flows = Flows::new(&all);
         let whole = ctx.launch_settings()?.headless;
-        let goes = |n: &&Nitty| n.meta.state == State::Open && if whole { flows.together(n.id, id) } else { n.id == id };
+        let goes =
+            |n: &&Nitty| n.meta.state == State::Open && if whole { flows.together(n.id, id) } else { n.id == id };
         let open: Vec<&Nitty> = all.iter().filter(goes).collect();
         let timeline = in_main(ctx)?;
         if open.is_empty() && !(state == State::Closed && timeline) {
@@ -342,7 +377,9 @@ pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
 pub fn closed(ctx: &Ctx, id: u32) -> Result<()> {
     let all = ctx.store.all()?;
     let flows = Flows::new(&all);
-    let over = !all.iter().any(|n| n.meta.state == State::Open && flows.together(n.id, id));
+    let over = !all
+        .iter()
+        .any(|n| n.meta.state == State::Open && flows.together(n.id, id));
     if over && target(&ctx.store).is_none_or(|t| matches!(t, Target::Chat(at) if flows.together(at, id))) {
         set_target(&ctx.store, Target::New { other: false })?;
     }
@@ -357,7 +394,11 @@ pub fn asks(n: &Nitty) -> bool {
 /// Whether the timeline has the right side.
 pub fn in_main(ctx: &Ctx) -> Result<bool> {
     let main = ctx.tmux.workspace()?.map(|w| w.main);
-    Ok(ctx.tmux.panes()?.iter().any(|p| p.role == HOME && Some(&p.id) == main.as_ref()))
+    Ok(ctx
+        .tmux
+        .panes()?
+        .iter()
+        .any(|p| p.role == HOME && Some(&p.id) == main.as_ref()))
 }
 
 /// The chat the input writes to, when the timeline has the right side.
@@ -375,7 +416,13 @@ pub fn home(ctx: &Ctx, focus: bool) -> Result<String> {
         Some(p) => p.id,
         None => {
             let build = build_of(&ctx.exe()).unwrap_or_default();
-            ctx.tmux.launch("timeline", &ctx.store.root, &[ctx.exe(), HOME.into()], &ctx.pane_env(), &[(BUILD, &build), (ROLE, HOME)])?
+            ctx.tmux.launch(
+                "timeline",
+                &ctx.store.root,
+                &[ctx.exe(), HOME.into()],
+                &ctx.pane_env(),
+                &[(BUILD, &build), (ROLE, HOME)],
+            )?
         }
     };
     ctx.tmux.show(&pane, focus)?;
@@ -404,7 +451,13 @@ pub fn arrange(ctx: &Ctx, ws: Workspace, on: bool) -> Result<Workspace> {
         }
     } else if let Some(old) = old {
         if ws.main == old.id {
-            let blank = ctx.tmux.launch("new prompt", &ctx.store.root, &[ctx.exe(), "pane".into()], &ctx.pane_env(), &[(ROLE, "blank")])?;
+            let blank = ctx.tmux.launch(
+                "new prompt",
+                &ctx.store.root,
+                &[ctx.exe(), "pane".into()],
+                &ctx.pane_env(),
+                &[(ROLE, "blank")],
+            )?;
             ctx.tmux.show(&blank, true)?;
         }
         ctx.tmux.kill(&old.id)?;
@@ -467,9 +520,14 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
         if shift::waiting(&ctx.store, id) {
             bail!("the line before this one still waits for its new chat");
         }
-        let transcript = thread::path_of(&ctx.store.root, &n).and_then(|p| fs::read_to_string(p).ok()).unwrap_or_default();
+        let transcript = thread::path_of(&ctx.store.root, &n)
+            .and_then(|p| fs::read_to_string(p).ok())
+            .unwrap_or_default();
         let entries: Vec<Entry> = thread::timed(&n, &transcript).into_iter().map(|(_, e)| e).collect();
-        let lines: Vec<String> = entries.iter().filter_map(|e| if let Entry::User(t) = e { Some(t.clone()) } else { None }).collect();
+        let lines: Vec<String> = entries
+            .iter()
+            .filter_map(|e| if let Entry::User(t) = e { Some(t.clone()) } else { None })
+            .collect();
         match shift::judge(ctx, id, &lines, &shift::last_reply(&entries, text), text)? {
             Verdict::Same => {}
             Verdict::Shift => {
@@ -551,8 +609,14 @@ pub fn toggle(ctx: &Ctx, id: Option<u32>, now: bool) -> Result<Toggled> {
 fn end_screen(ctx: &Ctx, p: &Pane) -> Result<()> {
     let children = |sig: libc::c_int| -> Result<()> {
         let Some(pid) = p.pid else { return Ok(()) };
-        let out = Command::new("pgrep").args(["-P", &pid.to_string()]).output().context("running pgrep")?;
-        for child in String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<libc::pid_t>().ok()) {
+        let out = Command::new("pgrep")
+            .args(["-P", &pid.to_string()])
+            .output()
+            .context("running pgrep")?;
+        for child in String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| l.trim().parse::<libc::pid_t>().ok())
+        {
             // SAFETY: a plain kill, of the harness `n8s pane` runs.
             unsafe { libc::kill(child, sig) };
         }
@@ -579,7 +643,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         assert_eq!(target(&store), None);
-        for t in [Target::Chat(7), Target::New { other: true }, Target::New { other: false }] {
+        for t in [
+            Target::Chat(7),
+            Target::New { other: true },
+            Target::New { other: false },
+        ] {
             set_target(&store, t).unwrap();
             assert_eq!(target(&store), Some(t));
         }
@@ -598,7 +666,13 @@ mod tests {
         for id in [7, 9, 7] {
             set_target(&store, Target::Chat(id)).unwrap();
         }
-        assert_eq!(started(&store), Some(Start { chosen: [7, 9].into(), ..first }));
+        assert_eq!(
+            started(&store),
+            Some(Start {
+                chosen: [7, 9].into(),
+                ..first
+            })
+        );
         begin(&store).unwrap();
         assert!(started(&store).unwrap().chosen.is_empty());
     }
@@ -610,7 +684,12 @@ mod tests {
         let path = store.dir().join(ASKED);
         let ask = |ago: Duration| {
             fs::write(&path, "7").unwrap();
-            fs::File::options().write(true).open(&path).unwrap().set_modified(std::time::SystemTime::now() - ago).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - ago)
+                .unwrap();
         };
         assert!(!asked(&store, 7));
         ask(Duration::ZERO);

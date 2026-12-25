@@ -13,14 +13,24 @@ use std::process::Command;
 
 fn n8s(env: &Env, args: &[&str]) -> (bool, String) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_n8s"));
-    let out = c.args(args).current_dir(&env.ctx.store.root).envs(env.ctx.pane_env()).output().unwrap();
-    (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+    let out = c
+        .args(args)
+        .current_dir(&env.ctx.store.root)
+        .envs(env.ctx.pane_env())
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+    )
 }
 
 /// The end of a turn, as claude's hook reports it, with the pane's old path.
 fn stop(env: &Env, return_file: &Path) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_n8s"));
-    c.arg("claude-stop").current_dir(&env.ctx.store.root).env("N8S_RETURN", return_file);
+    c.arg("claude-stop")
+        .current_dir(&env.ctx.store.root)
+        .env("N8S_RETURN", return_file);
     assert!(c.status().unwrap().success());
 }
 
@@ -38,7 +48,13 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
         panes[id as usize] = run::open(ctx, id, Layer::default()).unwrap().1;
         wait_for("the fake", || !args(store, id).is_empty());
     }
-    let old = |id| if id == 2 { "nitties/1/2/return.md" } else { "nitties/1/2/3/return.md" };
+    let old = |id| {
+        if id == 2 {
+            "nitties/1/2/return.md"
+        } else {
+            "nitties/1/2/3/return.md"
+        }
+    };
     let old = |id| store.dir().join(old(id));
     assert!(args(store, 3).last().unwrap().contains(&old(3).display().to_string()));
 
@@ -55,7 +71,9 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
     // The fake writes to its N8S_RETURN, under the old folder.
     for id in [2, 3] {
         t.type_line(&panes[id as usize], "write the return").unwrap();
-        wait_for("the return at the new place", || store.get(id).unwrap().read_return().unwrap().is_some());
+        wait_for("the return at the new place", || {
+            store.get(id).unwrap().read_return().unwrap().is_some()
+        });
         assert_eq!(lines(store, id), ["write the return"]);
         stop(&env, &old(id));
         let n = store.get(id).unwrap();
@@ -64,19 +82,32 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
         assert_eq!(store.get(id).unwrap().meta.state, State::Closed);
     }
     let log = fs::read_to_string(store.get(2).unwrap().file(LOG)).unwrap();
-    assert!(log.contains("moved: from under 1 to under 4") && log.contains("closed\n\n- Decided: fake 2"), "{log}");
+    assert!(
+        log.contains("moved: from under 1 to under 4") && log.contains("closed\n\n- Decided: fake 2"),
+        "{log}"
+    );
 
     // A resumed session gets the new path, and still reaches the old one.
     assert_eq!(run::open(ctx, 2, Layer::default()).unwrap().0, Opened::Resumed);
     let pane = t.pane_of(2).unwrap().unwrap().id;
     t.type_line(&pane, "write the return").unwrap();
-    wait_for("the second return", || store.get(2).unwrap().read_return().unwrap().is_some());
-    assert_eq!(fs::read(old(2)).unwrap(), fs::read(store.get(2).unwrap().file(RETURN)).unwrap());
+    wait_for("the second return", || {
+        store.get(2).unwrap().read_return().unwrap().is_some()
+    });
+    assert_eq!(
+        fs::read(old(2)).unwrap(),
+        fs::read(store.get(2).unwrap().file(RETURN)).unwrap()
+    );
 
     // The sidebar: m, then the chat to go under.
     run::show(ctx, 3, false).unwrap();
     let side = t.workspace().unwrap().unwrap().sidebar;
-    wait_for("the cursor on 3", || t.capture(&side).unwrap().lines().any(|l| l.starts_with('›') && l.contains("three")));
+    wait_for("the cursor on 3", || {
+        t.capture(&side)
+            .unwrap()
+            .lines()
+            .any(|l| l.starts_with('›') && l.contains("three"))
+    });
     t.keys(&side, &["m"]).unwrap();
     wait_for("the hint", || t.capture(&side).unwrap().contains(">42 under chat 42"));
     t.keys(&side, &[">", "2", "Enter"]).unwrap();

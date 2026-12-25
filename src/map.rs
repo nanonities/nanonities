@@ -44,7 +44,11 @@ pub fn is_on(store: &Store) -> bool {
 /// whether it is on now.
 pub fn toggle(store: &Store) -> Result<bool> {
     let (file, on) = (store.dir().join(ON), !is_on(store));
-    if on { fs::write(file, "")? } else { fs::remove_file(file)? }
+    if on {
+        fs::write(file, "")?
+    } else {
+        fs::remove_file(file)?
+    }
     Ok(on)
 }
 
@@ -98,7 +102,10 @@ type Kids = BTreeMap<u32, Vec<u32>>;
 impl Lanes {
     /// The trees, the one written in last on top.
     fn new(nodes: &[Node], mark: &dyn Fn(u32) -> &'static str, width: usize) -> Lanes {
-        let mut out = Lanes { width, ..Lanes::default() };
+        let mut out = Lanes {
+            width,
+            ..Lanes::default()
+        };
         let by_id: BTreeMap<u32, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
         let (mut kids, mut roots) = (Kids::new(), Vec::new());
         let mut newest: BTreeMap<u32, u64> = BTreeMap::new();
@@ -127,19 +134,44 @@ impl Lanes {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn lane(&mut self, by_id: &BTreeMap<u32, &Node>, kids: &Kids, mark: &dyn Fn(u32) -> &'static str, start: u32, x: usize, from: Option<u32>, later: &mut VecDeque<(u32, Option<u32>)>) {
+    fn lane(
+        &mut self,
+        by_id: &BTreeMap<u32, &Node>,
+        kids: &Kids,
+        mark: &dyn Fn(u32) -> &'static str,
+        start: u32,
+        x: usize,
+        from: Option<u32>,
+        later: &mut VecDeque<(u32, Option<u32>)>,
+    ) {
         let row = self.rows;
         self.rows += 1;
         let of = |id: u32| kids.get(&id).map_or(&[][..], Vec::as_slice);
         let chain: Vec<u32> = std::iter::successors(Some(start), |id| of(*id).first().copied()).collect();
-        let back = |id: u32, text: String, holds: Vec<u32>| Slot { x: 0, row, mark: "‹".into(), text, id, holds, aside: true };
+        let back = |id: u32, text: String, holds: Vec<u32>| Slot {
+            x: 0,
+            row,
+            mark: "‹".into(),
+            text,
+            id,
+            holds,
+            aside: true,
+        };
         let slots = |gone: usize, most: usize| {
             let title = |id: u32| cut(&by_id[&id].title, most);
             let mut out: Vec<Slot> = from.iter().map(|f| back(*f, title(*f), Vec::new())).collect();
             if gone > 0 {
                 out.push(back(chain[gone - 1], format!("{gone} earlier"), chain[..gone].to_vec()));
             }
-            out.extend(chain[gone..].iter().map(|id| Slot { x: 0, row, mark: mark(*id).trim().into(), text: title(*id), id: *id, holds: vec![*id], aside: false }));
+            out.extend(chain[gone..].iter().map(|id| Slot {
+                x: 0,
+                row,
+                mark: mark(*id).trim().into(),
+                text: title(*id),
+                id: *id,
+                holds: vec![*id],
+                aside: false,
+            }));
             let mut at = x;
             for s in &mut out {
                 s.x = at;
@@ -148,10 +180,16 @@ impl Lanes {
             out
         };
         // All of it, and beside each chat what else came out of it.
-        let roomy = |most: &usize| slots(0, *most).iter().all(|s| s.end() <= self.width && (of(s.id).len() < 2 || s.end() + JOINT + LANE <= self.width));
+        let roomy = |most: &usize| {
+            slots(0, *most)
+                .iter()
+                .all(|s| s.end() <= self.width && (of(s.id).len() < 2 || s.end() + JOINT + LANE <= self.width))
+        };
         let most = TITLES.into_iter().find(roomy).unwrap_or(TITLES[TITLES.len() - 1]);
         // The last one stays, whatever the room.
-        let gone = (0..chain.len()).find(|gone| slots(*gone, most).last().is_some_and(|s| s.end() <= self.width)).unwrap_or(chain.len() - 1);
+        let gone = (0..chain.len())
+            .find(|gone| slots(*gone, most).last().is_some_and(|s| s.end() <= self.width))
+            .unwrap_or(chain.len() - 1);
         let mut slots = slots(gone, most);
         if let Some(last) = slots.last_mut() {
             last.text = cut(&last.text, self.width.saturating_sub(last.x + 2));
@@ -163,7 +201,15 @@ impl Lanes {
         let hanging: Vec<(usize, Vec<(u32, u32)>)> = slots
             .iter()
             .rev()
-            .map(|s| (s.end() + 2, s.holds.iter().flat_map(|id| of(*id).iter().skip(1).map(|k| (*id, *k))).collect()))
+            .map(|s| {
+                (
+                    s.end() + 2,
+                    s.holds
+                        .iter()
+                        .flat_map(|id| of(*id).iter().skip(1).map(|k| (*id, *k)))
+                        .collect(),
+                )
+            })
             .collect();
         self.slots.extend(slots);
         // From the right: a line down never crosses a lane.
@@ -181,7 +227,11 @@ impl Lanes {
                 above = here;
                 let first = self.slots.len();
                 self.lane(by_id, kids, mark, id, at + 3, None, later);
-                let first = (self.slots[first].x, self.slots[first].row, self.slots[first].mark.is_empty());
+                let first = (
+                    self.slots[first].x,
+                    self.slots[first].row,
+                    self.slots[first].mark.is_empty(),
+                );
                 self.reach(first);
             }
         }
@@ -251,22 +301,52 @@ impl Map {
         let shown = usize::from(height - 2);
         if open != self.at {
             self.at = open;
-            if let Some(s) = lanes.slots.iter().find(|s| open.is_some_and(|id| s.holds.contains(&id))) {
+            if let Some(s) = lanes
+                .slots
+                .iter()
+                .find(|s| open.is_some_and(|id| s.holds.contains(&id)))
+            {
                 self.top = self.top.max((s.row + 1).saturating_sub(shown)).min(s.row);
             }
         }
         self.top = self.top.min(lanes.rows.saturating_sub(shown));
 
         let below = lanes.rows - (self.top + shown).min(lanes.rows);
-        let more = if below > 0 { format!("↓ {below} more · ") } else { String::new() };
+        let more = if below > 0 {
+            format!("↓ {below} more · ")
+        } else {
+            String::new()
+        };
         let head = Rect { height: 1, ..area };
         f.render_widget(Paragraph::new(" MAP".bold()), head);
-        f.render_widget(Paragraph::new(Line::from(format!("{more}alt+shift+m hides ")).dark_gray().right_aligned()), Rect { x: head.x + 4, width: head.width.saturating_sub(4), ..head });
+        f.render_widget(
+            Paragraph::new(
+                Line::from(format!("{more}alt+shift+m hides "))
+                    .dark_gray()
+                    .right_aligned(),
+            ),
+            Rect {
+                x: head.x + 4,
+                width: head.width.saturating_sub(4),
+                ..head
+            },
+        );
         let edge = "─".repeat(usize::from(area.width));
-        f.render_widget(Paragraph::new(edge.dark_gray()), Rect { y: area.y + height - 1, height: 1, ..area });
+        f.render_widget(
+            Paragraph::new(edge.dark_gray()),
+            Rect {
+                y: area.y + height - 1,
+                height: 1,
+                ..area
+            },
+        );
 
         let buf = f.buffer_mut();
-        let row = |r: usize| (self.top..self.top + shown).contains(&r).then(|| area.y + 1 + (r - self.top) as u16);
+        let row = |r: usize| {
+            (self.top..self.top + shown)
+                .contains(&r)
+                .then(|| area.y + 1 + (r - self.top) as u16)
+        };
         for (x, r, text) in &lanes.lines {
             put(buf, area, *x, row(*r), text, Style::default().dark_gray());
         }
@@ -289,7 +369,11 @@ impl Map {
             let hit = Rect::new(area.x + s.x as u16, y, (s.end() - s.x) as u16, 1);
             self.hits.push((hit.intersection(area), s.id));
         }
-        Rect { y: area.y + height, height: area.height - height, ..area }
+        Rect {
+            y: area.y + height,
+            height: area.height - height,
+            ..area
+        }
     }
 }
 
@@ -308,7 +392,12 @@ mod tests {
     use ratatui::backend::TestBackend;
 
     fn node(id: u32, up: u32, title: &str) -> Node {
-        Node { id, title: title.into(), up: (up > 0).then_some(up), wrote: u64::from(id) }
+        Node {
+            id,
+            title: title.into(),
+            up: (up > 0).then_some(up),
+            wrote: u64::from(id),
+        }
     }
 
     fn doing(id: u32) -> Doing {
@@ -324,13 +413,36 @@ mod tests {
         let mut rest = Rect::default();
         term.draw(|f| rest = m.draw(f, f.area(), &doing, open)).unwrap();
         let b = term.backend().buffer();
-        ((0..height).map(|y| (0..width).map(|x| b[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect(), rest)
+        (
+            (0..height)
+                .map(|y| {
+                    (0..width)
+                        .map(|x| b[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect(),
+            rest,
+        )
     }
 
     #[test]
     fn a_lane_runs_right_and_a_branch_drops() {
-        let nodes = vec![node(1, 0, "one"), node(2, 1, "two"), node(3, 1, "three"), node(4, 2, "four"), node(5, 2, "five"), node(6, 1, "six"), node(7, 0, "seven")];
-        let mut m = Map { on: true, nodes, ..Map::default() };
+        let nodes = vec![
+            node(1, 0, "one"),
+            node(2, 1, "two"),
+            node(3, 1, "three"),
+            node(4, 2, "four"),
+            node(5, 2, "five"),
+            node(6, 1, "six"),
+            node(7, 0, "seven"),
+        ];
+        let mut m = Map {
+            on: true,
+            nodes,
+            ..Map::default()
+        };
         let (s, rest) = draw(&mut m, 70, 40, None);
         assert_eq!(
             s[1..6],
@@ -344,9 +456,15 @@ mod tests {
             "{}",
             s.join("\n")
         );
-        assert!(s[0].starts_with(" MAP") && s[0].ends_with("alt+shift+m hides") && s[6].starts_with("───"), "{s:?}");
+        assert!(
+            s[0].starts_with(" MAP") && s[0].ends_with("alt+shift+m hides") && s[6].starts_with("───"),
+            "{s:?}"
+        );
         assert_eq!((rest.y, rest.height), (7, 33));
-        assert_eq!((m.click(14, 2), m.click(24, 3), m.click(8, 3), m.click(60, 2)), (Some(2), Some(5), None, None));
+        assert_eq!(
+            (m.click(14, 2), m.click(24, 3), m.click(8, 3), m.click(60, 2)),
+            (Some(2), Some(5), None, None)
+        );
         // Too low, or off: the conversation has it all.
         assert_eq!(draw(&mut m, 70, HEIGHT + REST - 1, None).1.y, 0);
         m.on = false;
@@ -356,15 +474,30 @@ mod tests {
 
     #[test]
     fn a_long_lane_keeps_its_newest_end() {
-        let mut nodes: Vec<Node> = (1..=12).map(|id| node(id, id - 1, &format!("chat number {id}"))).collect();
+        let mut nodes: Vec<Node> = (1..=12)
+            .map(|id| node(id, id - 1, &format!("chat number {id}")))
+            .collect();
         nodes.push(node(13, 2, "a branch"));
         nodes.push(node(14, 11, "a late one"));
-        let mut m = Map { on: true, nodes, ..Map::default() };
+        let mut m = Map {
+            on: true,
+            nodes,
+            ..Map::default()
+        };
         let (s, _) = draw(&mut m, 62, 40, Some(3));
         let all = s.join("\n");
-        assert!(s[1].starts_with("‹ 10 earlier ─┬─ ✓ chat number 11 ─") && s[1].ends_with("✓ chat number 12"), "{all}");
-        assert!(s[2].trim_start().starts_with("└─ ✓ a branch"), "hangs where its chat was: {all}");
-        assert!(s[3].starts_with("‹ chat number 11 ─── ✓ a late one"), "no room on the right: {all}");
+        assert!(
+            s[1].starts_with("‹ 10 earlier ─┬─ ✓ chat number 11 ─") && s[1].ends_with("✓ chat number 12"),
+            "{all}"
+        );
+        assert!(
+            s[2].trim_start().starts_with("└─ ✓ a branch"),
+            "hangs where its chat was: {all}"
+        );
+        assert!(
+            s[3].starts_with("‹ chat number 11 ─── ✓ a late one"),
+            "no room on the right: {all}"
+        );
         assert_eq!(m.click(3, 1), Some(10), "one step back");
         // Never past the edge, whatever the width.
         for width in 1..60 {
@@ -375,22 +508,44 @@ mod tests {
     #[test]
     fn a_title_is_as_long_as_the_lane_has_room_for() {
         let long = "a title of more than forty-eight columns, which is a lot";
-        let mut m = Map { on: true, nodes: vec![node(3, 0, long), node(4, 3, long)], ..Map::default() };
-        let mut cuts = |width| draw(&mut m, width, 40, None).0[1].split(" ─── ").map(|t| t.chars().count() - 2).collect::<Vec<_>>();
-        assert_eq!((cuts(110), cuts(85), cuts(62)), (vec![48, 48], vec![36, 36], vec![24, 24]));
+        let mut m = Map {
+            on: true,
+            nodes: vec![node(3, 0, long), node(4, 3, long)],
+            ..Map::default()
+        };
+        let mut cuts = |width| {
+            draw(&mut m, width, 40, None).0[1]
+                .split(" ─── ")
+                .map(|t| t.chars().count() - 2)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            (cuts(110), cuts(85), cuts(62)),
+            (vec![48, 48], vec![36, 36], vec![24, 24])
+        );
     }
 
     #[test]
     fn it_scrolls_and_goes_to_the_open_chat() {
         let nodes = (1..=30).map(|id| node(id, 0, &format!("chat {id}"))).collect();
-        let mut m = Map { on: true, nodes, ..Map::default() };
+        let mut m = Map {
+            on: true,
+            nodes,
+            ..Map::default()
+        };
         let (s, rest) = draw(&mut m, 60, 40, None);
-        assert!(s[1].contains("chat 30") && s[10].contains("chat 21") && s[0].contains("↓ 20 more"), "{s:?}");
+        assert!(
+            s[1].contains("chat 30") && s[10].contains("chat 21") && s[0].contains("↓ 20 more"),
+            "{s:?}"
+        );
         assert_eq!(rest.y, HEIGHT);
         m.scroll(100);
         assert!(draw(&mut m, 60, 40, None).0[10].contains("chat 1"));
         assert!(draw(&mut m, 60, 40, Some(25)).0[1].contains("chat 25"));
         m.scroll(3);
-        assert!(draw(&mut m, 60, 40, Some(25)).0[1].contains("chat 22"), "it does not jump back");
+        assert!(
+            draw(&mut m, 60, 40, Some(25)).0[1].contains("chat 22"),
+            "it does not jump back"
+        );
     }
 }

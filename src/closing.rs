@@ -55,8 +55,13 @@ pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
             continue;
         }
         let written = fs::metadata(n.file(RETURN))?.modified()?;
-        let written = written.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        if written >= u128::from(n.last_write()) && n.read_return()?.is_some_and(|r| next(&r).is_some()) && !crate::drive::has_jobs(&n) {
+        let written = written
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        if written >= u128::from(n.last_write())
+            && n.read_return()?.is_some_and(|r| next(&r).is_some())
+            && !crate::drive::has_jobs(&n)
+        {
             out.push(n.id);
         }
     }
@@ -82,7 +87,15 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     run::end(ctx, id)?;
     let title = crate::shift::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
     let child = ctx.store.create_kind(Some(id), &title, &seed, Some(id), &kind)?;
-    run::open(ctx, child.id, Layer { harness: n.meta.harness.clone(), llm: n.meta.llm.clone(), ..Layer::default() })?;
+    run::open(
+        ctx,
+        child.id,
+        Layer {
+            harness: n.meta.harness.clone(),
+            llm: n.meta.llm.clone(),
+            ..Layer::default()
+        },
+    )?;
     if shown {
         run::show(ctx, child.id, true)?;
     }
@@ -107,7 +120,10 @@ fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String
     let cut: String = prompt.chars().take(PROMPT_MAX).collect();
     out.push_str(&format!("## Prompt\n\n{}\n", cut.trim_end()));
     if cut.len() < prompt.len() {
-        out.push_str(&format!("\n(Cut; whole in `{}`.)\n", n.file(crate::nitty::NITTY).display()));
+        out.push_str(&format!(
+            "\n(Cut; whole in `{}`.)\n",
+            n.file(crate::nitty::NITTY).display()
+        ));
     }
 
     let Some((transcript, path)) = transcript else {
@@ -134,7 +150,9 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
     let mut calls = Vec::new();
     let mut failed = BTreeSet::new();
     for line in transcript.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         let m = &v["message"];
         if m["role"] == "toolResult" && m["isError"] == true {
             failed.insert(m["toolCallId"].as_str().unwrap_or_default().to_string());
@@ -142,7 +160,12 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
         for b in m["content"].as_array().into_iter().flatten() {
             let id = |k: &str| b[k].as_str().unwrap_or_default().to_string();
             match b["type"].as_str() {
-                Some("tool_use") if matches!(b["name"].as_str(), Some("Write" | "Edit" | "MultiEdit" | "NotebookEdit")) => {
+                Some("tool_use")
+                    if matches!(
+                        b["name"].as_str(),
+                        Some("Write" | "Edit" | "MultiEdit" | "NotebookEdit")
+                    ) =>
+                {
                     let input = &b["input"];
                     if let Some(f) = input["file_path"].as_str().or(input["notebook_path"].as_str()) {
                         calls.push((id("id"), f.to_string()));
@@ -172,7 +195,12 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
             let real = f.parent().map(&absolute).unwrap_or_default();
             !failed.contains(id) && !f.starts_with(&own) && !real.starts_with(&own)
         })
-        .map(|(_, f)| Path::new(&f).strip_prefix(&root).map(|p| p.display().to_string()).unwrap_or(f))
+        .map(|(_, f)| {
+            Path::new(&f)
+                .strip_prefix(&root)
+                .map(|p| p.display().to_string())
+                .unwrap_or(f)
+        })
         .collect()
 }
 
@@ -184,7 +212,9 @@ mod tests {
     #[test]
     fn files_are_unique_relative_and_only_those_that_changed() {
         let call = |id: &str, name: &str, path: &str| {
-            format!(r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"file_path":"{path}"}}}}]}}}}"#)
+            format!(
+                r#"{{"type":"assistant","message":{{"content":[{{"type":"tool_use","id":"{id}","name":"{name}","input":{{"file_path":"{path}"}}}}]}}}}"#
+            )
         };
         let t = [
             call("1", "Write", "/p/src/b.rs"),
@@ -200,7 +230,10 @@ mod tests {
         ]
         .join("\n");
         let got = files(&t, Path::new("/p"), Path::new("/p/.nanonities/nitties/1"));
-        assert_eq!(got.into_iter().collect::<Vec<_>>(), ["/elsewhere/c.md", "src/a.rs", "src/b.rs", "src/pi.rs"]);
+        assert_eq!(
+            got.into_iter().collect::<Vec<_>>(),
+            ["/elsewhere/c.md", "src/a.rs", "src/b.rs", "src/pi.rs"]
+        );
     }
 
     #[test]
@@ -218,7 +251,10 @@ mod tests {
 
     #[test]
     fn the_task_is_the_last_next_section() {
-        assert_eq!(next("- Decided: x\n\n## Next\n\nBuild x\n\n### Tests\nall"), Some(("- Decided: x", "Build x\n\n### Tests\nall")));
+        assert_eq!(
+            next("- Decided: x\n\n## Next\n\nBuild x\n\n### Tests\nall"),
+            Some(("- Decided: x", "Build x\n\n### Tests\nall"))
+        );
         assert_eq!(next("a\n# next:\nb"), Some(("a", "b")));
         assert_eq!(next("a\n## Next\n"), None);
         assert_eq!(next("a\n## Next steps\nb"), None);
@@ -241,7 +277,12 @@ mod tests {
         let lock = fs::File::create(n.file(crate::drive::LOCK)).unwrap();
         lock.lock().unwrap();
         assert!(ready(), "driven, without jobs");
-        crate::drive::Live { jobs: vec![Default::default()], ..Default::default() }.save(&n.dir).unwrap();
+        crate::drive::Live {
+            jobs: vec![Default::default()],
+            ..Default::default()
+        }
+        .save(&n.dir)
+        .unwrap();
         assert!(!ready(), "a job runs in the background");
         drop(lock);
         assert!(ready(), "its session ended, and the job with it");
@@ -259,7 +300,12 @@ mod tests {
         let n = store.create(None, "long", &"é".repeat(PROMPT_MAX + 1)).unwrap();
         write(&store.root, &n).unwrap();
         let ret = n.read_return().unwrap().unwrap();
-        assert!(ret.starts_with("# Return: chat 1, long") && ret.contains("(Cut; whole in") && ret.contains("could not read"), "{ret}");
+        assert!(
+            ret.starts_with("# Return: chat 1, long")
+                && ret.contains("(Cut; whole in")
+                && ret.contains("could not read"),
+            "{ret}"
+        );
 
         fs::write(n.file(RETURN), "- Decided: x\n").unwrap();
         write(&store.root, &n).unwrap();

@@ -27,14 +27,25 @@ const PROMPT_WIDTH: usize = 200;
 
 /// How the seed of a chat that came out of another one starts; the id
 /// follows.
-const SEEDS: [&str; 3] = ["New subject, from nitty ", "Continues nitty ", "The user said yes to building what nitty "];
+const SEEDS: [&str; 3] = [
+    "New subject, from nitty ",
+    "Continues nitty ",
+    "The user said yes to building what nitty ",
+];
 
 /// The chat this one came from. A chat made before `from` was stored says it
 /// in its seed. Always an older one, so there are no circles.
 pub fn from(n: &Nitty) -> Option<u32> {
     let told = || {
         let line = n.seed.lines().next()?;
-        SEEDS.iter().find_map(|s| line.strip_prefix(s)?.split(' ').next()?.trim_end_matches(',').parse().ok())
+        SEEDS.iter().find_map(|s| {
+            line.strip_prefix(s)?
+                .split(' ')
+                .next()?
+                .trim_end_matches(',')
+                .parse()
+                .ok()
+        })
     };
     n.meta.from.or_else(told).filter(|f| *f < n.id)
 }
@@ -92,19 +103,38 @@ fn before<'a>(all: &'a [Nitty], n: &Nitty) -> Vec<&'a Nitty> {
 }
 
 fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
-    turns(n, thread::read(&store.root, n).map(|(t, _)| thread::timed(n, &t)).unwrap_or_default())
+    turns(
+        n,
+        thread::read(&store.root, n)
+            .map(|(t, _)| thread::timed(n, &t))
+            .unwrap_or_default(),
+    )
 }
 
 /// A chat's prompts and replies as Markdown, without tool calls.
 fn markdown(store: &Store, n: &Nitty, before: Option<&Nitty>) -> String {
     let mut out = format!("# Chat {}: {}\n", n.id, n.meta.title);
     if let Some(b) = before {
-        out.push_str(&format!("\nIt goes on from chat {}: {}\n", b.id, b.file(CONVERSATION).display()));
+        out.push_str(&format!(
+            "\nIt goes on from chat {}: {}\n",
+            b.id,
+            b.file(CONVERSATION).display()
+        ));
     }
     let mut said = false;
     for t in turns_of(store, n) {
         out.push_str(&format!("\n## The user, {}\n\n{}\n", t.at, t.prompt.trim()));
-        let reply: Vec<&str> = t.entries.iter().filter_map(|e| if let Entry::Assistant(s) = e { Some(s.trim()) } else { None }).collect();
+        let reply: Vec<&str> = t
+            .entries
+            .iter()
+            .filter_map(|e| {
+                if let Entry::Assistant(s) = e {
+                    Some(s.trim())
+                } else {
+                    None
+                }
+            })
+            .collect();
         if !reply.is_empty() {
             said = true;
             out.push_str(&format!("\n## The reply\n\n{}\n", reply.join("\n\n")));
@@ -138,10 +168,16 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
     if chain.is_empty() {
         return String::new();
     }
-    let mut out = format!("This chat goes on from other sessions, nearest first; the user sees them and this one as a single conversation. What the user wrote there, shortened, and the whole conversation as a file:\n");
+    let mut out = format!(
+        "This chat goes on from other sessions, nearest first; the user sees them and this one as a single conversation. What the user wrote there, shortened, and the whole conversation as a file:\n"
+    );
     for (i, c) in chain.iter().enumerate() {
         let file = c.file(CONVERSATION);
-        let place = if file.exists() { format!(": {}", file.display()) } else { String::new() };
+        let place = if file.exists() {
+            format!(": {}", file.display())
+        } else {
+            String::new()
+        };
         let mut entry = format!("- {} \"{}\"{place}\n", c.id, cut(&c.meta.title, PROMPT_WIDTH));
         let turns = turns_of(store, c);
         let left_out = turns.len().saturating_sub(PROMPTS);
@@ -152,7 +188,10 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
             entry.push_str(&format!("  > {}\n", cut(&t.prompt, PROMPT_WIDTH)));
         }
         if i > 0 && out.len() + entry.len() > SUMMARY_MAX {
-            out.push_str(&format!("- {} earlier: each file names the one before it\n", chain.len() - i));
+            out.push_str(&format!(
+                "- {} earlier: each file names the one before it\n",
+                chain.len() - i
+            ));
             break;
         }
         out.push_str(&entry);
@@ -178,8 +217,14 @@ mod tests {
             ("a prompt", None),
             ("New subject, from nitty 1 \"x\".\nParent: /p\n\nline", Some(1)),
             ("Continues nitty 2 \"x\". Its return:\n\nr", Some(2)),
-            ("Continues nitty 1 \"x\", whose context went over budget. Its handoff:\n\nh", Some(1)),
-            ("The user said yes to building what nitty 4 \"x\" settled. Its return:\n\nr", Some(4)),
+            (
+                "Continues nitty 1 \"x\", whose context went over budget. Its handoff:\n\nh",
+                Some(1),
+            ),
+            (
+                "The user said yes to building what nitty 4 \"x\" settled. Its return:\n\nr",
+                Some(4),
+            ),
             ("New subject, from nitty 99 \"x\".", None),
             ("about it\nNew subject, from nitty 1 \"x\".", None),
         ] {
@@ -195,7 +240,14 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
         store.create(None, "elsewhere", "").unwrap();
-        let two = store.create_from(Some(2), "two", "New subject, from nitty 1 \"one\".\nParent: /p\n\ntwo", Some(1)).unwrap();
+        let two = store
+            .create_from(
+                Some(2),
+                "two",
+                "New subject, from nitty 1 \"one\".\nParent: /p\n\ntwo",
+                Some(1),
+            )
+            .unwrap();
         let three = store.create_from(None, "three", "three", Some(two.id)).unwrap();
         let f = Flows::new(&store.all().unwrap());
         assert_eq!([1, 2, 3, 4].map(|id| f.of(id)), [1, 2, 1, 1]);
@@ -206,7 +258,11 @@ mod tests {
         assert_eq!(Flows::new(&store.all().unwrap()).latest(three.id), 1);
         // Stored, and read back.
         assert_eq!(store.get(4).unwrap().meta.from, Some(3));
-        assert!(!std::fs::read_to_string(store.get(1).unwrap().file(crate::nitty::NITTY)).unwrap().contains("from"));
+        assert!(
+            !std::fs::read_to_string(store.get(1).unwrap().file(crate::nitty::NITTY))
+                .unwrap()
+                .contains("from")
+        );
     }
 
     #[test]
@@ -220,7 +276,11 @@ mod tests {
         store.create_from(None, "three", "three", Some(2)).unwrap();
         let f = Flows::new(&store.all().unwrap());
         assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 1, 1]);
-        assert_eq!(f.latest(1), 3, "the next line goes to the newest chat, not to the old question");
+        assert_eq!(
+            f.latest(1),
+            3,
+            "the next line goes to the newest chat, not to the old question"
+        );
         assert!(summary(&store, &two).contains("single conversation"));
     }
 
@@ -229,13 +289,23 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "first", "word ".repeat(400).trim()).unwrap();
         for i in 2..=40 {
-            store.create_from(None, &format!("chat {i}"), &"word ".repeat(400), Some(i - 1)).unwrap();
+            store
+                .create_from(None, &format!("chat {i}"), &"word ".repeat(400), Some(i - 1))
+                .unwrap();
         }
         let n = store.get(40).unwrap();
         let s = summary(&store, &n);
         assert!(s.len() < SUMMARY_MAX + 1000 && !s.contains("\n\n"), "{}", s.len());
-        assert!(s.contains("- 39 \"chat 39\": ") && s.contains(" earlier: each file names the one before it\n") && !s.contains("- 1 \""), "{s}");
+        assert!(
+            s.contains("- 39 \"chat 39\": ")
+                && s.contains(" earlier: each file names the one before it\n")
+                && !s.contains("- 1 \""),
+            "{s}"
+        );
         let text = std::fs::read_to_string(store.get(2).unwrap().file(CONVERSATION)).unwrap();
-        assert!(text.contains("It goes on from chat 1: ") && text.contains("nitties/1/conversation.md\n"), "{text}");
+        assert!(
+            text.contains("It goes on from chat 1: ") && text.contains("nitties/1/conversation.md\n"),
+            "{text}"
+        );
     }
 }

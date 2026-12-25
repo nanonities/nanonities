@@ -29,7 +29,10 @@ pub struct Claude {
 impl Claude {
     fn control(&mut self, request: Value) -> Vec<String> {
         self.requests += 1;
-        vec![json!({ "type": "control_request", "request_id": format!("n8s-{}", self.requests), "request": request }).to_string()]
+        vec![
+            json!({ "type": "control_request", "request_id": format!("n8s-{}", self.requests), "request": request })
+                .to_string(),
+        ]
     }
 }
 
@@ -44,11 +47,16 @@ pub fn set_mode(argv: &mut Vec<String>, mode: Option<&str>) {
 }
 
 fn names(v: &Value) -> impl Iterator<Item = String> + '_ {
-    v.as_array().into_iter().flatten().filter_map(|n| n.as_str()).map(String::from)
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| n.as_str())
+        .map(String::from)
 }
 
 fn respond(id: &str, response: Value) -> String {
-    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } }).to_string()
+    json!({ "type": "control_response", "response": { "subtype": "success", "request_id": id, "response": response } })
+        .to_string()
 }
 
 /// All that a tool call would do, to be read before it is allowed.
@@ -62,7 +70,11 @@ fn detail(input: &Value) -> String {
         return p.to_string();
     }
     if let (Some(file), Some(old), Some(new)) = (text("file_path"), text("old_string"), text("new_string")) {
-        let all = if input["replace_all"] == true { " (every occurrence)" } else { "" };
+        let all = if input["replace_all"] == true {
+            " (every occurrence)"
+        } else {
+            ""
+        };
         return format!("{file}{all}\n{}{}", mark(old, "-"), mark(new, "+"));
     }
     if let (Some(file), Some(content)) = (text("file_path"), text("content")) {
@@ -73,7 +85,11 @@ fn detail(input: &Value) -> String {
 
 /// What a tool call wants, in plain words, and the rest of it for one line.
 fn wants(tool: &str, input: &Value) -> (String, String) {
-    let key = if input["file_path"].is_string() { "file_path" } else { "notebook_path" };
+    let key = if input["file_path"].is_string() {
+        "file_path"
+    } else {
+        "notebook_path"
+    };
     let verb = match tool {
         "Bash" => return ("run a command".into(), format!("$ {}", detail(input))),
         "Edit" | "MultiEdit" | "NotebookEdit" => "edit",
@@ -83,11 +99,18 @@ fn wants(tool: &str, input: &Value) -> (String, String) {
     };
     let all = detail(input);
     if let (Some(file), false) = (input[key].as_str(), verb.is_empty()) {
-        let short = all.strip_prefix(file).map(|s| s.trim_start().to_string()).unwrap_or_else(|| {
-            let mut rest = input.as_object().cloned().unwrap_or_default();
-            rest.remove(key);
-            if rest.is_empty() { String::new() } else { Value::from(rest).to_string() }
-        });
+        let short = all
+            .strip_prefix(file)
+            .map(|s| s.trim_start().to_string())
+            .unwrap_or_else(|| {
+                let mut rest = input.as_object().cloned().unwrap_or_default();
+                rest.remove(key);
+                if rest.is_empty() {
+                    String::new()
+                } else {
+                    Value::from(rest).to_string()
+                }
+            });
         return (format!("{verb} {file}"), short);
     }
     let known = input["command"].is_string() || input["plan"].is_string();
@@ -97,7 +120,11 @@ fn wants(tool: &str, input: &Value) -> (String, String) {
 fn ask(id: &str, r: &Value) -> Ask {
     let input = &r["input"];
     let tool = r["tool_name"].as_str().unwrap_or("tool");
-    let mut ask = Ask { id: id.into(), data: json!({ "input": input }), ..Ask::default() };
+    let mut ask = Ask {
+        id: id.into(),
+        data: json!({ "input": input }),
+        ..Ask::default()
+    };
     if tool == "AskUserQuestion"
         && let Some(all) = input["questions"].as_array()
     {
@@ -107,7 +134,12 @@ fn ask(id: &str, r: &Value) -> Ask {
             .iter()
             .map(|q| Question {
                 text: s(&q["question"]),
-                options: q["options"].as_array().into_iter().flatten().map(|o| (s(&o["label"]), s(&o["description"]))).collect(),
+                options: q["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|o| (s(&o["label"]), s(&o["description"])))
+                    .collect(),
             })
             .collect();
         return ask;
@@ -126,10 +158,18 @@ fn ask(id: &str, r: &Value) -> Ask {
 }
 
 fn job(v: &Value) -> Job {
-    let line = |k: &str| v[k].as_str().map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|s| !s.is_empty());
+    let line = |k: &str| {
+        v[k].as_str()
+            .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|s| !s.is_empty())
+    };
     Job {
-        name: line("description").or(line("task_type")).unwrap_or_else(|| "a job".into()),
-        since: v["start_time"].as_u64().map_or_else(crate::clock::seconds, |ms| ms / 1000),
+        name: line("description")
+            .or(line("task_type"))
+            .unwrap_or_else(|| "a job".into()),
+        since: v["start_time"]
+            .as_u64()
+            .map_or_else(crate::clock::seconds, |ms| ms / 1000),
     }
 }
 
@@ -140,8 +180,15 @@ impl Driver for Claude {
             *a = "--session-id".into();
         }
         let flags = [
-            "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-            "--include-partial-messages", "--permission-prompt-tool", "stdio",
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--include-partial-messages",
+            "--permission-prompt-tool",
+            "stdio",
         ];
         argv.splice(1..1, flags.map(String::from));
         argv
@@ -154,10 +201,13 @@ impl Driver for Claude {
     fn refuse(&self, line: &str) -> Option<String> {
         let name = command(line)?;
         if matches!(name, "clear" | "reset" | "new") {
-            return Some(format!("/{name}: a new chat is alt+shift+n; this one keeps its session."));
+            return Some(format!(
+                "/{name}: a new chat is alt+shift+n; this one keeps its session."
+            ));
         }
         let runs = self.commands.is_empty() || self.commands.contains(name);
-        (!runs || self.terminal.contains(name)).then(|| format!("/{name} needs claude's own screen: alt+shift+r opens it."))
+        (!runs || self.terminal.contains(name))
+            .then(|| format!("/{name} needs claude's own screen: alt+shift+r opens it."))
     }
 
     fn line(&mut self, text: &str) -> Vec<String> {
@@ -179,11 +229,17 @@ impl Driver for Claude {
     fn answer(&mut self, ask: &Ask, answer: &Answer) -> Vec<String> {
         let mut input = ask.data["input"].clone();
         let response = match answer {
-            Answer::Deny => json!({ "behavior": "deny", "message": "The user said no to this. Ask what to do instead, or go on without it." }),
+            Answer::Deny => {
+                json!({ "behavior": "deny", "message": "The user said no to this. Ask what to do instead, or go on without it." })
+            }
             Answer::Allow => json!({ "behavior": "allow", "updatedInput": input }),
             Answer::Replies(replies) => {
-                let answers: serde_json::Map<String, Value> =
-                    ask.questions.iter().zip(replies).map(|(q, r)| (q.text.clone(), json!(r))).collect();
+                let answers: serde_json::Map<String, Value> = ask
+                    .questions
+                    .iter()
+                    .zip(replies)
+                    .map(|(q, r)| (q.text.clone(), json!(r)))
+                    .collect();
                 input["answers"] = answers.into();
                 json!({ "behavior": "allow", "updatedInput": input })
             }
@@ -192,22 +248,34 @@ impl Driver for Claude {
     }
 
     fn read(&mut self, line: &str) -> (Vec<Event>, Vec<String>) {
-        let Ok(v) = serde_json::from_str::<Value>(line) else { return Default::default() };
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return Default::default();
+        };
         // A subagent's own messages are not part of the chat.
         if !v["parent_tool_use_id"].is_null() {
             return Default::default();
         }
         let id = v["request_id"].as_str().unwrap_or_default();
         let events = match v["type"].as_str().unwrap_or_default() {
-            "control_response" if v["response"]["request_id"].as_str().is_some_and(|id| self.modes.remove(id)) => {
+            "control_response"
+                if v["response"]["request_id"]
+                    .as_str()
+                    .is_some_and(|id| self.modes.remove(id)) =>
+            {
                 let why = v["response"]["error"].as_str().unwrap_or("no reason given");
                 let failed = v["response"]["subtype"] == "error";
-                failed.then(|| Event::Note(format!("claude did not change its permission mode: {why}"))).into_iter().collect()
+                failed
+                    .then(|| Event::Note(format!("claude did not change its permission mode: {why}")))
+                    .into_iter()
+                    .collect()
             }
             "control_response" => {
                 let commands = &v["response"]["response"]["commands"];
                 if let Some(all) = commands.as_array() {
-                    self.commands = all.iter().flat_map(|c| names(&c["aliases"]).chain(c["name"].as_str().map(String::from))).collect();
+                    self.commands = all
+                        .iter()
+                        .flat_map(|c| names(&c["aliases"]).chain(c["name"].as_str().map(String::from)))
+                        .collect();
                 }
                 // The first answer is to `initialize`, whatever it says.
                 vec![Event::Ready]
@@ -222,18 +290,27 @@ impl Driver for Claude {
                 self.terminal = names(&v["terminal_slash_commands"]).collect();
                 vec![Event::Began]
             }
-            "system" if v["subtype"] == "background_tasks_changed" => vec![Event::Jobs(v["tasks"].as_array().into_iter().flatten().map(job).collect())],
+            "system" if v["subtype"] == "background_tasks_changed" => vec![Event::Jobs(
+                v["tasks"].as_array().into_iter().flatten().map(job).collect(),
+            )],
             "system" if v["subtype"] == "compact_boundary" => vec![Event::Tool("context compacted".into())],
             "stream_event" => {
                 let d = &v["event"]["delta"];
-                d["text"].as_str().filter(|_| d["type"] == "text_delta").map(|t| Event::Text(t.to_string())).into_iter().collect()
+                d["text"]
+                    .as_str()
+                    .filter(|_| d["type"] == "text_delta")
+                    .map(|t| Event::Text(t.to_string()))
+                    .into_iter()
+                    .collect()
             }
             "assistant" => v["message"]["content"]
                 .as_array()
                 .into_iter()
                 .flatten()
                 .filter_map(|b| match b["type"].as_str()? {
-                    "text" => Some(b["text"].as_str()?.trim()).filter(|t| !t.is_empty()).map(|t| Event::Said(t.to_string())),
+                    "text" => Some(b["text"].as_str()?.trim())
+                        .filter(|t| !t.is_empty())
+                        .map(|t| Event::Said(t.to_string())),
                     "tool_use" => Some(Event::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["input"]))),
                     _ => None,
                 })
@@ -243,7 +320,11 @@ impl Driver for Claude {
                 let error = (v["is_error"] == true && !cut).then(|| {
                     let all: Vec<String> = names(&v["errors"]).collect();
                     let text = v["result"].as_str().map(String::from).unwrap_or(all.join("; "));
-                    if text.is_empty() { "the turn failed".to_string() } else { text }
+                    if text.is_empty() {
+                        "the turn failed".to_string()
+                    } else {
+                        text
+                    }
                 });
                 vec![Event::Ended { cut, error }]
             }
@@ -278,16 +359,70 @@ mod tests {
     #[test]
     fn a_turn_streams_calls_a_tool_and_ends() {
         let mut c = Claude::default();
-        assert_eq!(one(&mut c, json!({"type":"control_response","response":{"subtype":"success","request_id":"n8s-1","response":{"commands":[{"name":"usage","aliases":["cost"]},{"name":"doctor"}]}}})), Event::Ready);
-        assert_eq!(one(&mut c, json!({"type":"system","subtype":"init","terminal_slash_commands":["doctor"]})), Event::Began);
-        assert_eq!(one(&mut c, json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"parent_tool_use_id":null})), Event::Text("Hel".into()));
-        assert_eq!(one(&mut c, json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]},"parent_tool_use_id":null})), Event::Said("Hello".into()));
-        assert_eq!(one(&mut c, json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls","description":"List"}}]}})), Event::Tool("Bash: List".into()));
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"control_response","response":{"subtype":"success","request_id":"n8s-1","response":{"commands":[{"name":"usage","aliases":["cost"]},{"name":"doctor"}]}}})
+            ),
+            Event::Ready
+        );
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"system","subtype":"init","terminal_slash_commands":["doctor"]})
+            ),
+            Event::Began
+        );
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Hel"}},"parent_tool_use_id":null})
+            ),
+            Event::Text("Hel".into())
+        );
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]},"parent_tool_use_id":null})
+            ),
+            Event::Said("Hello".into())
+        );
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"ls","description":"List"}}]}})
+            ),
+            Event::Tool("Bash: List".into())
+        );
         assert_eq!(c.read(&json!({"type":"assistant","message":{"content":[{"type":"text","text":"sub"}]},"parent_tool_use_id":"t"}).to_string()).0, []);
-        assert_eq!(one(&mut c, json!({"type":"result","subtype":"success","is_error":false,"result":"Hello"})), Event::Ended { cut: false, error: None });
-        assert_eq!(one(&mut c, json!({"type":"result","subtype":"success","is_error":true,"result":"no credit"})), Event::Ended { cut: false, error: Some("no credit".into()) });
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"result","subtype":"success","is_error":false,"result":"Hello"})
+            ),
+            Event::Ended {
+                cut: false,
+                error: None
+            }
+        );
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"result","subtype":"success","is_error":true,"result":"no credit"})
+            ),
+            Event::Ended {
+                cut: false,
+                error: Some("no credit".into())
+            }
+        );
         assert!(c.interrupt()[0].contains(r#""subtype":"interrupt""#));
-        assert_eq!(one(&mut c, json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic]"]})), Event::Ended { cut: true, error: None });
+        assert_eq!(
+            one(
+                &mut c,
+                json!({"type":"result","subtype":"error_during_execution","is_error":true,"errors":["[ede_diagnostic]"]})
+            ),
+            Event::Ended { cut: true, error: None }
+        );
 
         assert_eq!(c.refuse("/cost"), None);
         assert_eq!(c.refuse("/home/v is a path"), None);
@@ -300,12 +435,21 @@ mod tests {
     fn the_jobs_in_the_background_are_listed_whole() {
         let mut c = Claude::default();
         let tasks = |t: Value| json!({"type":"system","subtype":"background_tasks_changed","tasks":t});
-        let e = one(&mut c, tasks(json!([
-            {"task_id":"b1","task_type":"local_bash","description":"Nap\n now","start_time":1798189894572u64},
-            {"task_id":"b2","task_type":"local_bash","description":"","start_time":1798189895000u64},
-        ])));
-        let job = |name: &str, since| Job { name: name.into(), since };
-        assert_eq!(e, Event::Jobs(vec![job("Nap now", 1798189894), job("local_bash", 1798189895)]));
+        let e = one(
+            &mut c,
+            tasks(json!([
+                {"task_id":"b1","task_type":"local_bash","description":"Nap\n now","start_time":1798189894572u64},
+                {"task_id":"b2","task_type":"local_bash","description":"","start_time":1798189895000u64},
+            ])),
+        );
+        let job = |name: &str, since| Job {
+            name: name.into(),
+            since,
+        };
+        assert_eq!(
+            e,
+            Event::Jobs(vec![job("Nap now", 1798189894), job("local_bash", 1798189895)])
+        );
         assert_eq!(one(&mut c, tasks(json!([]))), Event::Jobs(Vec::new()));
     }
 
@@ -314,14 +458,25 @@ mod tests {
         let mut c = Claude::default();
         c.hello();
         let sent: Value = serde_json::from_str(&c.mode("auto")[0]).unwrap();
-        assert_eq!((&sent["request_id"], &sent["request"]), (&json!("n8s-2"), &json!({"subtype":"set_permission_mode","mode":"auto"})));
+        assert_eq!(
+            (&sent["request_id"], &sent["request"]),
+            (&json!("n8s-2"), &json!({"subtype":"set_permission_mode","mode":"auto"}))
+        );
         let done = json!({"type":"control_response","response":{"subtype":"success","request_id":"n8s-2","response":{"mode":"auto"}}}).to_string();
         assert_eq!(c.read(&done).0, [], "it is not the answer to `initialize`");
         c.mode("auto");
-        let e = one(&mut c, json!({"type":"control_response","response":{"subtype":"error","request_id":"n8s-3","error":"not here"}}));
-        assert_eq!(e, Event::Note("claude did not change its permission mode: not here".into()));
+        let e = one(
+            &mut c,
+            json!({"type":"control_response","response":{"subtype":"error","request_id":"n8s-3","error":"not here"}}),
+        );
+        assert_eq!(
+            e,
+            Event::Note("claude did not change its permission mode: not here".into())
+        );
 
-        let mut argv: Vec<String> = ["claude", "-p", "--permission-mode", "auto", "--resume", "S"].map(String::from).into();
+        let mut argv: Vec<String> = ["claude", "-p", "--permission-mode", "auto", "--resume", "S"]
+            .map(String::from)
+            .into();
         set_mode(&mut argv, Some("default"));
         assert_eq!(argv, ["claude", "--permission-mode", "default", "-p", "--resume", "S"]);
         set_mode(&mut argv, None);
@@ -335,38 +490,77 @@ mod tests {
             {"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"touch a.txt"}],"behavior":"allow","destination":"localSettings"},
             {"type":"setMode","mode":"acceptEdits","destination":"session"}]);
         let input = json!({"command":"touch a.txt\nrm b","description":"Create a file"});
-        let e = one(&mut c, json!({"type":"control_request","request_id":"R","request":{"subtype":"can_use_tool","tool_name":"Bash","input":input,"permission_suggestions":suggestions}}));
+        let e = one(
+            &mut c,
+            json!({"type":"control_request","request_id":"R","request":{"subtype":"can_use_tool","tool_name":"Bash","input":input,"permission_suggestions":suggestions}}),
+        );
         let Event::Ask(a) = e else { panic!("{e:?}") };
-        assert_eq!((a.id.as_str(), a.title.as_str(), a.detail.as_str()), ("R", "Bash: Create a file", "touch a.txt\nrm b"));
-        assert_eq!((a.wants.as_str(), a.about.as_str(), a.short.as_str()), ("run a command", "Create a file", "$ touch a.txt\nrm b"));
-        assert_eq!((a.command.as_deref(), a.lasting, a.personal), (Some("touch a.txt\nrm b"), true, false));
-        let sent = |c: &mut Claude, a: &Ask, x: Answer| serde_json::from_str::<Value>(&c.answer(a, &x)[0]).unwrap()["response"].clone();
+        assert_eq!(
+            (a.id.as_str(), a.title.as_str(), a.detail.as_str()),
+            ("R", "Bash: Create a file", "touch a.txt\nrm b")
+        );
+        assert_eq!(
+            (a.wants.as_str(), a.about.as_str(), a.short.as_str()),
+            ("run a command", "Create a file", "$ touch a.txt\nrm b")
+        );
+        assert_eq!(
+            (a.command.as_deref(), a.lasting, a.personal),
+            (Some("touch a.txt\nrm b"), true, false)
+        );
+        let sent = |c: &mut Claude, a: &Ask, x: Answer| {
+            serde_json::from_str::<Value>(&c.answer(a, &x)[0]).unwrap()["response"].clone()
+        };
         let r = sent(&mut c, &a, Answer::Allow);
-        assert_eq!((&r["request_id"], &r["response"]["updatedInput"]), (&json!("R"), &input));
-        assert!(r["response"].get("updatedPermissions").is_none(), "n8s keeps the approvals");
+        assert_eq!(
+            (&r["request_id"], &r["response"]["updatedInput"]),
+            (&json!("R"), &input)
+        );
+        assert!(
+            r["response"].get("updatedPermissions").is_none(),
+            "n8s keeps the approvals"
+        );
         let of = |tool: &str, input: Value| ask("X", &json!({"tool_name":tool,"input":input}));
         assert!(of("ExitPlanMode", json!({"plan":"p"})).personal);
         assert!(!of("Bash", json!({"command":"ls","dangerouslyDisableSandbox":true})).lasting);
         assert!(!of("Edit", json!({"file_path":"/a","old_string":"x","new_string":"z"})).lasting);
         assert_eq!(sent(&mut c, &a, Answer::Deny)["response"]["behavior"], "deny");
-        assert_eq!(one(&mut c, json!({"type":"control_cancel_request","request_id":"R"})), Event::Unasked("R".into()));
-        let (_, back) = c.read(&json!({"type":"control_request","request_id":"H","request":{"subtype":"mcp_message"}}).to_string());
+        assert_eq!(
+            one(&mut c, json!({"type":"control_cancel_request","request_id":"R"})),
+            Event::Unasked("R".into())
+        );
+        let (_, back) =
+            c.read(&json!({"type":"control_request","request_id":"H","request":{"subtype":"mcp_message"}}).to_string());
         assert!(back[0].contains("error"), "never left waiting");
     }
 
     #[test]
     fn a_question_is_answered_by_its_text() {
         let mut c = Claude::default();
-        let input = json!({"questions":[{"question":"Tea or coffee?","options":[{"label":"Tea","description":"hot"}]}]});
-        let e = one(&mut c, json!({"type":"control_request","request_id":"Q","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":input}}));
+        let input =
+            json!({"questions":[{"question":"Tea or coffee?","options":[{"label":"Tea","description":"hot"}]}]});
+        let e = one(
+            &mut c,
+            json!({"type":"control_request","request_id":"Q","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":input}}),
+        );
         let Event::Ask(a) = e else { panic!("{e:?}") };
-        assert_eq!(a.questions, [Question { text: "Tea or coffee?".into(), options: vec![("Tea".into(), "hot".into())] }]);
-        assert!(c.answer(&a, &Answer::Replies(vec!["Tea".into()]))[0].contains(r#""answers":{"Tea or coffee?":"Tea"}"#));
+        assert_eq!(
+            a.questions,
+            [Question {
+                text: "Tea or coffee?".into(),
+                options: vec![("Tea".into(), "hot".into())]
+            }]
+        );
+        assert!(
+            c.answer(&a, &Answer::Replies(vec!["Tea".into()]))[0].contains(r#""answers":{"Tea or coffee?":"Tea"}"#)
+        );
     }
 
     #[test]
     fn an_edit_is_shown_as_what_goes_and_what_comes() {
-        assert_eq!(detail(&json!({"file_path":"/a","old_string":"x\ny","new_string":"z"})), "/a\n- x\n- y\n+ z\n");
+        assert_eq!(
+            detail(&json!({"file_path":"/a","old_string":"x\ny","new_string":"z"})),
+            "/a\n- x\n- y\n+ z\n"
+        );
         assert_eq!(detail(&json!({"file_path":"/a","content":"z"})), "/a\n+ z\n");
     }
 
@@ -374,12 +568,24 @@ mod tests {
     fn what_a_call_wants_is_told_in_plain_words() {
         let w = |tool: &str, input: Value| wants(tool, &input);
         let two = |a: &str, b: &str| (a.to_string(), b.to_string());
-        assert_eq!(w("Edit", json!({"file_path":"/a","old_string":"x","new_string":"z"})), two("edit /a", "- x\n+ z\n"));
+        assert_eq!(
+            w("Edit", json!({"file_path":"/a","old_string":"x","new_string":"z"})),
+            two("edit /a", "- x\n+ z\n")
+        );
         let all = json!({"file_path":"/a","old_string":"x","new_string":"z","replace_all":true});
         assert_eq!(w("Edit", all), two("edit /a", "(every occurrence)\n- x\n+ z\n"));
-        assert_eq!(w("Write", json!({"file_path":"/a","content":"z"})), two("write /a", "+ z\n"));
+        assert_eq!(
+            w("Write", json!({"file_path":"/a","content":"z"})),
+            two("write /a", "+ z\n")
+        );
         assert_eq!(w("Read", json!({"file_path":"/a"})), two("read /a", ""));
-        assert_eq!(w("Read", json!({"file_path":"/a","limit":5})), two("read /a", r#"{"limit":5}"#));
-        assert_eq!(w("WebFetch", json!({"url":"http://x"})), two("use WebFetch", r#"{"url":"http://x"}"#));
+        assert_eq!(
+            w("Read", json!({"file_path":"/a","limit":5})),
+            two("read /a", r#"{"limit":5}"#)
+        );
+        assert_eq!(
+            w("WebFetch", json!({"url":"http://x"})),
+            two("use WebFetch", r#"{"url":"http://x"}"#)
+        );
     }
 }

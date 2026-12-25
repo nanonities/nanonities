@@ -19,8 +19,17 @@ fn alt_m_switches_the_project_and_its_running_chats() {
     let sees = |text: &str| wait_for(text, || t.capture(&ws.main).unwrap().contains(text));
     let config = || fs::read_to_string(store.config_path()).unwrap();
     let before = config();
-    let mode_of = |a: Vec<String>| a.iter().position(|x| x == "--permission-mode").map(|i| a[i + 1].clone());
-    let told = |id: u32, mode: &str| lines(store, id).iter().filter(|l| l.contains("set_permission_mode") && l.contains(&format!("\"{mode}\""))).count();
+    let mode_of = |a: Vec<String>| {
+        a.iter()
+            .position(|x| x == "--permission-mode")
+            .map(|i| a[i + 1].clone())
+    };
+    let told = |id: u32, mode: &str| {
+        lines(store, id)
+            .iter()
+            .filter(|l| l.contains("set_permission_mode") && l.contains(&format!("\"{mode}\"")))
+            .count()
+    };
     let waiting = |id: u32| store.get(id).unwrap().file(WAITING).exists();
 
     sees("asks (alt+m)");
@@ -53,7 +62,9 @@ fn alt_m_switches_the_project_and_its_running_chats() {
     // In its own screen it cannot be told.
     wait_for("the turn's end", || waiting(1));
     t.keys(&ws.sidebar, &["M-R"]).unwrap();
-    wait_for("its own screen", || !headless::driven(&store.get(1).unwrap()) && !args(store, 1).contains(&"-p".into()));
+    wait_for("its own screen", || {
+        !headless::driven(&store.get(1).unwrap()) && !args(store, 1).contains(&"-p".into())
+    });
     let says = nanonities::mode::toggle(ctx).unwrap();
     assert_eq!(says, "auto mode is off; at its next start: 1");
 }

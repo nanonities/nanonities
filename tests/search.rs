@@ -22,7 +22,12 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
     store.create(Some(1), "Reply", "Which pan for pancakes").unwrap();
 
     let search = |words: &[&str]| {
-        let out = Command::new(env!("CARGO_BIN_EXE_n8s")).arg("search").args(words).current_dir(&store.root).output().unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_n8s"))
+            .arg("search")
+            .args(words)
+            .current_dir(&store.root)
+            .output()
+            .unwrap();
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap()
     };
@@ -42,7 +47,9 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
     t.literal(&ws.sidebar, "butter").unwrap();
     wait_for("the hit", || side().contains("1 FOUND") && side().contains("›Cooking"));
     t.keys(&ws.sidebar, &["Escape"]).unwrap();
-    wait_for("the lists again", || side().contains("RECENT CHATS") && !side().contains("esc back"));
+    wait_for("the lists again", || {
+        side().contains("RECENT CHATS") && !side().contains("esc back")
+    });
 
     t.literal(&ws.sidebar, "/").unwrap();
     wait_for("the input again", || side().contains("esc back"));
@@ -50,7 +57,9 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
     wait_for("three hits", || side().contains("3 FOUND"));
     t.keys(&ws.sidebar, &["Down", "Down", "Enter"]).unwrap();
     let main = || t.workspace().unwrap().unwrap().main;
-    wait_for("the closed chat's card", || t.pane_of(2).unwrap().is_some_and(|p| p.id == main()));
+    wait_for("the closed chat's card", || {
+        t.pane_of(2).unwrap().is_some_and(|p| p.id == main())
+    });
     wait_for("its return", || t.capture(&main()).unwrap().contains("less butter"));
     wait_for("the lists after Enter", || side().contains("RECENT CHATS"));
     assert_eq!(store.all().unwrap().len(), 3, "no copy is made");

@@ -60,29 +60,49 @@ pub fn setup() -> Option<Env> {
     fs::write(&fake, FAKE).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let config = dir.path().join("config.toml");
-    fs::write(&config, format!("[commands]\npi = \"{}\"\nclaude = \"{}\"\n", fake.display(), fake.display())).unwrap();
+    fs::write(
+        &config,
+        format!(
+            "[commands]\npi = \"{}\"\nclaude = \"{}\"\n",
+            fake.display(),
+            fake.display()
+        ),
+    )
+    .unwrap();
     let root = dir.path().join("project");
     fs::create_dir(&root).unwrap();
     // The socket lives in the temporary folder, so nothing is left behind.
     let socket = dir.path().join("tmux.sock").display().to_string();
     let store = Store::init(&root).unwrap();
-    let tmux = Tmux { socket: Socket::Path(socket.clone()), session: session_name(&root) };
+    let tmux = Tmux {
+        socket: Socket::Path(socket.clone()),
+        session: session_name(&root),
+    };
     let exe = PathBuf::from(env!("CARGO_BIN_EXE_n8s"));
     let ctx = Ctx::with(store, tmux, Some(config), exe).unwrap();
-    Some(Env { server: Server(socket), ctx, dir })
+    Some(Env {
+        server: Server(socket),
+        ctx,
+        dir,
+    })
 }
 
 pub fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
     let start = Instant::now();
     while !ok() {
-        assert!(start.elapsed() < Duration::from_secs(10), "timed out waiting for {what}");
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "timed out waiting for {what}"
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
 }
 
 /// The arguments the fake harness of a nitty was last started with.
 pub fn args(store: &Store, id: u32) -> Vec<String> {
-    fs::read_to_string(args_file(store, id)).map(|s| s.split_terminator('\0').map(String::from).collect()).unwrap_or_default()
+    fs::read_to_string(args_file(store, id))
+        .map(|s| s.split_terminator('\0').map(String::from).collect())
+        .unwrap_or_default()
 }
 
 pub fn args_file(store: &Store, id: u32) -> PathBuf {
@@ -92,7 +112,9 @@ pub fn args_file(store: &Store, id: u32) -> PathBuf {
 /// The lines the fake harness of a nitty has read, `INT` for ctrl+c.
 pub fn lines(store: &Store, id: u32) -> Vec<String> {
     let path = store.get(id).unwrap().file(RETURN).with_extension("md.lines");
-    fs::read_to_string(path).map(|s| s.lines().map(String::from).collect()).unwrap_or_default()
+    fs::read_to_string(path)
+        .map(|s| s.lines().map(String::from).collect())
+        .unwrap_or_default()
 }
 
 /// A claude that speaks stream-json when started with `-p`, and writes a
@@ -167,8 +189,23 @@ pub fn headless(env: Env) -> (Env, PathBuf) {
     fs::write(&fake, CLAUDE).unwrap();
     fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
     let config = env.ctx.global_path.clone().unwrap();
-    fs::write(&config, format!("harness = \"claude\"\nheadless = true\n[commands]\nclaude = \"{}\"\n", fake.display())).unwrap();
-    let (store, tmux) = (Store { root: env.ctx.store.root.clone() }, Tmux { socket: env.ctx.tmux.socket.clone(), session: env.ctx.tmux.session.clone() });
+    fs::write(
+        &config,
+        format!(
+            "harness = \"claude\"\nheadless = true\n[commands]\nclaude = \"{}\"\n",
+            fake.display()
+        ),
+    )
+    .unwrap();
+    let (store, tmux) = (
+        Store {
+            root: env.ctx.store.root.clone(),
+        },
+        Tmux {
+            socket: env.ctx.tmux.socket.clone(),
+            session: env.ctx.tmux.session.clone(),
+        },
+    );
     let ctx = Ctx::with(store, tmux, Some(config), env.ctx.exe.clone()).unwrap();
     (Env { ctx, ..env }, fake)
 }

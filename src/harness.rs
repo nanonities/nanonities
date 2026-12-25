@@ -159,7 +159,10 @@ mod tests {
         let c = command(Harness::Pi, &launch(false, None)).unwrap();
         assert_eq!(
             c.env,
-            [("N8S_NITTY".to_string(), "7".to_string()), ("N8S_RETURN".to_string(), "/r.md".to_string())]
+            [
+                ("N8S_NITTY".to_string(), "7".to_string()),
+                ("N8S_RETURN".to_string(), "/r.md".to_string())
+            ]
         );
     }
 
@@ -168,11 +171,28 @@ mod tests {
         let start = command(Harness::Pi, &launch(false, Some("openai/gpt-5"))).unwrap();
         assert_eq!(
             args(&start),
-            ["--session-id", "S", "--name", "N", "--append-system-prompt", "P", "--model", "openai/gpt-5", "--", "hi"]
+            [
+                "--session-id",
+                "S",
+                "--name",
+                "N",
+                "--append-system-prompt",
+                "P",
+                "--model",
+                "openai/gpt-5",
+                "--",
+                "hi"
+            ]
         );
         let resume = command(Harness::Pi, &launch(true, None)).unwrap();
-        assert_eq!(args(&resume), ["--session-id", "S", "--name", "N", "--append-system-prompt", "P"]);
-        let with = Launch { first: Some("go on"), ..launch(true, None) };
+        assert_eq!(
+            args(&resume),
+            ["--session-id", "S", "--name", "N", "--append-system-prompt", "P"]
+        );
+        let with = Launch {
+            first: Some("go on"),
+            ..launch(true, None)
+        };
         assert_eq!(args(&command(Harness::Pi, &with).unwrap()).last().unwrap(), "go on");
     }
 
@@ -181,7 +201,18 @@ mod tests {
         let start = command(Harness::Claude, &launch(false, Some("anthropic/opus"))).unwrap();
         assert_eq!(
             args(&start),
-            ["--session-id", "S", "--name", "N", "--append-system-prompt", "P", "--model", "opus", "--", "hi"]
+            [
+                "--session-id",
+                "S",
+                "--name",
+                "N",
+                "--append-system-prompt",
+                "P",
+                "--model",
+                "opus",
+                "--",
+                "hi"
+            ]
         );
         let resume = command(Harness::Claude, &launch(true, None)).unwrap();
         assert_eq!(args(&resume), ["--resume", "S", "--append-system-prompt", "P"]);
@@ -189,8 +220,22 @@ mod tests {
 
     #[test]
     fn the_permission_mode_goes_to_claude_only() {
-        let with = |h, resume| args(&command(h, &Launch { permission_mode: Some("auto"), ..launch(resume, None) }).unwrap());
-        assert_eq!(with(Harness::Claude, false)[6..], ["--permission-mode", "auto", "--", "hi"]);
+        let with = |h, resume| {
+            args(
+                &command(
+                    h,
+                    &Launch {
+                        permission_mode: Some("auto"),
+                        ..launch(resume, None)
+                    },
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            with(Harness::Claude, false)[6..],
+            ["--permission-mode", "auto", "--", "hi"]
+        );
         assert_eq!(with(Harness::Claude, true)[4..], ["--permission-mode", "auto"]);
         assert!(!with(Harness::Pi, false).contains(&"auto".to_string()));
     }
@@ -198,9 +243,26 @@ mod tests {
     #[test]
     fn the_tools_left_out_go_to_claude_only_and_before_another_flag() {
         let without = ["Skill".to_string(), "CronList".to_string()];
-        let with = |h, resume| args(&command(h, &Launch { without: &without, ..launch(resume, None) }).unwrap());
-        assert_eq!(with(Harness::Claude, false)[4..7], ["--disallowedTools", "Skill,CronList", "--append-system-prompt"]);
-        assert_eq!(with(Harness::Claude, true)[2..5], ["--disallowedTools", "Skill,CronList", "--append-system-prompt"]);
+        let with = |h, resume| {
+            args(
+                &command(
+                    h,
+                    &Launch {
+                        without: &without,
+                        ..launch(resume, None)
+                    },
+                )
+                .unwrap(),
+            )
+        };
+        assert_eq!(
+            with(Harness::Claude, false)[4..7],
+            ["--disallowedTools", "Skill,CronList", "--append-system-prompt"]
+        );
+        assert_eq!(
+            with(Harness::Claude, true)[2..5],
+            ["--disallowedTools", "Skill,CronList", "--append-system-prompt"]
+        );
         assert!(!with(Harness::Pi, false).contains(&"--disallowedTools".to_string()));
     }
 

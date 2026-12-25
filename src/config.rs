@@ -83,7 +83,14 @@ pub struct ClaudeCfg {
 }
 
 impl ClaudeCfg {
-    pub const WITHOUT: [&str; 6] = ["Skill", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup", "RemoteTrigger"];
+    pub const WITHOUT: [&str; 6] = [
+        "Skill",
+        "CronCreate",
+        "CronDelete",
+        "CronList",
+        "ScheduleWakeup",
+        "RemoteTrigger",
+    ];
 }
 
 /// The context sizes, in tokens, where a nitty's row warns and where the
@@ -161,7 +168,16 @@ pub struct ShiftCfg {
 
 impl Default for ShiftCfg {
     fn default() -> Self {
-        Self { min_words: None, same_above: None, same_above_over_budget: None, window: None, place_above: None, join_above: None, answer_above: None, split_below: None }
+        Self {
+            min_words: None,
+            same_above: None,
+            same_above_over_budget: None,
+            window: None,
+            place_above: None,
+            join_above: None,
+            answer_above: None,
+            split_below: None,
+        }
     }
 }
 
@@ -227,8 +243,7 @@ impl Layer {
         if !path.exists() {
             return Ok(Layer::default());
         }
-        let text = std::fs::read_to_string(path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let text = std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
     }
 
@@ -304,7 +319,9 @@ pub struct Settings {
 pub fn is_claude_model(llm: &str) -> bool {
     match llm.split_once('/') {
         Some((provider, _)) => provider == "anthropic",
-        None => ["claude", "opus", "sonnet", "haiku", "fable"].iter().any(|p| llm.starts_with(p)),
+        None => ["claude", "opus", "sonnet", "haiku", "fable"]
+            .iter()
+            .any(|p| llm.starts_with(p)),
     }
 }
 
@@ -353,7 +370,10 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         budget_stop: merged.budget.stop.unwrap_or(BudgetCfg::STOP),
         idle: (&merged.idle).into(),
         connectors: merged.claude.connectors.unwrap_or(false),
-        without: merged.claude.without.unwrap_or_else(|| ClaudeCfg::WITHOUT.map(String::from).to_vec()),
+        without: merged
+            .claude
+            .without
+            .unwrap_or_else(|| ClaudeCfg::WITHOUT.map(String::from).to_vec()),
     }
 }
 
@@ -406,7 +426,9 @@ mod tests {
     #[test]
     fn a_claude_model_runs_on_the_claude_cli() {
         for llm in ["anthropic/claude-opus-5-5", "claude-sonnet-5-6", "opus", "sonnet"] {
-            let config = layer(&format!("harness = \"pi\"\nllm = \"{llm}\"\n[commands]\nclaude = \"/opt/claude\""));
+            let config = layer(&format!(
+                "harness = \"pi\"\nllm = \"{llm}\"\n[commands]\nclaude = \"/opt/claude\""
+            ));
             let s = resolve_new([config], Layer::default());
             assert_eq!((s.harness.as_str(), s.llm.as_deref()), ("claude", Some(llm)));
             assert_eq!(s.command.as_deref(), Some("/opt/claude"));
@@ -419,7 +441,10 @@ mod tests {
 
     #[test]
     fn asking_for_pi_leaves_out_the_configured_claude_model() {
-        let s = resolve_new([layer("harness = \"claude\"\nllm = \"anthropic/claude-opus-5-5\"")], layer("harness = \"pi\""));
+        let s = resolve_new(
+            [layer("harness = \"claude\"\nllm = \"anthropic/claude-opus-5-5\"")],
+            layer("harness = \"pi\""),
+        );
         assert_eq!((s.harness.as_str(), s.llm), ("pi", None));
     }
 
@@ -427,10 +452,16 @@ mod tests {
     fn the_budget_has_defaults_and_layers() {
         let s = resolve([]);
         assert_eq!((s.budget_warn, s.budget_cut), (BudgetCfg::WARN, BudgetCfg::CUT));
-        let s = resolve([layer("[budget]\nwarn = 40_000\ncut = 60_000"), layer("[budget]\ncut = 0")]);
+        let s = resolve([
+            layer("[budget]\nwarn = 40_000\ncut = 60_000"),
+            layer("[budget]\ncut = 0"),
+        ]);
         assert_eq!((s.budget_warn, s.budget_cut), (40_000, 0));
         assert_eq!((s.budget_relay, s.budget_stop), (BudgetCfg::RELAY, BudgetCfg::STOP));
-        let s = resolve([layer("[budget]\nrelay = 40_000\nstop = 50_000"), layer("[budget]\nstop = 0")]);
+        let s = resolve([
+            layer("[budget]\nrelay = 40_000\nstop = 50_000"),
+            layer("[budget]\nstop = 0"),
+        ]);
         assert_eq!((s.budget_relay, s.budget_stop), (40_000, 0));
     }
 
@@ -444,7 +475,10 @@ mod tests {
     #[test]
     fn over_budget_the_same_subject_has_its_own_score() {
         assert_eq!(resolve([]).same_above_over_budget, ShiftCfg::SAME_ABOVE_OVER_BUDGET);
-        let s = resolve([layer("[shift]\nsame_above_over_budget = 0.6"), layer("[shift]\nsame_above = 0.3")]);
+        let s = resolve([
+            layer("[shift]\nsame_above_over_budget = 0.6"),
+            layer("[shift]\nsame_above = 0.3"),
+        ]);
         assert_eq!((s.same_above_over_budget, s.same_above), (0.6, 0.3));
     }
 
@@ -458,8 +492,14 @@ mod tests {
     #[test]
     fn a_start_is_empty_unless_a_layer_says_last() {
         assert_eq!(resolve([]).start, Start::Empty);
-        assert_eq!(resolve([layer("start = \"last\""), layer("headless = true")]).start, Start::Last);
-        assert_eq!(resolve([layer("start = \"last\""), layer("start = \"empty\"")]).start, Start::Empty);
+        assert_eq!(
+            resolve([layer("start = \"last\""), layer("headless = true")]).start,
+            Start::Last
+        );
+        assert_eq!(
+            resolve([layer("start = \"last\""), layer("start = \"empty\"")]).start,
+            Start::Empty
+        );
         assert!(toml::from_str::<Layer>("start = \"ask\"").is_err());
     }
 
@@ -475,7 +515,10 @@ mod tests {
         let s = resolve([]);
         assert!(!s.connectors);
         assert_eq!(s.without, ClaudeCfg::WITHOUT);
-        let s = resolve([layer("[claude]\nconnectors = true"), layer("[claude]\nwithout = [\"Skill\"]")]);
+        let s = resolve([
+            layer("[claude]\nconnectors = true"),
+            layer("[claude]\nwithout = [\"Skill\"]"),
+        ]);
         assert!(s.connectors);
         assert_eq!(s.without, ["Skill"]);
         assert!(resolve([layer("[claude]\nwithout = []")]).without.is_empty());

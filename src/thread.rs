@@ -45,7 +45,9 @@ fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> {
     let mut out = Vec::new();
     for line in transcript.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if v["isSidechain"] == true || v["isMeta"] == true || v["isCompactSummary"] == true {
             continue;
         }
@@ -55,9 +57,12 @@ pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> 
             Some("user") => {
                 let text = match content {
                     serde_json::Value::String(s) => s.clone(),
-                    serde_json::Value::Array(b) => {
-                        b.iter().filter(|b| b["type"] == "text").filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n")
-                    }
+                    serde_json::Value::Array(b) => b
+                        .iter()
+                        .filter(|b| b["type"] == "text")
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
                     _ => continue,
                 };
                 let t = text.trim();
@@ -66,12 +71,21 @@ pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> 
                     out.push((at.to_string(), Entry::User(line.trim().to_string())));
                 } else if commands && let Some(printed) = tag(t, "local-command-stdout").filter(|p| !p.is_empty()) {
                     out.push((at.to_string(), Entry::Assistant(printed.to_string())));
-                } else if !t.is_empty() && !t.starts_with("<command-") && !t.starts_with("<local-command") && !t.starts_with("<system-reminder") && !from_agent(t) {
+                } else if !t.is_empty()
+                    && !t.starts_with("<command-")
+                    && !t.starts_with("<local-command")
+                    && !t.starts_with("<system-reminder")
+                    && !from_agent(t)
+                {
                     out.push((at.to_string(), Entry::User(t.to_string())));
                 }
             }
             Some("system") if commands && v["subtype"] == "local_command" => {
-                if let Some(printed) = v["content"].as_str().and_then(|t| tag(t, "local-command-stdout")).filter(|p| !p.is_empty()) {
+                if let Some(printed) = v["content"]
+                    .as_str()
+                    .and_then(|t| tag(t, "local-command-stdout"))
+                    .filter(|p| !p.is_empty())
+                {
                     out.push((at.to_string(), Entry::Assistant(printed.to_string())));
                 }
             }
@@ -83,7 +97,10 @@ pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> 
                                 out.push((at.to_string(), Entry::Assistant(t.to_string())));
                             }
                         }
-                        Some("tool_use") => out.push((at.to_string(), Entry::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["input"])))),
+                        Some("tool_use") => out.push((
+                            at.to_string(),
+                            Entry::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["input"])),
+                        )),
                         _ => {}
                     }
                 }
@@ -99,7 +116,9 @@ pub fn claude_entries(transcript: &str, commands: bool) -> Vec<(String, Entry)> 
 pub fn pi_timed(transcript: &str) -> Vec<(String, Entry)> {
     let mut out = Vec::new();
     for line in transcript.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if v["type"] != "message" {
             continue;
         }
@@ -110,7 +129,13 @@ pub fn pi_timed(transcript: &str) -> Vec<(String, Entry)> {
             Some("user") => {
                 let t = match content {
                     serde_json::Value::String(s) => s.clone(),
-                    _ => content.as_array().into_iter().flatten().filter_map(|b| b["text"].as_str()).collect::<Vec<_>>().join("\n"),
+                    _ => content
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|b| b["text"].as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n"),
                 };
                 out.extend(text(&t).map(|t| (at.to_string(), Entry::User(t))));
             }
@@ -118,7 +143,9 @@ pub fn pi_timed(transcript: &str) -> Vec<(String, Entry)> {
                 for b in content.as_array().into_iter().flatten() {
                     let entry = match b["type"].as_str() {
                         Some("text") => b["text"].as_str().and_then(text).map(Entry::Assistant),
-                        Some("toolCall") => Some(Entry::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["arguments"]))),
+                        Some("toolCall") => {
+                            Some(Entry::Tool(fold(b["name"].as_str().unwrap_or("tool"), &b["arguments"])))
+                        }
                         _ => None,
                     };
                     out.extend(entry.map(|e| (at.to_string(), e)));
@@ -137,20 +164,39 @@ pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
         Some(d) => std::path::PathBuf::from(d),
         None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".pi/agent"),
     };
-    let folder = format!("--{}--", cwd.to_string_lossy().trim_start_matches('/').replace('/', "-"));
+    let folder = format!(
+        "--{}--",
+        cwd.to_string_lossy().trim_start_matches('/').replace('/', "-")
+    );
     let end = format!("_{session}.jsonl");
     let files = std::fs::read_dir(agent.join("sessions").join(folder)).ok()?;
-    files.flatten().find(|f| f.file_name().to_string_lossy().ends_with(&end)).map(|f| f.path())
+    files
+        .flatten()
+        .find(|f| f.file_name().to_string_lossy().ends_with(&end))
+        .map(|f| f.path())
 }
 
 /// `Bash: Build and run unit tests`, `Read: src/main.rs`.
 pub(crate) fn fold(name: &str, input: &serde_json::Value) -> String {
-    let hint = ["description", "file_path", "path", "pattern", "command", "query", "url", "prompt"]
-        .iter()
-        .find_map(|k| input[*k].as_str())
-        .unwrap_or_default();
+    let hint = [
+        "description",
+        "file_path",
+        "path",
+        "pattern",
+        "command",
+        "query",
+        "url",
+        "prompt",
+    ]
+    .iter()
+    .find_map(|k| input[*k].as_str())
+    .unwrap_or_default();
     let hint: String = hint.lines().next().unwrap_or_default().chars().take(80).collect();
-    if hint.is_empty() { name.to_string() } else { format!("{name}: {hint}") }
+    if hint.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name}: {hint}")
+    }
 }
 
 /// Where the transcript of a nitty's session is, for the harnesses n8s can
@@ -206,7 +252,11 @@ pub fn last_reply(n: &Nitty, transcript: &str) -> Option<String> {
 
 /// The entries of a nitty's transcript, each with its time.
 pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
-    if n.meta.harness.as_deref() == Some("pi") { pi_timed(transcript) } else { claude_timed(transcript) }
+    if n.meta.harness.as_deref() == Some("pi") {
+        pi_timed(transcript)
+    } else {
+        claude_timed(transcript)
+    }
 }
 
 /// A nitty's thread: its transcript if n8s can read it, else its seed as
@@ -242,7 +292,11 @@ mod tests {
         let at = |t: &str, e| (t.to_string(), e);
         assert_eq!(
             pi_timed(&t),
-            [at("T2", Entry::User("look".into())), at("T3", Entry::Assistant("Yes.".into())), at("T3", Entry::Tool("bash: ls".into()))]
+            [
+                at("T2", Entry::User("look".into())),
+                at("T3", Entry::Assistant("Yes.".into())),
+                at("T3", Entry::Tool("bash: ls".into()))
+            ]
         );
     }
 
@@ -256,7 +310,13 @@ mod tests {
         .join("\n");
         assert_eq!(claude(&t), []);
         let all: Vec<Entry> = claude_entries(&t, true).into_iter().map(|(_, e)| e).collect();
-        assert_eq!(all, [Entry::User("/model sonnet".into()), Entry::Assistant("Set model".into())]);
+        assert_eq!(
+            all,
+            [
+                Entry::User("/model sonnet".into()),
+                Entry::Assistant("Set model".into())
+            ]
+        );
     }
 
     #[test]

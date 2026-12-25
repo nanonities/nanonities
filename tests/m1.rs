@@ -59,7 +59,15 @@ fn three_in_parallel_close_continue_reopen() {
     // reopens its own session.
     let session = store.get(2).unwrap().meta.session.unwrap();
     assert_eq!(run::close(&ctx, 2, true).unwrap(), Closed::Done);
-    assert!(store.get(2).unwrap().read_return().unwrap().unwrap().contains("Seed of two."));
+    assert!(
+        store
+            .get(2)
+            .unwrap()
+            .read_return()
+            .unwrap()
+            .unwrap()
+            .contains("Seed of two.")
+    );
     fs::remove_file(args_file(store, 2)).unwrap();
     let (opened, _) = run::open(&ctx, 2, Layer::default()).unwrap();
     assert_eq!(opened, Opened::Resumed);
@@ -74,7 +82,10 @@ fn three_in_parallel_close_continue_reopen() {
     assert_eq!(run::open(&ctx, 3, Layer::default()).unwrap().0, Opened::Resumed);
 
     // A harness cannot change under a started session.
-    let claude = Layer { harness: Some("claude".into()), ..Layer::default() };
+    let claude = Layer {
+        harness: Some("claude".into()),
+        ..Layer::default()
+    };
     ctx.tmux.kill(&ctx.tmux.pane_of(3).unwrap().unwrap().id).unwrap();
     assert!(run::open(&ctx, 3, claude).is_err());
 }

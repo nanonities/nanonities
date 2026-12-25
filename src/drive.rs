@@ -79,7 +79,9 @@ pub trait Driver {
 /// far; which ones run is for its driver to say.
 pub fn command(line: &str) -> Option<&str> {
     let name = line.trim_start().strip_prefix('/')?.split_whitespace().next()?;
-    name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':')).then_some(name)
+    name.chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
+        .then_some(name)
 }
 
 /// The driver of a harness, if n8s can drive it headless.
@@ -200,7 +202,10 @@ pub enum Answer {
 #[serde(rename_all = "lowercase")]
 pub enum Request {
     Line(String),
-    Answer { id: String, answer: Answer },
+    Answer {
+        id: String,
+        answer: Answer,
+    },
     Interrupt,
     /// Yes to all that this chat asks until its turn ends, or no longer.
     Auto(bool),
@@ -233,8 +238,16 @@ pub struct Job {
 /// nothing), and how long it has run (`4m 10s`). None without jobs.
 pub fn jobs_say(jobs: &[Job], now: u64) -> Option<(String, String, String)> {
     let first = jobs.iter().min_by_key(|j| j.since)?;
-    let more = if jobs.len() > 1 { format!(" +{}", jobs.len() - 1) } else { String::new() };
-    Some((first.name.clone(), more, crate::clock::lasted(now.saturating_sub(first.since))))
+    let more = if jobs.len() > 1 {
+        format!(" +{}", jobs.len() - 1)
+    } else {
+        String::new()
+    };
+    Some((
+        first.name.clone(),
+        more,
+        crate::clock::lasted(now.saturating_sub(first.since)),
+    ))
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -268,7 +281,10 @@ pub struct Live {
 
 impl Live {
     pub fn load(n: &Nitty) -> Live {
-        fs::read_to_string(n.file(LIVE)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        fs::read_to_string(n.file(LIVE))
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default()
     }
 
     /// Whole or not at all: it is read while it is written.
@@ -291,7 +307,10 @@ pub fn requests(dir: &Path, from: u64) -> (Vec<Request>, u64) {
         return (Vec::new(), from);
     }
     let whole = text.rfind('\n').map_or(0, |i| i + 1);
-    let all = text[..whole].lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    let all = text[..whole]
+        .lines()
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect();
     (all, from + whole as u64)
 }
 
@@ -300,7 +319,8 @@ pub fn request(dir: &Path, r: &Request) -> Result<()> {
     let line = format!("{}\n", serde_json::to_string(r)?);
     // One write: two writers never mix their lines.
     let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
-    f.write_all(line.as_bytes()).with_context(|| format!("writing {}", path.display()))
+    f.write_all(line.as_bytes())
+        .with_context(|| format!("writing {}", path.display()))
 }
 
 /// What the process does with events and requests, without its I/O.
@@ -323,7 +343,17 @@ struct Session {
 
 impl Session {
     fn new(driver: Box<dyn Driver>, approvals: Approvals) -> Session {
-        Session { driver, approvals, live: Live::default(), ready: false, held: false, unseen: None, jobless: None, writing: false, mark: None }
+        Session {
+            driver,
+            approvals,
+            live: Live::default(),
+            ready: false,
+            held: false,
+            unseen: None,
+            jobless: None,
+            writing: false,
+            mark: None,
+        }
     }
 
     /// Sends the next queued line, when no turn runs.
@@ -336,7 +366,11 @@ impl Session {
             }
             self.live.note.clear();
             self.begin();
-            self.live.turn = Some(LiveTurn { at: crate::clock::now_ms(), prompt: line.clone(), entries: Vec::new() });
+            self.live.turn = Some(LiveTurn {
+                at: crate::clock::now_ms(),
+                prompt: line.clone(),
+                entries: Vec::new(),
+            });
             self.writing = false;
             self.mark = Some(None);
             let out = self.driver.line(&line);
@@ -366,7 +400,11 @@ impl Session {
 
     /// The lasting approvals may have changed, by any chat.
     fn approved(&mut self) -> Vec<String> {
-        if !self.live.asks.is_empty() && self.approvals.refresh() { self.sweep() } else { Vec::new() }
+        if !self.live.asks.is_empty() && self.approvals.refresh() {
+            self.sweep()
+        } else {
+            Vec::new()
+        }
     }
 
     /// A turn runs. Said twice for one turn: the first time counts.
@@ -399,7 +437,10 @@ impl Session {
 
     /// What happened; what to send back for it.
     fn event(&mut self, e: Event) -> Vec<String> {
-        self.unseen = self.unseen.take().filter(|_| matches!(e, Event::Ready | Event::Jobs(_)));
+        self.unseen = self
+            .unseen
+            .take()
+            .filter(|_| matches!(e, Event::Ready | Event::Jobs(_)));
         match e {
             Event::Ready => self.ready = true,
             Event::Began => {
@@ -532,7 +573,11 @@ pub fn has_jobs(n: &Nitty) -> bool {
 
 fn spawn(argv: &[String]) -> Result<Child> {
     let mut c = Command::new(&argv[0]);
-    c.args(&argv[1..]).env(DRIVEN, "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.args(&argv[1..])
+        .env(DRIVEN, "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     #[cfg(target_os = "linux")]
     // SAFETY: prctl is async-signal-safe. The harness ends with this process,
     // however that ends: it never goes on with nobody to answer it.
@@ -592,12 +637,18 @@ pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
     let n = ctx.store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
     let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
-    let mut s = Session::new(driver(harness).with_context(|| format!("no headless driver for chat {id}"))?, Approvals::new(&ctx.store));
+    let mut s = Session::new(
+        driver(harness).with_context(|| format!("no headless driver for chat {id}"))?,
+        Approvals::new(&ctx.store),
+    );
     s.live.gated = harness == Harness::Claude && crate::shift::gated(&argv);
     if harness == Harness::Claude {
         // alt+m may have come since the command was made; from here on, with
         // the lock held, it tells this process.
-        let mode = ctx.launch_settings()?.permission_mode.filter(|m| s.live.gated || m != mode::AUTO);
+        let mode = ctx
+            .launch_settings()?
+            .permission_mode
+            .filter(|m| s.live.gated || m != mode::AUTO);
         crate::drive_claude::set_mode(&mut argv, mode.as_deref());
     }
     println!("chat {id} runs headless: its conversation is in the timeline.");
@@ -683,7 +734,10 @@ fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
     s.ended(why);
     let (last, read) = requests(dir, s.live.read);
     s.live.read = read;
-    s.live.queue.extend(last.into_iter().filter_map(|r| if let Request::Line(l) = r { Some(l) } else { None }));
+    s.live.queue.extend(
+        last.into_iter()
+            .filter_map(|r| if let Request::Line(l) = r { Some(l) } else { None }),
+    );
     s.live.save(dir)
 }
 
@@ -728,13 +782,36 @@ mod tests {
                 ("tool", t) => Event::Tool(t.into()),
                 // `ask 7 cargo test`; without a command, a question.
                 ("ask", what) => {
-                    let (id, command) = what.split_once(' ').map_or((what, None), |(id, c)| (id, Some(c.to_string())));
-                    let questions = if command.is_none() { vec![Question::default()] } else { Vec::new() };
-                    Event::Ask(Ask { id: id.into(), wants: "run".into(), command, lasting: true, questions, ..Ask::default() })
+                    let (id, command) = what
+                        .split_once(' ')
+                        .map_or((what, None), |(id, c)| (id, Some(c.to_string())));
+                    let questions = if command.is_none() {
+                        vec![Question::default()]
+                    } else {
+                        Vec::new()
+                    };
+                    Event::Ask(Ask {
+                        id: id.into(),
+                        wants: "run".into(),
+                        command,
+                        lasting: true,
+                        questions,
+                        ..Ask::default()
+                    })
                 }
                 // `jobs a b`: both run; `jobs`: none does.
-                ("jobs", all) => Event::Jobs(all.split_whitespace().map(|j| Job { name: j.into(), since: 5 }).collect()),
-                (_, cut) => Event::Ended { cut: !cut.is_empty(), error: None },
+                ("jobs", all) => Event::Jobs(
+                    all.split_whitespace()
+                        .map(|j| Job {
+                            name: j.into(),
+                            since: 5,
+                        })
+                        .collect(),
+                ),
+                (_, cut) => Event::Ended {
+                    cut: !cut.is_empty(),
+                    error: None,
+                },
             };
             (vec![e], Vec::new())
         }
@@ -793,16 +870,33 @@ mod tests {
 
     #[test]
     fn a_state_of_an_older_build_has_no_jobs() {
-        let mut v = serde_json::to_value(Live { note: "x".into(), jobs: vec![Job::default()], ..Live::default() }).unwrap();
+        let mut v = serde_json::to_value(Live {
+            note: "x".into(),
+            jobs: vec![Job::default()],
+            ..Live::default()
+        })
+        .unwrap();
         v.as_object_mut().unwrap().remove("jobs").unwrap();
-        assert_eq!(serde_json::from_value::<Live>(v).unwrap(), Live { note: "x".into(), ..Live::default() });
+        assert_eq!(
+            serde_json::from_value::<Live>(v).unwrap(),
+            Live {
+                note: "x".into(),
+                ..Live::default()
+            }
+        );
     }
 
     #[test]
     fn jobs_are_named_by_the_oldest() {
-        let job = |name: &str, since| Job { name: name.into(), since };
+        let job = |name: &str, since| Job {
+            name: name.into(),
+            since,
+        };
         assert_eq!(jobs_say(&[], 9), None);
-        assert_eq!(jobs_say(&[job("b", 20), job("a", 10)], 260), Some(("a".into(), " +1".into(), "4m 10s".into())));
+        assert_eq!(
+            jobs_say(&[job("b", 20), job("a", 10)], 260),
+            Some(("a".into(), " +1".into(), "4m 10s".into()))
+        );
     }
 
     #[test]
@@ -814,14 +908,21 @@ mod tests {
         s.live.gated = true;
         assert_eq!(s.request(mode(mode::AUTO)), ["MODE auto"]);
         s.read("began");
-        assert_eq!(s.request(mode(mode::OFF)), ["MODE default"], "in the middle of a turn too");
+        assert_eq!(
+            s.request(mode(mode::OFF)),
+            ["MODE default"],
+            "in the middle of a turn too"
+        );
         assert!(s.live.busy);
     }
 
     #[test]
     fn auto_yes_answers_what_waits_and_what_comes_until_the_turn_ends() {
         let mut s = session();
-        assert!(s.request(Request::Auto(true)).is_empty() && !s.live.auto, "no turn runs");
+        assert!(
+            s.request(Request::Auto(true)).is_empty() && !s.live.auto,
+            "no turn runs"
+        );
         for l in ["began", "ask 1 ls", "ask 2", "ask 3 git push", "ask 4 make"] {
             assert!(s.read(l).is_empty());
         }
@@ -847,7 +948,12 @@ mod tests {
         let ((mut a, _), (mut b, _)) = (session_in(&store), session_in(&store));
         for s in [&mut a, &mut b] {
             s.read("began");
-            for l in ["ask 1 cargo test x", "ask 2 cargo test && git push", "ask 3 cargo run", "ask 4"] {
+            for l in [
+                "ask 1 cargo test x",
+                "ask 2 cargo test && git push",
+                "ask 3 cargo run",
+                "ask 4",
+            ] {
                 assert!(s.read(l).is_empty() && s.approved().is_empty());
             }
             assert!(s.live.asks.iter().all(|a| !a.at.is_empty()));
@@ -889,11 +995,28 @@ mod tests {
     #[test]
     fn a_text_grows_then_is_replaced_by_the_whole() {
         let mut s = session();
-        for l in ["ready", "began", "text  Hel", "text lo", "tool Bash: ls", "text Do", "said Done.", "said More."] {
+        for l in [
+            "ready",
+            "began",
+            "text  Hel",
+            "text lo",
+            "tool Bash: ls",
+            "text Do",
+            "said Done.",
+            "said More.",
+        ] {
             s.read(l);
         }
         let e = &s.live.turn.as_ref().unwrap().entries;
-        assert_eq!(e[..], [Entry::Assistant("Hello".into()), Entry::Tool("Bash: ls".into()), Entry::Assistant("Done.".into()), Entry::Assistant("More.".into())]);
+        assert_eq!(
+            e[..],
+            [
+                Entry::Assistant("Hello".into()),
+                Entry::Tool("Bash: ls".into()),
+                Entry::Assistant("Done.".into()),
+                Entry::Assistant("More.".into())
+            ]
+        );
     }
 
     #[test]
@@ -902,7 +1025,10 @@ mod tests {
         assert!(s.request(Request::Interrupt).is_empty());
         s.read("began");
         s.read("ask 7");
-        let allow = Request::Answer { id: "7".into(), answer: Answer::Allow };
+        let allow = Request::Answer {
+            id: "7".into(),
+            answer: Answer::Allow,
+        };
         assert_eq!(s.request(allow.clone()), ["7 Allow"]);
         assert!(s.request(allow).is_empty() && s.live.asks.is_empty());
         assert_eq!(s.request(Request::Interrupt), ["INT"]);
@@ -916,7 +1042,10 @@ mod tests {
         s.request(Request::Line("b".into()));
         s.next();
         s.ended(Some("gone".into()));
-        assert_eq!((s.live.queue.make_contiguous().to_vec(), s.live.note.as_str()), (vec!["a".to_string(), "b".into()], "gone"));
+        assert_eq!(
+            (s.live.queue.make_contiguous().to_vec(), s.live.note.as_str()),
+            (vec!["a".to_string(), "b".into()], "gone")
+        );
         // Seen to have begun, it is in the session.
         let mut s = session();
         s.read("ready");
@@ -936,7 +1065,10 @@ mod tests {
         s.read("rejected no key");
         assert_eq!(s.mark.take(), Some(Some(RESUMED)));
         assert!(s.next().is_empty() && s.live.turn.is_none(), "not again by itself");
-        assert_eq!((s.live.queue.len(), s.live.note.as_str(), s.live.busy), (1, "no key", false));
+        assert_eq!(
+            (s.live.queue.len(), s.live.note.as_str(), s.live.busy),
+            (1, "no key", false)
+        );
         s.request(Request::Line("b".into()));
         assert_eq!(s.next(), ["a"]);
         s.read("end");
@@ -948,10 +1080,31 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(requests(dir.path(), 0), (Vec::new(), 0));
         request(dir.path(), &Request::Line("two\nlines".into())).unwrap();
-        request(dir.path(), &Request::Answer { id: "x".into(), answer: Answer::Replies(vec!["Tea".into()]) }).unwrap();
+        request(
+            dir.path(),
+            &Request::Answer {
+                id: "x".into(),
+                answer: Answer::Replies(vec!["Tea".into()]),
+            },
+        )
+        .unwrap();
         let (all, at) = requests(dir.path(), 0);
-        assert_eq!(all, [Request::Line("two\nlines".into()), Request::Answer { id: "x".into(), answer: Answer::Replies(vec!["Tea".into()]) }]);
-        fs::OpenOptions::new().append(true).open(dir.path().join(INBOX)).unwrap().write_all(b"\"stop\"").unwrap();
+        assert_eq!(
+            all,
+            [
+                Request::Line("two\nlines".into()),
+                Request::Answer {
+                    id: "x".into(),
+                    answer: Answer::Replies(vec!["Tea".into()])
+                }
+            ]
+        );
+        fs::OpenOptions::new()
+            .append(true)
+            .open(dir.path().join(INBOX))
+            .unwrap()
+            .write_all(b"\"stop\"")
+            .unwrap();
         assert_eq!(requests(dir.path(), at), (Vec::new(), at), "half a line");
     }
 }

@@ -44,7 +44,11 @@ impl Usage {
     /// The tokens held, for the budget. When only a percent is known (a
     /// window of 100), it is taken as a percent of a 200k window.
     pub fn held(&self) -> u64 {
-        if self.window == 100 { self.context * WINDOW / 100 } else { self.context }
+        if self.window == 100 {
+            self.context * WINDOW / 100
+        } else {
+            self.context
+        }
     }
 }
 
@@ -55,8 +59,11 @@ pub fn claude_transcript(cwd: &Path, session: &str) -> Option<PathBuf> {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
     };
-    let folder: String =
-        cwd.to_string_lossy().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let folder: String = cwd
+        .to_string_lossy()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
     Some(config.join("projects").join(folder).join(format!("{session}.jsonl")))
 }
 
@@ -66,7 +73,9 @@ pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
     let mut u = Usage::default();
     let mut seen = std::collections::HashSet::new();
     for line in transcript.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
         if v["isSidechain"] == true {
             continue;
         }
@@ -115,23 +124,43 @@ static CACHE: Mutex<Option<HashMap<PathBuf, Seen>>> = Mutex::new(None);
 pub fn pi(text: &str) -> Option<Usage> {
     let text = text.trim();
     if let Ok(p) = text.parse::<u64>() {
-        return (p <= 100).then(|| Usage { context: p, window: 100, ..Usage::default() });
+        return (p <= 100).then(|| Usage {
+            context: p,
+            window: 100,
+            ..Usage::default()
+        });
     }
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let window = v["window"].as_u64().unwrap_or(0);
     let context = match v["tokens"].as_u64() {
         Some(t) => t,
         // Only a percent: keep it as a fraction of 100.
-        None => return v["percent"].as_f64().map(|p| Usage { context: p.round() as u64, window: 100, ..Usage::default() }),
+        None => {
+            return v["percent"].as_f64().map(|p| Usage {
+                context: p.round() as u64,
+                window: 100,
+                ..Usage::default()
+            });
+        }
     };
-    let window = if window == 0 { v["percent"].as_f64().filter(|p| *p > 0.0).map_or(0, |p| (context as f64 * 100.0 / p) as u64) } else { window };
+    let window = if window == 0 {
+        v["percent"]
+            .as_f64()
+            .filter(|p| *p > 0.0)
+            .map_or(0, |p| (context as f64 * 100.0 / p) as u64)
+    } else {
+        window
+    };
     Some(Usage {
         context,
         window,
         turns: v["turns"].as_u64().unwrap_or(0) as u32,
         model: v["model"].as_str().map(str::to_string),
         peak: v["peak"].as_u64().unwrap_or(context).max(context),
-        curve: v["curve"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).collect()).unwrap_or_default(),
+        curve: v["curve"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_u64()).collect())
+            .unwrap_or_default(),
         ..Usage::default()
     })
 }
@@ -187,12 +216,14 @@ mod tests {
     #[test]
     fn a_message_is_counted_once_and_the_context_is_the_last() {
         let t = [
-            r#"{"type":"user","timestamp":"2026-12-22T17:30:00Z","message":{"role":"user","content":"hello there"}}"#.to_string(),
+            r#"{"type":"user","timestamp":"2026-12-22T17:30:00Z","message":{"role":"user","content":"hello there"}}"#
+                .to_string(),
             assistant("a", 2, 1000, 50_000),
             assistant("a", 2, 1000, 50_000),
             r#"{"type":"user","message":{"role":"user","content":"and then"}}"#.to_string(),
             assistant("b", 3, 2000, 51_000),
-            r#"{"type":"assistant","isSidechain":true,"message":{"id":"c","usage":{"input_tokens":900000}}}"#.to_string(),
+            r#"{"type":"assistant","isSidechain":true,"message":{"id":"c","usage":{"input_tokens":900000}}}"#
+                .to_string(),
             r#"{"type":"assistant","message":{"id":"d","model":"<synthetic>","usage":{"input_tokens":0}}}"#.to_string(),
         ]
         .join("\n");
@@ -212,7 +243,10 @@ mod tests {
     #[test]
     fn pi_writes_json_or_a_bare_percent() {
         let u = pi(r#"{"percent":27,"tokens":54000,"window":200000,"turns":3,"model":"gpt-5"}"#).unwrap();
-        assert_eq!((u.context, u.window, u.turns, u.percent()), (54_000, 200_000, 3, Some(27)));
+        assert_eq!(
+            (u.context, u.window, u.turns, u.percent()),
+            (54_000, 200_000, 3, Some(27))
+        );
         assert_eq!(pi(r#"{"percent":25,"tokens":50000}"#).unwrap().window, 200_000);
         assert_eq!(pi("42").unwrap().percent(), Some(42));
         assert_eq!(pi("nonsense"), None);
@@ -227,6 +261,9 @@ mod tests {
 
     #[test]
     fn tokens_are_short() {
-        assert_eq!((tokens(999), tokens(53_003), tokens(1_234_567)), ("999".into(), "53k".into(), "1.2M".into()));
+        assert_eq!(
+            (tokens(999), tokens(53_003), tokens(1_234_567)),
+            ("999".into(), "53k".into(), "1.2M".into())
+        );
     }
 }

@@ -32,11 +32,18 @@ pub fn to(store: &Store, id: u32, parent: Option<u32>) -> Result<Nitty> {
     };
     let place = |p: Option<u32>| p.map_or("the top level".to_string(), |p| format!("under {p}"));
     if n.parent() == parent {
-        bail!("chat {id} is already {}", parent.map_or("a top-level chat".to_string(), |p| format!("under {p}")));
+        bail!(
+            "chat {id} is already {}",
+            parent.map_or("a top-level chat".to_string(), |p| format!("under {p}"))
+        );
     }
     relocate(&n.dir, &base.join(id.to_string()))?;
     let moved = store.get(id)?;
-    log(&moved, &format!("moved: from {} to {}", place(n.parent()), place(parent)), None)?;
+    log(
+        &moved,
+        &format!("moved: from {} to {}", place(n.parent()), place(parent)),
+        None,
+    )?;
 
     let mut topics = Topics::load(store)?;
     if regroup(&mut topics, id, n.ancestors.first().copied(), parent.is_none()) {
@@ -104,7 +111,15 @@ mod tests {
         let (_d, store) = store();
         let olds: Vec<Nitty> = store.all().unwrap();
         // Out, elsewhere, under its own old reply, and back.
-        for (id, parent) in [(2, Some(4)), (3, None), (2, Some(3)), (4, Some(2)), (1, Some(4)), (2, None), (2, Some(3))] {
+        for (id, parent) in [
+            (2, Some(4)),
+            (3, None),
+            (2, Some(3)),
+            (4, Some(2)),
+            (1, Some(4)),
+            (2, None),
+            (2, Some(3)),
+        ] {
             to(&store, id, parent).unwrap();
             assert_eq!(tree(&store).len(), 4, "links are not chats: {:?}", tree(&store));
             for old in &olds {
@@ -113,9 +128,15 @@ mod tests {
                 assert_eq!(now, Some(format!("{id} {}", old.id)));
             }
         }
-        assert_eq!(tree(&store), [(1, vec![3, 2, 4]), (2, vec![3]), (3, vec![]), (4, vec![3, 2])]);
+        assert_eq!(
+            tree(&store),
+            [(1, vec![3, 2, 4]), (2, vec![3]), (3, vec![]), (4, vec![3, 2])]
+        );
         let log = fs::read_to_string(store.get(2).unwrap().file(LOG)).unwrap();
-        assert!(log.contains("moved: from under 1 to under 4") && log.contains("moved: from under 3 to the top level"), "{log}");
+        assert!(
+            log.contains("moved: from under 1 to under 4") && log.contains("moved: from under 3 to the top level"),
+            "{log}"
+        );
         assert_eq!(store.create(Some(2), "new", "").unwrap().id, 5);
     }
 
@@ -123,7 +144,14 @@ mod tests {
     fn wrong_moves_are_refused() {
         let (_d, store) = store();
         let before = tree(&store);
-        for (id, parent) in [(1, Some(1)), (1, Some(3)), (9, Some(1)), (1, Some(9)), (2, Some(1)), (4, None)] {
+        for (id, parent) in [
+            (1, Some(1)),
+            (1, Some(3)),
+            (9, Some(1)),
+            (1, Some(9)),
+            (2, Some(1)),
+            (4, None),
+        ] {
             assert!(to(&store, id, parent).is_err(), "{id} {parent:?}");
         }
         assert_eq!(tree(&store), before);
@@ -132,10 +160,21 @@ mod tests {
     #[test]
     fn the_topic_follows() {
         let (_d, store) = store();
-        let topic = |id, nitties| Topic { id: crate::topics::Id::Local(id), title: None, nitties };
-        Topics { list: vec![topic(1, vec![1]), topic(2, vec![4])] }.save(&store).unwrap();
+        let topic = |id, nitties| Topic {
+            id: crate::topics::Id::Local(id),
+            title: None,
+            nitties,
+        };
+        Topics {
+            list: vec![topic(1, vec![1]), topic(2, vec![4])],
+        }
+        .save(&store)
+        .unwrap();
         to(&store, 3, None).unwrap();
-        assert_eq!(Topics::load(&store).unwrap().list, [topic(1, vec![1, 3]), topic(2, vec![4])]);
+        assert_eq!(
+            Topics::load(&store).unwrap().list,
+            [topic(1, vec![1, 3]), topic(2, vec![4])]
+        );
         to(&store, 4, Some(3)).unwrap();
         assert_eq!(Topics::load(&store).unwrap().list, [topic(1, vec![1, 3])]);
     }

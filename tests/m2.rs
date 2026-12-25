@@ -9,7 +9,11 @@ use nanonities::run;
 use std::process::Command;
 
 fn tmux(env: &Env, args: &[&str]) -> String {
-    let out = Command::new("tmux").args(["-S", &env.server.0]).args(args).output().unwrap();
+    let out = Command::new("tmux")
+        .args(["-S", &env.server.0])
+        .args(args)
+        .output()
+        .unwrap();
     String::from_utf8_lossy(&out.stdout).trim_end().to_string()
 }
 
@@ -26,7 +30,11 @@ fn screen(env: &Env, pane: &str) -> String {
 }
 
 fn shown(env: &Env, id: u32) -> bool {
-    env.ctx.tmux.pane_of(id).unwrap().is_some_and(|p| p.id == main_pane(env))
+    env.ctx
+        .tmux
+        .pane_of(id)
+        .unwrap()
+        .is_some_and(|p| p.id == main_pane(env))
 }
 
 /// Moves the sidebar's cursor (`›`) to the first row with `title`. The line
@@ -38,8 +46,19 @@ fn select(env: &Env, title: &str) {
     let places = || {
         let text = screen(env, &side);
         // A row has its mark after the cursor's column and its indent.
-        let row = |l: &&str| l.trim_start_matches(['›', ' ']).chars().next().is_some_and(|c| !c.is_alphanumeric()) || l.starts_with('›');
-        let rows: Vec<&str> = text.lines().skip_while(|l| !l.starts_with(" RECENT CHATS")).skip(1).filter(row).collect();
+        let row = |l: &&str| {
+            l.trim_start_matches(['›', ' '])
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_alphanumeric())
+                || l.starts_with('›')
+        };
+        let rows: Vec<&str> = text
+            .lines()
+            .skip_while(|l| !l.starts_with(" RECENT CHATS"))
+            .skip(1)
+            .filter(row)
+            .collect();
         let at = rows.iter().position(|l| l.starts_with('›'))?;
         let to = rows.iter().position(|l| l.contains(title))?;
         Some((at, to))
@@ -72,19 +91,66 @@ fn the_sidebar_drives_the_workspace() {
     // n8s's own settings, with the focus key and no prefix.
     let ws = run::workspace(ctx).unwrap();
     // Nothing is above the sidebar.
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", &ws.sidebar, "#{pane_width} #{pane_top}"]), "30 0");
+    assert_eq!(
+        tmux(
+            &env,
+            &["display-message", "-p", "-t", &ws.sidebar, "#{pane_width} #{pane_top}"]
+        ),
+        "30 0"
+    );
     let keys = tmux(&env, &["list-keys", "-T", "root"]);
-    for k in ["M-s", "M-S-Left", "M-S-Right", "M-S-Up", "M-S-Down", "M-N", "M-X", "M-C", "M-H", "M-S", "M-S-PPage"] {
+    for k in [
+        "M-s",
+        "M-S-Left",
+        "M-S-Right",
+        "M-S-Up",
+        "M-S-Down",
+        "M-N",
+        "M-X",
+        "M-C",
+        "M-H",
+        "M-S",
+        "M-S-PPage",
+    ] {
         assert!(keys.contains(&format!(" {k} ")), "{k} in {keys}");
     }
     // The global keys reach the sidebar as the left pane, the main area as
     // the right one.
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{bottom-left}", "#{pane_id}"]), ws.sidebar);
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{bottom-right}", "#{pane_id}"]), ws.main);
+    assert_eq!(
+        tmux(&env, &["display-message", "-p", "-t", "{bottom-left}", "#{pane_id}"]),
+        ws.sidebar
+    );
+    assert_eq!(
+        tmux(&env, &["display-message", "-p", "-t", "{bottom-right}", "#{pane_id}"]),
+        ws.main
+    );
     assert_eq!(tmux(&env, &["show-options", "-gv", "prefix"]), "None");
-    assert_eq!(run::workspace(ctx).unwrap(), ws, "a second call joins the same workspace");
+    assert_eq!(
+        run::workspace(ctx).unwrap(),
+        ws,
+        "a second call joins the same workspace"
+    );
     // The prompt box an older n8s left across the top goes.
-    let old = tmux(&env, &["split-window", "-v", "-b", "-f", "-d", "-l", "3", "-t", &ws.sidebar, "-P", "-F", "#{pane_id}", "--", "sleep", "60"]);
+    let old = tmux(
+        &env,
+        &[
+            "split-window",
+            "-v",
+            "-b",
+            "-f",
+            "-d",
+            "-l",
+            "3",
+            "-t",
+            &ws.sidebar,
+            "-P",
+            "-F",
+            "#{pane_id}",
+            "--",
+            "sleep",
+            "60",
+        ],
+    );
     t.set(&old, "@n8s_role", "prompt").unwrap();
     assert_eq!(run::workspace(ctx).unwrap(), ws);
     assert!(t.panes().unwrap().iter().all(|p| p.id != old));
@@ -101,7 +167,9 @@ fn the_sidebar_drives_the_workspace() {
     assert!(args(store, 1).last().unwrap().ends_with("\n\nFirst topic"));
     assert_eq!(state(&env, 1), State::Open);
     wait_for("the keyboard on 1", || active(&main_pane(&env)));
-    wait_for("where it went", || screen(&env, &ws.sidebar).contains("1 → # First topic"));
+    wait_for("where it went", || {
+        screen(&env, &ws.sidebar).contains("1 → # First topic")
+    });
 
     // n: another chat takes the main area; the first keeps running.
     t.select(&ws.sidebar).unwrap();
@@ -115,17 +183,27 @@ fn the_sidebar_drives_the_workspace() {
     // The timeline, above the main area: both chats, the first still there
     // after the second one opened, and where the next line goes.
     let timeline = t.workspace().unwrap().unwrap().timeline.expect("a timeline");
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", "{bottom-right}", "#{pane_id}"]), main_pane(&env));
-    assert_eq!(tmux(&env, &["display-message", "-p", "-t", &timeline, "#{pane_left}"]), "31");
+    assert_eq!(
+        tmux(&env, &["display-message", "-p", "-t", "{bottom-right}", "#{pane_id}"]),
+        main_pane(&env)
+    );
+    assert_eq!(
+        tmux(&env, &["display-message", "-p", "-t", &timeline, "#{pane_left}"]),
+        "31"
+    );
     let line = |text: &str| screen(&env, &timeline).lines().position(|l| l.contains(text));
-    wait_for("both chats in the timeline", || line("1 · new chat").is_some() && line("2 · new chat").is_some());
+    wait_for("both chats in the timeline", || {
+        line("1 · new chat").is_some() && line("2 · new chat").is_some()
+    });
     assert!(line("› First topic") < line("2 · new chat") && line("2 · new chat") < line("› Second topic"));
     wait_for("the target", || line("→ 2 · Second topic").is_some());
     // A click on a divider gives that chat the keyboard.
     t.select(&timeline).unwrap();
     let click = format!("\x1b[<0;5;{}M", line("1 · new chat").unwrap() + 1);
     t.literal(&timeline, &click).unwrap();
-    wait_for("nitty 1 from the timeline", || shown(&env, 1) && active(&main_pane(&env)));
+    wait_for("nitty 1 from the timeline", || {
+        shown(&env, 1) && active(&main_pane(&env))
+    });
     wait_for("the target again", || line("→ 1 · First topic").is_some());
     // What is typed in the timeline goes to the main area.
     t.select(&timeline).unwrap();
@@ -135,9 +213,13 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("the keyboard back", || active(&main_pane(&env)));
     wait_for("the typed text", || screen(&env, &main_pane(&env)).contains("a;-"));
     t.keys(&main_pane(&env), &["Enter"]).unwrap();
-    wait_for("the line in 1", || common::lines(store, 1).last().map(String::as_str) == Some("a;-"));
+    wait_for("the line in 1", || {
+        common::lines(store, 1).last().map(String::as_str) == Some("a;-")
+    });
     run::show(ctx, 2, true).unwrap();
-    wait_for("the sidebar on 2", || std::fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap() == "2");
+    wait_for("the sidebar on 2", || {
+        std::fs::read_to_string(nanonities::prompt::selected_path(store)).unwrap() == "2"
+    });
 
     // Alt+Shift+n, as tmux forwards it; esc goes back to the chat
     // and keeps the draft.
@@ -158,7 +240,9 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("nitty 3 shown", || store.all().unwrap().len() == 3 && shown(&env, 3));
     assert_eq!(store.get(3).unwrap().parent(), None, "a new prompt is never a reply");
     wait_for("the fake of 3", || !args(store, 3).is_empty());
-    wait_for("the whole prompt", || screen(&env, &timeline).replace("\n› ", " ").contains("and its end"));
+    wait_for("the whole prompt", || {
+        screen(&env, &timeline).replace("\n› ", " ").contains("and its end")
+    });
 
     // Moving the cursor shows the nitty; the keyboard stays in the sidebar.
     // Enter (or →) gives it the keyboard. The others stay where they were.
@@ -166,10 +250,20 @@ fn the_sidebar_drives_the_workspace() {
     select(&env, "First topic");
     wait_for("nitty 1 shown again", || shown(&env, 1));
     assert!(active(&ws.sidebar));
-    wait_for("the sidebar shows it has the keyboard", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| l.contains('\u{258c}')));
+    wait_for("the sidebar shows it has the keyboard", || {
+        screen(&env, &ws.sidebar)
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains('\u{258c}'))
+    });
     t.keys(&ws.sidebar, &["Right"]).unwrap();
     wait_for("the main area focused", || active(&main_pane(&env)));
-    wait_for("the sidebar shows the keyboard left", || screen(&env, &ws.sidebar).lines().next().is_some_and(|l| !l.contains('\u{258c}')));
+    wait_for("the sidebar shows the keyboard left", || {
+        screen(&env, &ws.sidebar)
+            .lines()
+            .next()
+            .is_some_and(|l| !l.contains('\u{258c}'))
+    });
     // Alt+Shift+↑/↓ from the main area, as tmux forwards it: the next chat is
     // shown and keeps the keyboard.
     t.keys(&ws.sidebar, &["Up"]).unwrap();
@@ -186,24 +280,35 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("3 shown", || shown(&env, 3));
     t.type_line(&main_pane(&env), "write the return").unwrap();
     wait_for("the return of 3", || store.get(3).unwrap().file(RETURN).exists());
-    wait_for("the ↩ mark", || screen(&env, &ws.sidebar).lines().any(|l| l.contains("A message") && l.contains('↩')));
+    wait_for("the ↩ mark", || {
+        screen(&env, &ws.sidebar)
+            .lines()
+            .any(|l| l.contains("A message") && l.contains('↩'))
+    });
     t.keys(&ws.sidebar, &["x"]).unwrap();
     wait_for("3 closed", || state(&env, 3) == State::Closed);
 
     // Enter on a closed nitty: its card, with its return and a prompt.
     t.keys(&ws.sidebar, &["Enter"]).unwrap();
-    wait_for("3's card", || shown(&env, 3) && screen(&env, &main_pane(&env)).contains("- Decided: fake 3"));
+    wait_for("3's card", || {
+        shown(&env, 3) && screen(&env, &main_pane(&env)).contains("- Decided: fake 3")
+    });
     assert!(screen(&env, &main_pane(&env)).contains("Write to reopen it"));
 
     // c: continue from it; the proposal shows its seed; writing starts it.
     t.keys(&ws.sidebar, &["c"]).unwrap();
     wait_for("4's card", || store.all().unwrap().len() == 4 && shown(&env, 4));
     assert_eq!(store.get(4).unwrap().parent(), Some(3));
-    wait_for("4's seed", || screen(&env, &main_pane(&env)).contains("Continues nitty 3"));
+    wait_for("4's seed", || {
+        screen(&env, &main_pane(&env)).contains("Continues nitty 3")
+    });
     t.type_line(&main_pane(&env), "and one more thing").unwrap();
     wait_for("4 started", || !args(store, 4).is_empty());
     let first = args(store, 4).last().unwrap().clone();
-    assert!(first.contains("- Decided: fake 3") && first.ends_with("\n\nand one more thing"), "{first}");
+    assert!(
+        first.contains("- Decided: fake 3") && first.ends_with("\n\nand one more thing"),
+        "{first}"
+    );
     assert_eq!(state(&env, 4), State::Open);
 
     // Writing in a closed nitty's card reopens the same session with that
@@ -213,7 +318,9 @@ fn the_sidebar_drives_the_workspace() {
     run::show(ctx, 3, true).unwrap();
     wait_for("3's card again", || shown(&env, 3));
     t.type_line(&main_pane(&env), "go on").unwrap();
-    wait_for("3 reopened", || args(store, 3).last().map(String::as_str) == Some("go on"));
+    wait_for("3 reopened", || {
+        args(store, 3).last().map(String::as_str) == Some("go on")
+    });
     assert_eq!(args(store, 3)[..2], ["--session-id".to_string(), session]);
     assert_eq!(state(&env, 3), State::Open);
     assert!(!store.get(3).unwrap().file(RETURN).exists());
@@ -222,19 +329,39 @@ fn the_sidebar_drives_the_workspace() {
     // there resumes it.
     t.type_line(&main_pane(&env), "exit").unwrap();
     // Its row has the mark of 4, which still runs in the same conversation.
-    wait_for("the ended mark", || nanonities::sidebar::gather(ctx).unwrap().iter().any(|r| r.id == 3 && r.mark() == "◌"));
+    wait_for("the ended mark", || {
+        nanonities::sidebar::gather(ctx)
+            .unwrap()
+            .iter()
+            .any(|r| r.id == 3 && r.mark() == "◌")
+    });
     let s = screen(&env, &main_pane(&env));
-    assert!(s.contains("fake harness of nitty 3") && s.contains("the session ended"), "{s}");
+    assert!(
+        s.contains("fake harness of nitty 3") && s.contains("the session ended"),
+        "{s}"
+    );
     t.type_line(&main_pane(&env), "back").unwrap();
-    wait_for("3 resumed", || args(store, 3).last().map(String::as_str) == Some("back"));
+    wait_for("3 resumed", || {
+        args(store, 3).last().map(String::as_str) == Some("back")
+    });
     wait_for("3 running", || t.live().unwrap().contains_key(&3));
 
     // x twice closes in the middle of a turn, with a collected return. The
     // pane was in the main area: it shows the card.
     t.keys(&ws.sidebar, &["x", "x"]).unwrap();
     wait_for("3 closed again", || state(&env, 3) == State::Closed);
-    assert!(store.get(3).unwrap().read_return().unwrap().unwrap().contains("Collected by n8s"));
-    wait_for("the closed card", || screen(&env, &main_pane(&env)).contains("Collected by n8s"));
+    assert!(
+        store
+            .get(3)
+            .unwrap()
+            .read_return()
+            .unwrap()
+            .unwrap()
+            .contains("Collected by n8s")
+    );
+    wait_for("the closed card", || {
+        screen(&env, &main_pane(&env)).contains("Collected by n8s")
+    });
     assert!(shown(&env, 3));
 
     // `n8s open` from the command line shows the nitty in the same place.
@@ -246,13 +373,22 @@ fn the_sidebar_drives_the_workspace() {
     t.kill(&ws.sidebar).unwrap();
     let again = run::workspace(ctx).unwrap();
     assert!(shown(&env, 2), "the main area is kept");
-    wait_for("the new sidebar", || screen(&env, &again.sidebar).contains("First topic"));
+    wait_for("the new sidebar", || {
+        screen(&env, &again.sidebar).contains("First topic")
+    });
 
     // Alt+Shift+h opens the new prompt on claude, then Enter starts it.
     t.keys(&again.sidebar, &["M-H"]).unwrap();
-    wait_for("claude instead of pi", || screen(&env, &main_pane(&env)).contains("New prompt · claude"));
+    wait_for("claude instead of pi", || {
+        screen(&env, &main_pane(&env)).contains("New prompt · claude")
+    });
     t.type_line(&main_pane(&env), "On claude").unwrap();
-    wait_for("nitty 5 on claude", || store.get(5).map(|n| n.meta.harness.as_deref() == Some("claude")).unwrap_or(false));
+    wait_for("nitty 5 on claude", || {
+        store
+            .get(5)
+            .map(|n| n.meta.harness.as_deref() == Some("claude"))
+            .unwrap_or(false)
+    });
     assert_eq!(store.get(5).unwrap().parent(), None);
 
     // A yes to a build: its return has a `Next`; when the turn ends the chat
@@ -260,14 +396,25 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("5 shown", || shown(&env, 5));
     wait_for("the fake of 5", || !args(store, 5).is_empty());
     t.type_line(&main_pane(&env), "y, build it").unwrap();
-    wait_for("the build", || store.get(6).is_ok_and(|n| n.meta.state == State::Open) && shown(&env, 6));
+    wait_for("the build", || {
+        store.get(6).is_ok_and(|n| n.meta.state == State::Open) && shown(&env, 6)
+    });
     assert_eq!(state(&env, 5), State::Closed);
     let build = store.get(6).unwrap();
-    assert_eq!((build.parent(), build.meta.title.as_str(), build.meta.harness.as_deref()), (Some(5), "Build the thing", Some("claude")));
-    assert_eq!((store.get(5).unwrap().meta.kind.as_str(), build.meta.kind.as_str()), ("talk", "task"));
+    assert_eq!(
+        (build.parent(), build.meta.title.as_str(), build.meta.harness.as_deref()),
+        (Some(5), "Build the thing", Some("claude"))
+    );
+    assert_eq!(
+        (store.get(5).unwrap().meta.kind.as_str(), build.meta.kind.as_str()),
+        ("talk", "task")
+    );
     wait_for("the fake of 6", || !args(store, 6).is_empty());
     let first = args(store, 6).last().unwrap().clone();
-    assert!(first.contains("- Decided: fake 5") && first.ends_with("Build this now:\n\nBuild the thing"), "{first}");
+    assert!(
+        first.contains("- Decided: fake 5") && first.ends_with("Build this now:\n\nBuild the thing"),
+        "{first}"
+    );
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(store.all().unwrap().len(), 6, "one build only");
 }

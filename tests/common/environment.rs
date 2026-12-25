@@ -9,7 +9,10 @@ const INHERITED: [&str; 3] = ["N8S_", "TMUX", "CLAUDE"];
 fn forget_the_surrounding_chat() {
     let names: Vec<_> = std::env::vars_os().map(|(name, _)| name).collect();
     for name in names {
-        if INHERITED.iter().any(|prefix| name.to_string_lossy().starts_with(prefix)) {
+        if INHERITED
+            .iter()
+            .any(|prefix| name.to_string_lossy().starts_with(prefix))
+        {
             // SAFETY: no other thread exists yet to read the environment.
             unsafe { std::env::remove_var(&name) };
         }

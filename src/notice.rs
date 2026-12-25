@@ -41,7 +41,11 @@ pub fn watched(store: &Store, n: &Nitty) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from(AGENTS)];
     out.extend(crate::kind::files(&n.meta.kind));
     out.extend(crate::topics::agents_of(store, n));
-    let mut dir = store.nitties_dir().strip_prefix(&store.root).map(PathBuf::from).unwrap_or_default();
+    let mut dir = store
+        .nitties_dir()
+        .strip_prefix(&store.root)
+        .map(PathBuf::from)
+        .unwrap_or_default();
     for a in &n.ancestors {
         dir = dir.join(a.to_string());
         out.push(dir.join(AGENTS));
@@ -113,11 +117,18 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
         if not_given(path) {
             continue;
         }
-        let moved = if seen.contains_key(path) { None } else { before_share(store, &seen, path) };
+        let moved = if seen.contains_key(path) {
+            None
+        } else {
+            before_share(store, &seen, path)
+        };
         if let Some((was, _)) = moved {
             parts.push(format!("The topic's file {was} is now {path}."));
         }
-        let old = seen.get(path).or(moved.map(|(_, text)| text)).or_else(|| before_move(&seen, path));
+        let old = seen
+            .get(path)
+            .or(moved.map(|(_, text)| text))
+            .or_else(|| before_move(&seen, path));
         let old = old.map(String::as_str).unwrap_or("");
         if old != new {
             parts.push(file_note(path, old, new));
@@ -139,7 +150,9 @@ fn before_move<'a>(seen: &'a Seen, path: &str) -> Option<&'a String> {
     let nitties = format!("{}/nitties/", crate::nitty::DIR);
     let id = path.strip_prefix(&nitties)?.rsplit('/').nth(1)?;
     let end = format!("/{id}/{AGENTS}");
-    seen.iter().find(|(p, _)| p.starts_with(&nitties) && p.ends_with(&end)).map(|(_, text)| text)
+    seen.iter()
+        .find(|(p, _)| p.starts_with(&nitties) && p.ends_with(&end))
+        .map(|(_, text)| text)
 }
 
 /// The topic's file the session saw before its folder got a name, as path
@@ -151,7 +164,8 @@ fn before_share<'a>(store: &Store, seen: &'a Seen, path: &str) -> Option<(&'a St
         return None;
     }
     let now = at(path)?;
-    seen.iter().find(|(p, text)| Path::new(p).starts_with(topics) && !text.is_empty() && at(p).is_none_or(|p| p == now))
+    seen.iter()
+        .find(|(p, text)| Path::new(p).starts_with(topics) && !text.is_empty() && at(p).is_none_or(|p| p == now))
 }
 
 /// All the hook adds after a line that goes through: the notice, then the
@@ -177,16 +191,25 @@ pub fn parse_edit(input: &str) -> Result<Option<(PathBuf, Edit)>> {
     let v: serde_json::Value = serde_json::from_str(input).context("reading the hook's JSON")?;
     let i = &v["tool_input"];
     let text = |v: &serde_json::Value| v.as_str().map(String::from);
-    let Some(path) = i["file_path"].as_str().filter(|_| !v["agent_id"].is_string()) else { return Ok(None) };
+    let Some(path) = i["file_path"].as_str().filter(|_| !v["agent_id"].is_string()) else {
+        return Ok(None);
+    };
     let edit = if let Some(content) = text(&i["content"]) {
         Edit::Write(content)
     } else if let Some(edits) = i["edits"].as_array() {
-        Edit::Replace(edits.iter().filter_map(|e| Some((text(&e["oldText"])?, text(&e["newText"])?, false))).collect())
+        Edit::Replace(
+            edits
+                .iter()
+                .filter_map(|e| Some((text(&e["oldText"])?, text(&e["newText"])?, false)))
+                .collect(),
+        )
     } else {
         // The response has the text as it was in the file, the input as the
         // model wrote it (quotes may differ).
         let old = text(&v["tool_response"]["oldString"]).or_else(|| text(&i["old_string"]));
-        let (Some(old), Some(new)) = (old, text(&i["new_string"])) else { return Ok(None) };
+        let (Some(old), Some(new)) = (old, text(&i["new_string"])) else {
+            return Ok(None);
+        };
         Edit::Replace(vec![(old, new, i["replace_all"] == true)])
     };
     Ok(Some((PathBuf::from(path), edit)))
@@ -197,7 +220,9 @@ pub fn parse_edit(input: &str) -> Result<Option<(PathBuf, Edit)>> {
 pub fn own_edit(store: &Store, n: &Nitty, path: &Path, edit: &Edit) -> Result<()> {
     let Ok(path) = path.canonicalize() else { return Ok(()) };
     let same = |p: &PathBuf| store.root.join(p).canonicalize().is_ok_and(|p| p == path);
-    let Some(key) = watched(store, n).into_iter().find(same) else { return Ok(()) };
+    let Some(key) = watched(store, n).into_iter().find(same) else {
+        return Ok(());
+    };
     let _lock = lock(n)?;
     let Some(mut seen) = load(n) else { return Ok(()) };
     let now = fs::read_to_string(&path)?;
@@ -268,8 +293,14 @@ pub fn file_note(path: &str, old: &str, new: &str) -> String {
                 sections.push(s);
             }
         }
-        let list = sections.iter().map(|s| format!("\"{s}\"")).collect::<Vec<_>>().join(", ");
-        return format!("`{path}` changed since your last message ({changed} lines): sections {list} changed; reread them.");
+        let list = sections
+            .iter()
+            .map(|s| format!("\"{s}\""))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            "`{path}` changed since your last message ({changed} lines): sections {list} changed; reread them."
+        );
     }
     let mut out = format!("`{path}` changed since your last message:\n```diff\n");
     let mut last_section = None;
@@ -319,14 +350,23 @@ enum Op {
 /// common subsequence. Shared files change by a few lines at a time.
 fn diff(old: &[&str], new: &[&str]) -> Vec<Op> {
     let head = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+    let tail = old[head..]
+        .iter()
+        .rev()
+        .zip(new[head..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
     let (a, b) = (&old[head..old.len() - tail], &new[head..new.len() - tail]);
     let mut ops: Vec<Op> = (0..head).map(|i| Op::Keep(i, i)).collect();
     // lcs[i][j]: the longest common subsequence of a[i..] and b[j..].
     let mut lcs = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
-            lcs[i][j] = if a[i] == b[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+            lcs[i][j] = if a[i] == b[j] {
+                lcs[i + 1][j + 1] + 1
+            } else {
+                lcs[i + 1][j].max(lcs[i][j + 1])
+            };
         }
     }
     let (mut i, mut j) = (0, 0);
@@ -362,7 +402,10 @@ mod tests {
         let old = "# Root\n\n## A\none\ntwo\nthree\n\n## B\nfour\n";
         let new = "# Root\n\n## A\none\n2\nthree\n\n## B\nfour\nfive\n";
         let note = file_note("AGENTS.md", old, new);
-        assert!(note.starts_with("`AGENTS.md` changed since your last message:\n```diff\n"), "{note}");
+        assert!(
+            note.starts_with("`AGENTS.md` changed since your last message:\n```diff\n"),
+            "{note}"
+        );
         assert!(note.contains("@@ A @@\n one\n-two\n+2\n three\n"), "{note}");
         assert!(note.contains("@@ B @@\n four\n+five\n"), "{note}");
         assert!(!note.contains("Root"), "{note}");
@@ -382,7 +425,13 @@ mod tests {
         let (_d, store) = store();
         let talk = store.create(None, "t", "").unwrap();
         let docs = store.create_kind(None, "d", "", None, "docs").unwrap();
-        assert_eq!(watched(&store, &docs)[1..], [PathBuf::from("nanonities/kinds/task.md"), PathBuf::from("nanonities/kinds/docs.md")]);
+        assert_eq!(
+            watched(&store, &docs)[1..],
+            [
+                PathBuf::from("nanonities/kinds/task.md"),
+                PathBuf::from("nanonities/kinds/docs.md")
+            ]
+        );
         let task = store.root.join("nanonities/kinds/task.md");
         fs::create_dir_all(task.parent().unwrap()).unwrap();
         fs::write(&task, "one\n").unwrap();
@@ -437,7 +486,11 @@ mod tests {
 
         // The topic's file: watched by everyone in the topic.
         let mut ch = crate::topics::Topics::default();
-        ch.list.push(crate::topics::Topic { id: crate::topics::Id::Local(2), title: None, nitties: vec![1] });
+        ch.list.push(crate::topics::Topic {
+            id: crate::topics::Id::Local(2),
+            title: None,
+            nitties: vec![1],
+        });
         ch.save(&store).unwrap();
         assert_eq!(watched(&store, &b)[2], PathBuf::from("nanonities/topics/2/AGENTS.md"));
         let file = store.root.join("nanonities/topics/2/AGENTS.md");
@@ -465,11 +518,19 @@ mod tests {
                 std::os::unix::fs::symlink("n8s", topics.join("1")).unwrap();
             }
             let note = take(&store, &a).unwrap().unwrap();
-            assert_eq!(note, format!("{MARK} The topic's file nanonities/topics/1/AGENTS.md is now nanonities/topics/n8s/AGENTS.md."));
+            assert_eq!(
+                note,
+                format!(
+                    "{MARK} The topic's file nanonities/topics/1/AGENTS.md is now nanonities/topics/n8s/AGENTS.md."
+                )
+            );
             assert_eq!(take(&store, &a).unwrap(), None, "said once");
             fs::write(topics.join("n8s/AGENTS.md"), "known\nnew\n").unwrap();
             let note = take(&store, &b).unwrap().unwrap();
-            assert!(note.contains("is now") && note.contains("+new") && !note.contains("+known"), "{note}");
+            assert!(
+                note.contains("is now") && note.contains("+new") && !note.contains("+known"),
+                "{note}"
+            );
         }
     }
 
@@ -559,12 +620,24 @@ mod tests {
     fn the_hooks_json_gives_the_edit() {
         let edit = |s: &str| parse_edit(s).unwrap().map(|(_, e)| e);
         assert_eq!(
-            edit(r#"{"tool_input":{"file_path":"/f","old_string":"\"a\"","new_string":"b"},"tool_response":{"oldString":"“a”"}}"#),
+            edit(
+                r#"{"tool_input":{"file_path":"/f","old_string":"\"a\"","new_string":"b"},"tool_response":{"oldString":"“a”"}}"#
+            ),
             Some(replace("“a”", "b"))
         );
-        assert_eq!(edit(r#"{"tool_input":{"file_path":"/f","content":"x"}}"#), Some(Edit::Write("x".into())));
-        assert_eq!(edit(r#"{"tool_input":{"file_path":"/f","edits":[{"oldText":"a","newText":"b"}]}}"#), Some(replace("a", "b")));
-        assert_eq!(edit(r#"{"agent_id":"s1","tool_input":{"file_path":"/f","content":"x"}}"#), None, "a subagent's");
+        assert_eq!(
+            edit(r#"{"tool_input":{"file_path":"/f","content":"x"}}"#),
+            Some(Edit::Write("x".into()))
+        );
+        assert_eq!(
+            edit(r#"{"tool_input":{"file_path":"/f","edits":[{"oldText":"a","newText":"b"}]}}"#),
+            Some(replace("a", "b"))
+        );
+        assert_eq!(
+            edit(r#"{"agent_id":"s1","tool_input":{"file_path":"/f","content":"x"}}"#),
+            None,
+            "a subagent's"
+        );
         assert_eq!(edit(r#"{"tool_input":{"command":"ls"}}"#), None);
     }
 

@@ -11,16 +11,18 @@
 //! has the keyboard: otherwise moving here changes nothing visible.
 
 use crate::drive::Job;
+use crate::headless::{self, CONFIRM, Told};
 use crate::map::wide;
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::prompt;
-use crate::headless::{self, CONFIRM, Told};
 use crate::run::{self, Ctx};
 use crate::search::{self, Doc, Field, Hit};
 use crate::timeline::cut;
 use crate::topics::{Id, Topics};
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -136,7 +138,9 @@ impl Item {
     /// `in background: Run the tests +1 · 4m 10s` in `room` columns. Short of
     /// room the first words go, then the job's name is cut, never the time.
     fn jobs_say(&self, now: u64, room: usize) -> String {
-        let Some((name, more, time)) = crate::drive::jobs_say(&self.jobs, now) else { return String::new() };
+        let Some((name, more, time)) = crate::drive::jobs_say(&self.jobs, now) else {
+            return String::new();
+        };
         let tail = format!("{more} · {time}");
         let whole = format!("in background: {name}{tail}");
         if wide(&whole) <= room {
@@ -152,7 +156,9 @@ impl Item {
             State::Proposed => true,
             State::Closed => false,
             // As in `says`: a turn that ended without a question is finished.
-            State::Open if self.waiting => self.asks || self.question.is_some() || (self.since == 0 && self.run == Run::Running),
+            State::Open if self.waiting => {
+                self.asks || self.question.is_some() || (self.since == 0 && self.run == Run::Running)
+            }
             State::Open => self.run == Run::Running,
         }
     }
@@ -162,7 +168,10 @@ impl Item {
 /// one: the most urgent, else `r`. An older one counts only in the middle of
 /// a turn: a question its last turn ended with was left behind.
 fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
-    rows.iter().filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark()))).max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote)).unwrap_or(r)
+    rows.iter()
+        .filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark())))
+        .max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote))
+        .unwrap_or(r)
 }
 
 /// Whether a chat with this mark works, or cannot go on without the user.
@@ -175,7 +184,11 @@ pub(crate) fn midturn(mark: &str) -> bool {
 /// what is finished, then the rest. In one chat the jobs come before the
 /// question; those of another chat do not hide it.
 pub(crate) fn urgency(mark: &str) -> usize {
-    ["!", "●", "◆", "◐", "✓", "○", "◌", "↩"].iter().rev().position(|m| *m == mark).map_or(0, |i| i + 1)
+    ["!", "●", "◆", "◐", "✓", "○", "◌", "↩"]
+        .iter()
+        .rev()
+        .position(|m| *m == mark)
+        .map_or(0, |i| i + 1)
 }
 
 /// The rows of "Recent chats" and of "Closed chats", the newest line on top: of
@@ -209,7 +222,9 @@ const DRAWN: Duration = Duration::from_secs(3);
 /// answered, so the screen does: claude's input is back.
 fn asking(ctx: &Ctx, n: &Nitty, pane: &str) -> bool {
     let file = n.file(ASKING);
-    let Ok(since) = std::fs::metadata(&file).and_then(|m| m.modified()) else { return false };
+    let Ok(since) = std::fs::metadata(&file).and_then(|m| m.modified()) else {
+        return false;
+    };
     if !ctx.tmux.capture(pane).is_ok_and(|s| crate::idle::claude_has_input(&s)) {
         return true;
     }
@@ -224,13 +239,21 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let panes = ctx.tmux.panes()?;
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     let target = crate::headless::shown(ctx)?;
-    let by_id: BTreeMap<u32, _> = panes.iter().filter(|p| p.role == "nitty").filter_map(|p| Some((p.nitty?, p))).collect();
-    let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
+    let by_id: BTreeMap<u32, _> = panes
+        .iter()
+        .filter(|p| p.role == "nitty")
+        .filter_map(|p| Some((p.nitty?, p)))
+        .collect();
+    let above = ctx
+        .launch_settings()
+        .map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
     let (all, topics) = crate::topics::load_synced(&ctx.store, above)?;
     let flows = crate::flow::Flows::new(&all);
     let topic_of = |n: &crate::nitty::Nitty| {
         let top = n.ancestors.first().copied().unwrap_or(n.id);
-        topics.of(top).map(|c| (c.id.clone(), crate::topics::Topics::title(c, &all)))
+        topics
+            .of(top)
+            .map(|c| (c.id.clone(), crate::topics::Topics::title(c, &all)))
     };
     Ok(all
         .iter()
@@ -247,18 +270,37 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
             let ask = live.as_ref().and_then(|l| l.asks.first());
             let asks = ask.is_some() || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id));
             let ended = std::fs::metadata(n.file(WAITING)).ok();
-            let jobs = live.as_ref().filter(|l| !asks && !l.busy).map(|l| l.jobs.clone()).unwrap_or_default();
+            let jobs = live
+                .as_ref()
+                .filter(|l| !asks && !l.busy)
+                .map(|l| l.jobs.clone())
+                .unwrap_or_default();
             let wrote = n.last_write();
             let question = match ask {
-                Some(a) => Some(a.questions.first().map_or(if a.wants.is_empty() { &a.title } else { &a.wants }, |q| &q.text).clone()),
-                None if !asks && jobs.is_empty() && ended.is_some() && n.meta.state == State::Open => crate::thread::question(&ctx.store.root, n),
+                Some(a) => Some(
+                    a.questions
+                        .first()
+                        .map_or(if a.wants.is_empty() { &a.title } else { &a.wants }, |q| &q.text)
+                        .clone(),
+                ),
+                None if !asks && jobs.is_empty() && ended.is_some() && n.meta.state == State::Open => {
+                    crate::thread::question(&ctx.store.root, n)
+                }
                 None => None,
             };
             let since = match &ended {
                 // Not empty: no turn ended (`RESUMED`).
                 Some(m) if m.len() > 0 => 0,
-                Some(m) => m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs()),
-                None => live.as_ref().filter(|l| l.busy).and_then(|l| crate::clock::parse(&l.since)).unwrap_or(wrote / 1000),
+                Some(m) => m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or(0, |d| d.as_secs()),
+                None => live
+                    .as_ref()
+                    .filter(|l| l.busy)
+                    .and_then(|l| crate::clock::parse(&l.since))
+                    .unwrap_or(wrote / 1000),
             };
             let mut item = Item {
                 id: n.id,
@@ -302,7 +344,11 @@ pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) ->
     let Some(ws) = ctx.tmux.workspace()? else { return Ok(()) };
     let now = crate::clock::seconds();
     // tmux reads `#` in a border line as a format.
-    let line = rows.iter().find(|r| r.shown).map(|r| crate::stats::nitty_line(&r.stats, now).replace('#', "")).unwrap_or_default();
+    let line = rows
+        .iter()
+        .find(|r| r.shown)
+        .map(|r| crate::stats::nitty_line(&r.stats, now).replace('#', ""))
+        .unwrap_or_default();
     if (ws.main.as_str(), line.as_str()) != (sent.0.as_str(), sent.1.as_str()) {
         ctx.tmux.set(&ws.main, crate::tmux::STATS, &line)?;
         sent.0 = ws.main.clone();
@@ -343,12 +389,23 @@ pub enum Action {
     /// An answer to what the chats ask, as a tmux key for the timeline.
     Answer(String),
     /// The new prompt, in the main area; `other` toggles its harness.
-    Compose { other: bool },
+    Compose {
+        other: bool,
+    },
     /// Moves a chat to the topic named; empty for a new one.
-    Move { id: u32, to: String },
+    Move {
+        id: u32,
+        to: String,
+    },
     /// Moves a chat or a reply under another one; to the top without one.
-    MoveUnder { id: u32, parent: Option<u32> },
-    Rename { topic: Id, title: String },
+    MoveUnder {
+        id: u32,
+        parent: Option<u32>,
+    },
+    Rename {
+        topic: Id,
+        title: String,
+    },
     /// Shows or hides the map above the timeline.
     Map,
     /// Reads the texts and opens the search input.
@@ -362,7 +419,9 @@ pub enum Action {
     Stay(Option<u32>),
     /// To the harness's own screen of the shown chat, or back; `now` cuts a
     /// running turn.
-    Screen { now: bool },
+    Screen {
+        now: bool,
+    },
 }
 
 /// What the input being typed is for.
@@ -550,7 +609,9 @@ impl App {
                     return Action::None;
                 }
                 KeyCode::Enter => {
-                    let Some(id) = self.search.hits.get(self.search.at).map(|h| h.id) else { return Action::None };
+                    let Some(id) = self.search.hits.get(self.search.at).map(|h| h.id) else {
+                        return Action::None;
+                    };
                     self.end_search();
                     self.cursor = Some(id);
                     return Action::Show(id);
@@ -572,7 +633,10 @@ impl App {
                                 Action::None
                             })
                         }
-                        Kind::Rename(topic) => Action::Rename { topic, title: input.text.trim().to_string() },
+                        Kind::Rename(topic) => Action::Rename {
+                            topic,
+                            title: input.text.trim().to_string(),
+                        },
                         Kind::Search => Action::None,
                     };
                 }
@@ -593,7 +657,11 @@ impl App {
             KeyCode::Char('n') => return Action::Compose { other: false },
             KeyCode::Char('m') => match sel {
                 Some(s) => {
-                    let label = if s.parent.is_none() { "to topic (empty: new)" } else { "(empty: top level)" };
+                    let label = if s.parent.is_none() {
+                        "to topic (empty: new)"
+                    } else {
+                        "(empty: top level)"
+                    };
                     self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
                 }
                 None => {}
@@ -634,7 +702,11 @@ impl App {
     /// Opens the search input over `docs`.
     fn start_search(&mut self, docs: Vec<Doc>) {
         self.input = Some(self.fresh(Kind::Search, "Search"));
-        self.search = Search { docs, lists: self.offset, ..Search::default() };
+        self.search = Search {
+            docs,
+            lists: self.offset,
+            ..Search::default()
+        };
     }
 
     fn end_search(&mut self) {
@@ -653,7 +725,11 @@ impl App {
     }
 
     fn fresh(&self, kind: Kind, label: &str) -> Input {
-        Input { kind, label: label.to_string(), text: String::new() }
+        Input {
+            kind,
+            label: label.to_string(),
+            text: String::new(),
+        }
     }
 
     /// Alt+Shift+n, x, c, h, s, which tmux sends here from either pane.
@@ -692,17 +768,27 @@ impl App {
             return Action::None;
         }
         self.cursor = Some(rows[k].id);
-        if at.is_some() && rows[k].shown { Action::None } else { Action::Preview(rows[k].id) }
+        if at.is_some() && rows[k].shown {
+            Action::None
+        } else {
+            Action::Preview(rows[k].id)
+        }
     }
 
     /// A click anywhere: the map's button, else a row.
     fn click_at(&mut self, x: u16, y: u16, rows: &[Item]) -> Action {
-        if self.button.contains((x, y).into()) { Action::Map } else { self.click(y, rows) }
+        if self.button.contains((x, y).into()) {
+            Action::Map
+        } else {
+            self.click(y, rows)
+        }
     }
 
     /// A click on a row: select it and show it.
     pub fn click(&mut self, row: u16, rows: &[Item]) -> Action {
-        let Some(i) = row.checked_sub(self.list_top).map(|r| r as usize) else { return Action::None };
+        let Some(i) = row.checked_sub(self.list_top).map(|r| r as usize) else {
+            return Action::None;
+        };
         match self.lines.get(i).copied().flatten() {
             Some(id) if (self.input.is_none() || self.searching()) && rows.iter().any(|r| r.id == id) => {
                 if self.searching() {
@@ -732,11 +818,20 @@ fn answers(c: char, shift: bool) -> bool {
 /// has no topic of its own, and empty takes it to the top level.
 fn move_typed(id: u32, reply: bool, text: &str) -> Result<Action, String> {
     if let Some(under) = text.strip_prefix('>') {
-        let parent = under.trim().parse().map_err(|_| format!("no chat \"{}\": type its number", under.trim()))?;
-        return Ok(Action::MoveUnder { id, parent: Some(parent) });
+        let parent = under
+            .trim()
+            .parse()
+            .map_err(|_| format!("no chat \"{}\": type its number", under.trim()))?;
+        return Ok(Action::MoveUnder {
+            id,
+            parent: Some(parent),
+        });
     }
     match (reply, text) {
-        (false, _) => Ok(Action::Move { id, to: text.to_string() }),
+        (false, _) => Ok(Action::Move {
+            id,
+            to: text.to_string(),
+        }),
         (true, "") => Ok(Action::MoveUnder { id, parent: None }),
         (true, _) => Err(format!("{id} is a reply: >42 puts it under chat 42.")),
     }
@@ -748,7 +843,11 @@ fn ids_of(ids: &[u32]) -> String {
 
 /// The title of a nitty made from a typed message: its first line, cut.
 pub fn title_of(text: &str) -> String {
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("untitled");
+    let line = text
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("untitled");
     if line.chars().count() <= 60 {
         return line.to_string();
     }
@@ -760,9 +859,15 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let area = f.area();
     let input_height = app.input.as_ref().map_or(0, |i| {
         let width = area.width.max(1) as usize;
-        2 + prompt::wrap(&format!("{}▏", i.text), width).len().min(area.height as usize / 2) as u16
+        2 + prompt::wrap(&format!("{}▏", i.text), width)
+            .len()
+            .min(area.height as usize / 2) as u16
     });
-    let foot_height = if app.foot.is_some() && app.input.is_none() { 3 } else { 0 };
+    let foot_height = if app.foot.is_some() && app.input.is_none() {
+        3
+    } else {
+        0
+    };
     // Only what is typed here has its keys here; the rest is on the key bar
     // (`tmux.conf`).
     let help = if app.searching() {
@@ -787,14 +892,26 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     ])
     .areas(area);
     if let Some(ft) = app.foot.as_ref().filter(|_| foot_height > 0) {
-        let [gap, text, spark] = Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)]).areas(foot);
+        let [gap, text, spark] =
+            Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)]).areas(foot);
         let _ = gap;
         let avg = format!("avg {} turns · peak {}", ft.turns, crate::usage::tokens(ft.peak));
         f.render_widget(Paragraph::new(avg).dark_gray(), text);
-        let days = ft.per_day.iter().rev().take(spark.width as usize).rev().copied().collect::<Vec<u64>>();
+        let days = ft
+            .per_day
+            .iter()
+            .rev()
+            .take(spark.width as usize)
+            .rev()
+            .copied()
+            .collect::<Vec<u64>>();
         f.render_widget(ratatui::widgets::Sparkline::default().data(&days).dark_gray(), spark);
     }
-    let bar = if app.focused { Style::default().bold().reversed() } else { Style::default().dim() };
+    let bar = if app.focused {
+        Style::default().bold().reversed()
+    } else {
+        Style::default().dim()
+    };
     let mark = if app.focused { "\u{258c} " } else { "  " };
     // How many chats cannot go on: first of all, whatever is scrolled.
     let blocked = match rows.iter().filter(|r| r.mark() == "!").count() {
@@ -802,8 +919,14 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         n => format!(" ! {n} "),
     };
     let [name, count] = Layout::horizontal([Constraint::Min(0), Constraint::Length(blocked.len() as u16)]).areas(head);
-    f.render_widget(Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar), name);
-    f.render_widget(Paragraph::new(blocked).style(Style::default().red().bold().reversed()), count);
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(format!("{mark}{project}"), bar))).style(bar),
+        name,
+    );
+    f.render_widget(
+        Paragraph::new(blocked).style(Style::default().red().bold().reversed()),
+        count,
+    );
     app.button = Rect::default();
     if app.searching() && app.input.as_ref().is_some_and(|i| !i.text.trim().is_empty()) {
         draw_hits(f, app, rows, list);
@@ -818,11 +941,21 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         text.extend(typed.into_iter().skip(skip).map(Line::from));
         f.render_widget(Paragraph::new(text), input);
     }
-    f.render_widget(Paragraph::new(lock_lines(&app.locks, locks.width as usize)).yellow(), locks);
+    f.render_widget(
+        Paragraph::new(lock_lines(&app.locks, locks.width as usize)).yellow(),
+        locks,
+    );
     if !app.status.is_empty() {
-        f.render_widget(Paragraph::new(app.status.clone()).wrap(Wrap { trim: true }).yellow(), status);
+        f.render_widget(
+            Paragraph::new(app.status.clone()).wrap(Wrap { trim: true }).yellow(),
+            status,
+        );
     }
-    let hint = if app.focused { Style::default().dim() } else { Style::default().dark_gray() };
+    let hint = if app.focused {
+        Style::default().dim()
+    } else {
+        Style::default().dark_gray()
+    };
     f.render_widget(Paragraph::new(help).style(hint), keys);
 }
 
@@ -837,7 +970,12 @@ fn lock_lines(locks: &[(u32, String)], width: usize) -> Vec<Line<'static>> {
         if text.chars().count() <= width {
             return Line::from(text);
         }
-        Line::from(text.chars().take(width.saturating_sub(1)).chain(['…']).collect::<String>())
+        Line::from(
+            text.chars()
+                .take(width.saturating_sub(1))
+                .chain(['…'])
+                .collect::<String>(),
+        )
     };
     locks.iter().enumerate().take(LOCK_LINES).map(line).collect()
 }
@@ -874,9 +1012,16 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     let list = parts.concat();
     let height = area.height as usize;
     let cursor = app.position(rows, &list);
-    if let Some(top) = slots.iter().position(|s| matches!(s, Slot::Entry(i, 0) if Some(*i) == cursor)) {
+    if let Some(top) = slots
+        .iter()
+        .position(|s| matches!(s, Slot::Entry(i, 0) if Some(*i) == cursor))
+    {
         // Both its lines in view; with the first of a section, the heading too.
-        let from = if matches!(slots[top - 2], Slot::Heading(_)) { top - 2 } else { top };
+        let from = if matches!(slots[top - 2], Slot::Heading(_)) {
+            top - 2
+        } else {
+            top
+        };
         app.offset = app.offset.max((top + 2).saturating_sub(height)).min(from);
     }
     app.offset = app.offset.min(slots.len().saturating_sub(height));
@@ -903,8 +1048,18 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     if app.offset == 0 && !rows.is_empty() {
         let text = Span::raw(SWITCH[usize::from(app.map)]);
         let wide = (text.width() as u16).min(area.width);
-        app.button = Rect { x: area.right() - wide, width: wide, height: 1, ..area }.intersection(area);
-        let style = if app.map { Style::default().cyan().bold() } else { Style::default().dark_gray() };
+        app.button = Rect {
+            x: area.right() - wide,
+            width: wide,
+            height: 1,
+            ..area
+        }
+        .intersection(area);
+        let style = if app.map {
+            Style::default().cyan().bold()
+        } else {
+            Style::default().dark_gray()
+        };
         f.render_widget(Paragraph::new(text.style(style)), app.button);
     }
 }
@@ -942,7 +1097,10 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
         "!" => ("!", style.red().bold()),
         "●" if moving => (MOVING[app.frame % MOVING.len()], style.cyan()),
         m if moving => (m, style.cyan()),
-        "◐" => (TURNING[app.frame / TURN % TURNING.len()], if moving { style.cyan() } else { style }),
+        "◐" => (
+            TURNING[app.frame / TURN % TURNING.len()],
+            if moving { style.cyan() } else { style },
+        ),
         "✓" => ("✓", style.dim()),
         m => (m, style),
     };
@@ -956,10 +1114,19 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     let title = fit(&r.title, width.saturating_sub(wide(lead) + 2 + usage.len()));
     let blank = " ".repeat(wide(lead) + 2);
     let room = width.saturating_sub(blank.len());
-    let says = if speaks.mark() == "◐" { speaks.jobs_say(now, room) } else { speaks.says(now) };
+    let says = if speaks.mark() == "◐" {
+        speaks.jobs_say(now, room)
+    } else {
+        speaks.says(now)
+    };
     let state = fit(&says, room);
     [
-        Line::from(vec![Span::styled(lead, style), Span::styled(mark, tint), Span::styled(format!(" {title}"), style), Span::styled(usage, meter)]),
+        Line::from(vec![
+            Span::styled(lead, style),
+            Span::styled(mark, tint),
+            Span::styled(format!(" {title}"), style),
+            Span::styled(usage, meter),
+        ]),
         Line::from(Span::styled(blank + &state, under)),
     ]
 }
@@ -970,7 +1137,11 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     let width = area.width as usize;
     let height = area.height as usize;
     let cut = |s: &str, room: usize| -> String {
-        if s.chars().count() <= room { s.to_string() } else { s.chars().take(room.saturating_sub(1)).chain(['…']).collect() }
+        if s.chars().count() <= room {
+            s.to_string()
+        } else {
+            s.chars().take(room.saturating_sub(1)).chain(['…']).collect()
+        }
     };
     let count = match app.search.hits.len() {
         0 => "NOTHING FOUND".to_string(),
@@ -1029,7 +1200,9 @@ fn went(id: u32, topic: &str) -> String {
 }
 
 fn load_topics(ctx: &Ctx) -> Result<(Vec<crate::nitty::Nitty>, Topics)> {
-    let above = ctx.launch_settings().map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
+    let above = ctx
+        .launch_settings()
+        .map_or(crate::config::ShiftCfg::JOIN_ABOVE, |s| s.join_above);
     crate::topics::load_synced(&ctx.store, above)
 }
 
@@ -1042,7 +1215,9 @@ pub fn find_topic(topics: &Topics, all: &[crate::nitty::Nitty], text: &str) -> O
     let text = text.to_lowercase();
     let holds = |c: &&crate::topics::Topic| Topics::title(c, all).to_lowercase();
     let exact = topics.list.iter().find(|c| holds(c) == text);
-    exact.or_else(|| topics.list.iter().find(|c| holds(c).contains(&text))).map(|c| c.id.clone())
+    exact
+        .or_else(|| topics.list.iter().find(|c| holds(c).contains(&text)))
+        .map(|c| c.id.clone())
 }
 
 /// Does what a key asked for.
@@ -1067,7 +1242,12 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             // Esc there goes back to the selected chat: the one shown now,
             // which the last reread may not have seen yet.
             if let Some(ws) = ctx.tmux.workspace()?
-                && let Some(id) = ctx.tmux.panes()?.into_iter().find(|p| p.id == ws.main).and_then(|p| p.nitty)
+                && let Some(id) = ctx
+                    .tmux
+                    .panes()?
+                    .into_iter()
+                    .find(|p| p.id == ws.main)
+                    .and_then(|p| p.nitty)
             {
                 app.cursor = Some(id);
             }
@@ -1103,7 +1283,11 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
         }
         Action::Map => {
             app.map = crate::map::toggle(&ctx.store)?;
-            app.status = if app.map && !headless::in_main(ctx)? { "The map is on; it shows above the timeline only.".into() } else { String::new() };
+            app.status = if app.map && !headless::in_main(ctx)? {
+                "The map is on; it shows above the timeline only.".into()
+            } else {
+                String::new()
+            };
         }
         Action::Search => app.start_search(ctx.store.docs()?),
         Action::Close(id) => app.status = headless::ask_close(ctx, id).says(),
@@ -1144,15 +1328,29 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
 
 pub fn run(ctx: &Ctx) -> Result<()> {
     let mut terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableFocusChange, event::EnableBracketedPaste);
+    let _ = execute!(
+        std::io::stdout(),
+        event::EnableMouseCapture,
+        event::EnableFocusChange,
+        event::EnableBracketedPaste
+    );
     let result = event_loop(ctx, &mut terminal);
-    let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableFocusChange, event::DisableBracketedPaste);
+    let _ = execute!(
+        std::io::stdout(),
+        event::DisableMouseCapture,
+        event::DisableFocusChange,
+        event::DisableBracketedPaste
+    );
     ratatui::restore();
     result
 }
 
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
-    let project = ctx.store.root.file_name().map_or("nanonities".into(), |n| n.to_string_lossy().into_owned());
+    let project = ctx
+        .store
+        .root
+        .file_name()
+        .map_or("nanonities".into(), |n| n.to_string_lossy().into_owned());
     let mut app = App::default();
     let settings = ctx.launch_settings();
     if let Ok(s) = &settings {
@@ -1252,7 +1450,10 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         if action == Action::None {
             tell(&app);
             if let Some(done) = crate::shift::split_new(ctx).transpose() {
-                app.status = done.map_or_else(|e| format!("{e:#}"), |new| format!("new prompt opened {}.", ids_of(&new)));
+                app.status = done.map_or_else(
+                    |e| format!("{e:#}"),
+                    |new| format!("new prompt opened {}.", ids_of(&new)),
+                );
                 loaded = None;
             }
             if let Ok(due) = crate::shift::due(&ctx.store) {
@@ -1260,9 +1461,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     let done = if budget {
                         crate::shift::ask_handoff(ctx, id).map(|()| format!("{id}: over budget; writing its handoff."))
                     } else {
-                        crate::shift::commit(ctx, id).map(|new| {
-                            format!("{id}: new subject opened {}.", ids_of(&new))
-                        })
+                        crate::shift::commit(ctx, id).map(|new| format!("{id}: new subject opened {}.", ids_of(&new)))
                     };
                     app.status = done.unwrap_or_else(|e| format!("{e:#}"));
                     loaded = None;
@@ -1303,7 +1502,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             // Last, so that nothing above is still pending. The row's mark
             // tells which ended.
             if let Ok(s) = &settings
-                && idle.tick(ctx, &rows, &app.moving, s.idle, crate::clock::seconds()).is_ok_and(|ended| !ended.is_empty())
+                && idle
+                    .tick(ctx, &rows, &app.moving, s.idle, crate::clock::seconds())
+                    .is_ok_and(|ended| !ended.is_empty())
             {
                 loaded = None;
             }
@@ -1370,7 +1571,13 @@ mod tests {
     fn screen(app: &mut App, rows: &[Item], height: u16) -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(30, height)).unwrap();
         term.draw(|f| draw(f, app, rows, "proj")).unwrap();
-        (0..height).map(|y| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect()).collect()
+        (0..height)
+            .map(|y| {
+                (0..30)
+                    .map(|x| term.backend().buffer()[(x, y)].symbol().to_string())
+                    .collect()
+            })
+            .collect()
     }
 
     #[test]
@@ -1401,20 +1608,36 @@ mod tests {
     #[test]
     fn answers_go_to_the_timeline_from_here_too() {
         let rows = vec![item(1, None, 1, State::Open, 10)];
-        let mut app = App { cursor: Some(1), ..App::default() };
+        let mut app = App {
+            cursor: Some(1),
+            ..App::default()
+        };
         let t = Instant::now();
         for c in "yangolmv19".chars() {
-            assert_eq!(app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), &rows, t), Action::Answer(format!("M-{c}")));
+            assert_eq!(
+                app.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), &rows, t),
+                Action::Answer(format!("M-{c}"))
+            );
         }
         assert_eq!(app.key(alt('A'), &rows, t), Action::Answer("M-A".into()));
-        assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false }, "alt+shift+n is still the new prompt");
+        assert_eq!(
+            app.key(alt('N'), &rows, t),
+            Action::Compose { other: false },
+            "alt+shift+n is still the new prompt"
+        );
         app.key(key('m'), &rows, t);
-        assert_eq!(app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), &rows, t), Action::None, "while something is typed here");
+        assert_eq!(
+            app.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), &rows, t),
+            Action::None,
+            "while something is typed here"
+        );
     }
 
     #[test]
     fn the_list_follows_the_users_writing_and_has_no_limit() {
-        let rows: Vec<Item> = [(1, 10), (2, 99), (3, 20), (4, 50)].map(|(id, wrote)| item(id, None, 1, State::Open, wrote)).into();
+        let rows: Vec<Item> = [(1, 10), (2, 99), (3, 20), (4, 50)]
+            .map(|(id, wrote)| item(id, None, 1, State::Open, wrote))
+            .into();
         assert_eq!(ids(&rows), [2, 4, 3, 1]);
         let many: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
         assert_eq!(ids(&many).len(), 20);
@@ -1423,36 +1646,66 @@ mod tests {
 
     #[test]
     fn closed_conversations_have_their_own_section_below() {
-        let mut rows: Vec<Item> = [(1, 90), (2, 10), (3, 20), (4, 30), (5, 80)].map(|(id, wrote)| item(id, None, 1, State::Open, wrote)).into();
+        let mut rows: Vec<Item> = [(1, 90), (2, 10), (3, 20), (4, 30), (5, 80)]
+            .map(|(id, wrote)| item(id, None, 1, State::Open, wrote))
+            .into();
         // 5 is a later chat of 2's.
         rows[4].flow = 2;
         (rows[4].state, rows[2].state) = (State::Closed, State::Closed);
         assert_eq!(ids(&rows), [1, 5, 4, 3], "2 is open, so its conversation is");
         let s = screen(&mut App::default(), &rows, 24);
-        assert!(s[12].starts_with(" CLOSED CHATS") && s[14].starts_with("   t3"), "{s:?}");
+        assert!(
+            s[12].starts_with(" CLOSED CHATS") && s[14].starts_with("   t3"),
+            "{s:?}"
+        );
 
         // Nothing open, or nothing closed: one heading.
         rows.iter_mut().for_each(|r| r.state = State::Closed);
         let s = screen(&mut App::default(), &rows, 24);
-        assert!(s[1].starts_with(" CLOSED CHATS") && !s.iter().any(|l| l.contains("RECENT")), "{s:?}");
+        assert!(
+            s[1].starts_with(" CLOSED CHATS") && !s.iter().any(|l| l.contains("RECENT")),
+            "{s:?}"
+        );
         rows.iter_mut().for_each(|r| r.state = State::Open);
-        assert!(!screen(&mut App::default(), &rows, 24).iter().any(|l| l.contains("CLOSED")));
+        assert!(
+            !screen(&mut App::default(), &rows, 24)
+                .iter()
+                .any(|l| l.contains("CLOSED"))
+        );
 
         // The section's first one brings its heading into view, coming up.
-        let mut rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, if i <= 10 { State::Closed } else { State::Open }, u64::from(i))).collect();
+        let mut rows: Vec<Item> = (1..=20)
+            .map(|i| {
+                item(
+                    i,
+                    None,
+                    1,
+                    if i <= 10 { State::Closed } else { State::Open },
+                    u64::from(i),
+                )
+            })
+            .collect();
         rows[0].wrote = 0;
-        let mut app = App { cursor: Some(1), ..App::default() };
+        let mut app = App {
+            cursor: Some(1),
+            ..App::default()
+        };
         screen(&mut app, &rows, 11);
         app.cursor = Some(10);
         let s = screen(&mut app, &rows, 11);
         assert!(s[1].starts_with(" CLOSED CHATS") && s[3].starts_with("›  t10"), "{s:?}");
-        assert_eq!((app.click(1, &rows), app.click(3, &rows)), (Action::None, Action::Show(10)));
+        assert_eq!(
+            (app.click(1, &rows), app.click(3, &rows)),
+            (Action::None, Action::Show(10))
+        );
     }
 
     #[test]
     fn only_what_works_asks_or_did_not_start_is_recent() {
         // Apart, so that each is a row; the newest first.
-        let mut rows: Vec<Item> = (1..=8).map(|i| item(i, None, 1, State::Open, 100 - u64::from(i))).collect();
+        let mut rows: Vec<Item> = (1..=8)
+            .map(|i| item(i, None, 1, State::Open, 100 - u64::from(i)))
+            .collect();
         let done = |r: &mut Item| (r.waiting, r.since) = (true, 1_000);
         done(&mut rows[0]);
         rows[1].run = Run::Ended;
@@ -1480,7 +1733,11 @@ mod tests {
     #[test]
     fn a_stopped_older_chat_does_not_speak_for_its_conversation() {
         // 1 still asks and 2 was resumed; both stopped. 3, the latest, closed.
-        let mut rows = vec![item(1, None, 1, State::Open, 10), item(2, None, 1, State::Open, 20), item(3, None, 1, State::Closed, 30)];
+        let mut rows = vec![
+            item(1, None, 1, State::Open, 10),
+            item(2, None, 1, State::Open, 20),
+            item(3, None, 1, State::Closed, 30),
+        ];
         for r in &mut rows {
             r.flow = 1;
         }
@@ -1496,10 +1753,26 @@ mod tests {
     fn a_click_on_either_line_selects_and_a_long_list_scrolls() {
         let rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
         // The title bar, then 10 lines of the list.
-        let mut app = App { cursor: Some(20), ..App::default() };
+        let mut app = App {
+            cursor: Some(20),
+            ..App::default()
+        };
         let s = screen(&mut app, &rows, 11);
-        assert!(s[1].starts_with(" RECENT CHATS") && s[2].trim().is_empty() && s[3].starts_with("›● t20"), "{s:?}");
-        for (y, want) in [(0, None), (1, None), (2, None), (3, Some(20)), (4, Some(20)), (5, None), (6, Some(19)), (7, Some(19)), (8, None)] {
+        assert!(
+            s[1].starts_with(" RECENT CHATS") && s[2].trim().is_empty() && s[3].starts_with("›● t20"),
+            "{s:?}"
+        );
+        for (y, want) in [
+            (0, None),
+            (1, None),
+            (2, None),
+            (3, Some(20)),
+            (4, Some(20)),
+            (5, None),
+            (6, Some(19)),
+            (7, Some(19)),
+            (8, None),
+        ] {
             assert_eq!(app.click(y, &rows), want.map_or(Action::None, Action::Show), "line {y}");
         }
         assert_eq!(app.cursor, Some(19));
@@ -1509,10 +1782,17 @@ mod tests {
                 app.step(&rows, by);
                 let s = screen(&mut app, &rows, 11);
                 let y = s.iter().position(|l| l.starts_with('›')).expect("the cursor");
-                assert!(s[y].contains(&format!("t{} ", app.cursor.unwrap())) && s.get(y + 1).is_some_and(|l| l.starts_with("   running")), "{s:?}");
+                assert!(
+                    s[y].contains(&format!("t{} ", app.cursor.unwrap()))
+                        && s.get(y + 1).is_some_and(|l| l.starts_with("   running")),
+                    "{s:?}"
+                );
                 // Scrolled, the lines still select what they show.
                 let id = app.cursor.unwrap();
-                assert_eq!((app.click(y as u16 + 1, &rows), app.cursor), (Action::Show(id), Some(id)));
+                assert_eq!(
+                    (app.click(y as u16 + 1, &rows), app.cursor),
+                    (Action::Show(id), Some(id))
+                );
             }
             assert_eq!(app.cursor, Some(ends));
         }
@@ -1522,9 +1802,19 @@ mod tests {
     #[test]
     fn the_button_beside_the_first_heading_turns_the_map_on_and_off() {
         let rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
-        let mut app = App { cursor: Some(20), ..App::default() };
+        let mut app = App {
+            cursor: Some(20),
+            ..App::default()
+        };
         assert!(screen(&mut app, &rows, 11)[1].ends_with(" map ○─ "));
-        assert_eq!((app.click_at(22, 1, &rows), app.click_at(23, 1, &rows), app.click_at(29, 1, &rows)), (Action::None, Action::Map, Action::Map));
+        assert_eq!(
+            (
+                app.click_at(22, 1, &rows),
+                app.click_at(23, 1, &rows),
+                app.click_at(29, 1, &rows)
+            ),
+            (Action::None, Action::Map, Action::Map)
+        );
         assert_eq!(app.click_at(25, 3, &rows), Action::Show(20));
         app.map = true;
         assert!(screen(&mut app, &rows, 11)[1].ends_with(" map ─● "));
@@ -1539,11 +1829,17 @@ mod tests {
     #[test]
     fn jobs_in_the_background_show_with_their_time_and_stay_on_top() {
         let now = 1_798_000_000;
-        let job = |name: &str| Job { name: name.into(), since: now - 250 };
+        let job = |name: &str| Job {
+            name: name.into(),
+            since: now - 250,
+        };
         let mut rows = vec![item(1, None, 1, State::Open, 5), item(2, None, 1, State::Open, 9)];
         rows[0].jobs = vec![job("Run the tests")];
         rows[0].has_return = true;
-        assert_eq!((rows[0].mark(), rows[0].says(now).as_str()), ("◐", "in background: Run the tests · 4m 10s"));
+        assert_eq!(
+            (rows[0].mark(), rows[0].says(now).as_str()),
+            ("◐", "in background: Run the tests · 4m 10s")
+        );
         assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the tests · 4m 10s");
         rows[0].jobs.push(job("b"));
         assert_eq!(rows[0].jobs_say(now, 26), "bg: Run the t… +1 · 4m 10s");
@@ -1557,7 +1853,10 @@ mod tests {
         let first = screen(&mut app, &rows, 20).join("\n");
         app.frame += TURN;
         let then = screen(&mut app, &rows, 20).join("\n");
-        assert!(first.contains("◐ t1") && then.contains("◓ t1") && first.contains("bg: "), "{first}\n{then}");
+        assert!(
+            first.contains("◐ t1") && then.contains("◓ t1") && first.contains("bg: "),
+            "{first}\n{then}"
+        );
         // Of an earlier chat of a conversation: over a finished one, not
         // over its question.
         rows[1].flow = 1;
@@ -1578,7 +1877,10 @@ mod tests {
         i.since = now - 7300;
         assert_eq!(i.says(now), "running · 2 h");
         i.waiting = true;
-        assert_eq!(i.says(now), format!("finished · {}", crate::clock::local(now - 7300, now)));
+        assert_eq!(
+            i.says(now),
+            format!("finished · {}", crate::clock::local(now - 7300, now))
+        );
         i.since = 0;
         assert_eq!(i.says(now), "waiting for you", "no turn ended");
         i.run = Run::Ended;
@@ -1595,13 +1897,21 @@ mod tests {
         i = item(1, None, 1, State::Open, 0);
         (i.waiting, i.question) = (true, Some("which of the three views do you want first?".into()));
         let s = screen(&mut App::default(), &[i], 8);
-        assert_eq!((s[3].trim_end(), s[4].as_str()), (" ◆ t1", "   asks: which of the three v…"));
+        assert_eq!(
+            (s[3].trim_end(), s[4].as_str()),
+            (" ◆ t1", "   asks: which of the three v…")
+        );
     }
 
     #[test]
     fn a_conversation_is_one_recent_row_with_its_most_urgent_mark() {
         // 1, 2, 3 in a row, under different parents; 4 from a new prompt.
-        let mut rows = vec![item(1, None, 1, State::Open, 10), item(2, Some(4), 2, State::Open, 20), item(3, None, 1, State::Open, 30), item(4, None, 1, State::Open, 25)];
+        let mut rows = vec![
+            item(1, None, 1, State::Open, 10),
+            item(2, Some(4), 2, State::Open, 20),
+            item(3, None, 1, State::Open, 30),
+            item(4, None, 1, State::Open, 25),
+        ];
         for r in &mut rows[..3] {
             (r.flow, r.waiting) = (1, true);
         }
@@ -1613,28 +1923,50 @@ mod tests {
         // The second line is of the chat that has the mark.
         // A question that an older one ended with was left behind.
         rows[0].question = Some("blue?".into());
-        assert_eq!((line(&rows, 3).as_str(), line(&rows, 4).as_str()), (" ✓ t3", "   waiting for you"));
+        assert_eq!(
+            (line(&rows, 3).as_str(), line(&rows, 4).as_str()),
+            (" ✓ t3", "   waiting for you")
+        );
         rows[2].question = Some("red?".into());
-        assert_eq!((line(&rows, 3).as_str(), line(&rows, 4).as_str()), (" ◆ t3", "   asks: red?"));
+        assert_eq!(
+            (line(&rows, 3).as_str(), line(&rows, 4).as_str()),
+            (" ◆ t3", "   asks: red?")
+        );
         rows[1].waiting = false;
         assert!(line(&rows, 3).starts_with(" ● t3") && line(&rows, 4).starts_with("   running"));
         rows[0].asks = true;
-        assert_eq!((line(&rows, 3).as_str(), line(&rows, 4).as_str()), (" ! t3", "   asks: blue?"));
+        assert_eq!(
+            (line(&rows, 3).as_str(), line(&rows, 4).as_str()),
+            (" ! t3", "   asks: blue?")
+        );
         assert_eq!(line(&rows, 6), " ✓ t4", "4 is another conversation");
         // The cursor on an older chat of it is on its row.
-        let s = screen(&mut App { cursor: Some(1), ..App::default() }, &rows, 24);
+        let s = screen(
+            &mut App {
+                cursor: Some(1),
+                ..App::default()
+            },
+            &rows,
+            24,
+        );
         assert!(s[3].starts_with("›! t3"), "{s:?}");
     }
 
     #[test]
     fn chats_waiting_for_a_lock_have_a_line_each() {
         let rows = vec![item(1, None, 1, State::Open, 0)];
-        let mut app = App { locks: vec![(1, "db".into())], ..App::default() };
+        let mut app = App {
+            locks: vec![(1, "db".into())],
+            ..App::default()
+        };
         let has = |s: &[String], t: &str| s.iter().any(|l| l.trim_end() == t);
         assert!(has(&screen(&mut app, &rows, 20), "1: waiting for lock db"));
         app.locks = (1..=5).map(|i| (i, "db".into())).collect();
         let s = screen(&mut app, &rows, 20);
-        assert!(has(&s, "2: waiting for lock db") && has(&s, "3 more wait for a lock"), "{s:?}");
+        assert!(
+            has(&s, "2: waiting for lock db") && has(&s, "3 more wait for a lock"),
+            "{s:?}"
+        );
         app.locks.clear();
         assert!(!screen(&mut app, &rows, 20).iter().any(|l| l.contains("lock")));
     }
@@ -1662,12 +1994,30 @@ mod tests {
 
     #[test]
     fn traffic_turns_the_running_mark_and_only_colors_the_others() {
-        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, None, 1, State::Open, 0), item(3, None, 1, State::Open, 0)];
+        let mut rows = vec![
+            item(1, None, 1, State::Open, 0),
+            item(2, None, 1, State::Open, 0),
+            item(3, None, 1, State::Open, 0),
+        ];
         (rows[1].waiting, rows[1].question) = (true, Some("which?".into()));
-        let mut app = App { moving: BTreeSet::from([1, 2]), ..App::default() };
+        let mut app = App {
+            moving: BTreeSet::from([1, 2]),
+            ..App::default()
+        };
         let marks = |app: &mut App| -> Vec<String> {
             let lines = screen(app, &rows, 20);
-            (1..=3).map(|i| lines.iter().rfind(|l| l.contains(&format!("t{i}"))).unwrap().chars().nth(1).unwrap().to_string()).collect()
+            (1..=3)
+                .map(|i| {
+                    lines
+                        .iter()
+                        .rfind(|l| l.contains(&format!("t{i}")))
+                        .unwrap()
+                        .chars()
+                        .nth(1)
+                        .unwrap()
+                        .to_string()
+                })
+                .collect()
         };
         assert_eq!(marks(&mut app), [MOVING[0], "◆", "●"]);
         app.frame = 11;
@@ -1689,7 +2039,11 @@ mod tests {
         assert!(line(0).ends_with(" ! 2 "), "{:?}", line(0));
         let marks: Vec<_> = [3, 6, 9].map(|y| (b[(1, y)].symbol().to_string(), b[(1, y)].fg)).into();
         let red = ratatui::style::Color::Red;
-        assert_eq!(marks.iter().filter(|m| **m == ("!".to_string(), red)).count(), 2, "{marks:?}");
+        assert_eq!(
+            marks.iter().filter(|m| **m == ("!".to_string(), red)).count(),
+            2,
+            "{marks:?}"
+        );
         assert!(marks.iter().any(|m| m.0 == "◆" && m.1 != red));
     }
 
@@ -1705,7 +2059,11 @@ mod tests {
         rows[0].topic = Some((Id::Local(1), "rust".into()));
         app.settle(&rows);
         assert_eq!((app.cursor, app.status.as_str()), (Some(1), "1 → # rust"));
-        assert_eq!(app.key(key('N'), &rows, t), Action::None, "there is no new topic by hand");
+        assert_eq!(
+            app.key(key('N'), &rows, t),
+            Action::None,
+            "there is no new topic by hand"
+        );
         app.settle(&rows);
         assert_eq!(app.status, "");
     }
@@ -1715,22 +2073,54 @@ mod tests {
         let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
         rows[0].topic = Some((Id::Local(3), "rust".into()));
         let t = Instant::now();
-        let mut app = App { cursor: Some(1), ..App::default() };
+        let mut app = App {
+            cursor: Some(1),
+            ..App::default()
+        };
         app.key(key('m'), &rows, t);
-        assert_eq!(app.key(enter(), &rows, t), Action::Move { id: 1, to: String::new() });
+        assert_eq!(
+            app.key(enter(), &rows, t),
+            Action::Move {
+                id: 1,
+                to: String::new()
+            }
+        );
         assert_eq!(app.key(key('r'), &rows, t), Action::None);
-        assert!(app.input.is_none(), "r only opens a harness's own screen, with alt+shift");
+        assert!(
+            app.input.is_none(),
+            "r only opens a harness's own screen, with alt+shift"
+        );
         app.key(key('t'), &rows, t);
         assert_eq!(app.input.as_ref().unwrap().text, "rust");
         app.key(key('y'), &rows, t);
-        assert_eq!(app.key(enter(), &rows, t), Action::Rename { topic: Id::Local(3), title: "rusty".into() });
+        assert_eq!(
+            app.key(enter(), &rows, t),
+            Action::Rename {
+                topic: Id::Local(3),
+                title: "rusty".into()
+            }
+        );
         app.cursor = Some(2);
         app.key(key('m'), &rows, t);
         assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
         for (id, typed, want) in [
             (2, ">1", Action::MoveUnder { id: 2, parent: Some(1) }),
-            (1, "> 42", Action::MoveUnder { id: 1, parent: Some(42) }),
-            (1, "rust", Action::Move { id: 1, to: "rust".into() }),
+            (
+                1,
+                "> 42",
+                Action::MoveUnder {
+                    id: 1,
+                    parent: Some(42),
+                },
+            ),
+            (
+                1,
+                "rust",
+                Action::Move {
+                    id: 1,
+                    to: "rust".into(),
+                },
+            ),
             (2, "rust", Action::None),
             (1, ">x", Action::None),
         ] {
@@ -1772,7 +2162,10 @@ mod tests {
         let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
         rows[1].shown = true;
         let t = Instant::now();
-        let mut app = App { cursor: Some(1), ..App::default() };
+        let mut app = App {
+            cursor: Some(1),
+            ..App::default()
+        };
 
         assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false });
         assert_eq!(app.key(alt('H'), &rows, t), Action::Compose { other: true });
@@ -1799,12 +2192,19 @@ mod tests {
 
     #[test]
     fn the_meter_warns_then_marks_the_cut() {
-        let mut rows = vec![item(1, None, 1, State::Open, 3), item(2, None, 1, State::Open, 2), item(3, None, 1, State::Open, 1)];
+        let mut rows = vec![
+            item(1, None, 1, State::Open, 3),
+            item(2, None, 1, State::Open, 2),
+            item(3, None, 1, State::Open, 1),
+        ];
         // By tokens, not by the percent: the last one has a 1M window.
         (rows[0].usage, rows[0].held) = (Some(30), 60_000);
         (rows[1].usage, rows[1].held) = (Some(40), 80_000);
         (rows[2].usage, rows[2].held) = (Some(21), 210_000);
-        let mut app = App { budget: (70_000, 100_000), ..App::default() };
+        let mut app = App {
+            budget: (70_000, 100_000),
+            ..App::default()
+        };
         let mut term = Terminal::new(TestBackend::new(30, 16)).unwrap();
         term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
         let color = |y: u16| term.backend().buffer()[(26, y)].style().fg;
@@ -1816,12 +2216,32 @@ mod tests {
     fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
         let t = Instant::now();
         let code = |c| KeyEvent::new(c, KeyModifiers::NONE);
-        let rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, if i == 3 { State::Closed } else { State::Open }, u64::from(i))).collect();
+        let rows: Vec<Item> = (1..=20)
+            .map(|i| {
+                item(
+                    i,
+                    None,
+                    1,
+                    if i == 3 { State::Closed } else { State::Open },
+                    u64::from(i),
+                )
+            })
+            .collect();
         let docs = || -> Vec<Doc> {
-            let seed = |i| if i % 2 == 1 { "about jokes, long enough to be cut" } else { "" };
+            let seed = |i| {
+                if i % 2 == 1 {
+                    "about jokes, long enough to be cut"
+                } else {
+                    ""
+                }
+            };
             (1..=20).map(|i| Doc::new(i, &format!("t{i}"), seed(i), "")).collect()
         };
-        let mut app = App { cursor: Some(12), focused: true, ..App::default() };
+        let mut app = App {
+            cursor: Some(12),
+            focused: true,
+            ..App::default()
+        };
         let before = screen(&mut app, &rows, 16);
         // Scrolled up by hand, so the cursor is not on the last line.
         app.key(key('k'), &rows, t);
@@ -1837,12 +2257,18 @@ mod tests {
         }
         let s = screen(&mut app, &rows, 16);
         assert_eq!(s[1].trim_end(), "10 FOUND");
-        assert!(s[2].starts_with("›t19") && s[3].starts_with("  seed …out jokes, long eno…"), "{s:?}");
+        assert!(
+            s[2].starts_with("›t19") && s[3].starts_with("  seed …out jokes, long eno…"),
+            "{s:?}"
+        );
         for _ in 0..30 {
             assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::None);
         }
         let s = screen(&mut app, &rows, 16);
-        assert!(s.iter().any(|l| l.starts_with("›t1 ")), "the chosen one stays in view: {s:?}");
+        assert!(
+            s.iter().any(|l| l.starts_with("›t1 ")),
+            "the chosen one stays in view: {s:?}"
+        );
         app.settle(&rows);
         assert_eq!(app.key(code(KeyCode::Esc), &rows, t), Action::None);
         assert_eq!(screen(&mut app, &rows, 16), lists);
@@ -1883,23 +2309,52 @@ mod tests {
 
     #[test]
     fn renders_the_open_chats_then_the_closed_ones() {
-        let mut rows = vec![item(1, None, 1, State::Closed, 1), item(2, Some(1), 2, State::Open, 3), item(3, None, 1, State::Proposed, 2)];
+        let mut rows = vec![
+            item(1, None, 1, State::Closed, 1),
+            item(2, Some(1), 2, State::Open, 3),
+            item(3, None, 1, State::Proposed, 2),
+        ];
         rows[0].topic = Some((Id::Local(1), "rust".into()));
         (rows[1].shown, rows[1].usage) = (true, Some(12));
-        let mut app = App { cursor: Some(2), focused: true, ..App::default() };
+        let mut app = App {
+            cursor: Some(2),
+            focused: true,
+            ..App::default()
+        };
         let mut term = Terminal::new(TestBackend::new(30, 18)).unwrap();
         term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
-        let line = |y: u16| (0..30).map(|x| term.backend().buffer()[(x, y)].symbol().to_string()).collect::<String>();
+        let line = |y: u16| {
+            (0..30)
+                .map(|x| term.backend().buffer()[(x, y)].symbol().to_string())
+                .collect::<String>()
+        };
         let style = |y: u16| term.backend().buffer()[(3, y)].style();
         let has = |y: u16, m: Modifier| style(y).add_modifier.contains(m);
-        assert!(line(0).starts_with('\u{258c}') && line(0).contains("proj"), "{:?}", line(0));
+        assert!(
+            line(0).starts_with('\u{258c}') && line(0).contains("proj"),
+            "{:?}",
+            line(0)
+        );
         assert_eq!(line(1), " RECENT CHATS          map ○─ ");
-        assert!(line(3).starts_with("›● t2") && line(3).ends_with(" 12%"), "{:?}", line(3));
+        assert!(
+            line(3).starts_with("›● t2") && line(3).ends_with(" 12%"),
+            "{:?}",
+            line(3)
+        );
         assert!(line(4).starts_with("   running"), "{:?}", line(4));
         assert_eq!((line(6).trim_end(), line(7).trim_end()), (" ○ t3", "   not started"));
-        assert_eq!((line(9).trim_end(), line(11).trim_end(), line(12).trim_end()), (" CLOSED CHATS", "   t1", "   closed"));
-        assert!((13..18).chain([2, 5, 8, 10]).all(|y| line(y).trim().is_empty()), "no topics; the keys are on the key bar");
-        assert!(has(3, Modifier::BOLD) && !has(6, Modifier::BOLD), "the open chat is bold");
+        assert_eq!(
+            (line(9).trim_end(), line(11).trim_end(), line(12).trim_end()),
+            (" CLOSED CHATS", "   t1", "   closed")
+        );
+        assert!(
+            (13..18).chain([2, 5, 8, 10]).all(|y| line(y).trim().is_empty()),
+            "no topics; the keys are on the key bar"
+        );
+        assert!(
+            has(3, Modifier::BOLD) && !has(6, Modifier::BOLD),
+            "the open chat is bold"
+        );
         assert!(has(3, Modifier::REVERSED) && has(4, Modifier::REVERSED) && !has(6, Modifier::REVERSED));
         assert_eq!(style(11).fg, Some(ratatui::style::Color::DarkGray), "closed");
     }

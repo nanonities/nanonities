@@ -19,16 +19,18 @@
 //! the user last opened them (point 21).
 
 use crate::flow::Flows;
-use crate::sidebar::{midturn, urgency};
 use crate::harness::{CLOSING_PREFIX, HANDOFF_PREFIX};
 use crate::nitty::{Nitty, State, Store, WAITING, without_header};
 use crate::prompt::{prompt_of, selected_path, wrap};
 use crate::run::{self, Ctx};
+use crate::sidebar::{midturn, urgency};
 use crate::thread::{self, Entry};
 use crate::topics::Topics;
 use anyhow::Result;
 use ratatui::Frame;
-use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{
+    self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use ratatui::crossterm::execute;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Style, Stylize};
@@ -108,7 +110,14 @@ impl Chat {
     pub(crate) fn of(n: &Nitty, all: &[Nitty], topics: &Topics, doing: Doing) -> Chat {
         let top = n.ancestors.first().copied().unwrap_or(n.id);
         let topic = topics.of(top).map(|t| Topics::title(t, all));
-        Chat { title: n.meta.title.clone(), parent: n.parent(), topic, doing, asks: Vec::new(), auto: false }
+        Chat {
+            title: n.meta.title.clone(),
+            parent: n.parent(),
+            topic,
+            doing,
+            asks: Vec::new(),
+            auto: false,
+        }
     }
 }
 
@@ -120,14 +129,25 @@ pub(crate) fn clean(n: &Nitty, text: &str) -> String {
     }
     // The first message: the header, the seed, then what was added to it. The
     // header may hold the seed's words too.
-    let added = without_header(text).strip_prefix(n.seed.as_str()).unwrap_or_default().trim();
+    let added = without_header(text)
+        .strip_prefix(n.seed.as_str())
+        .unwrap_or_default()
+        .trim();
     let prompt = prompt_of(n);
-    if added.is_empty() { prompt.to_string() } else { format!("{prompt}\n\n{added}") }
+    if added.is_empty() {
+        prompt.to_string()
+    } else {
+        format!("{prompt}\n\n{added}")
+    }
 }
 
 /// A chat's turns. Without entries, its seed alone.
 pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
-    let start = |at: String| Turn { at, prompt: prompt_of(n).to_string(), entries: Vec::new() };
+    let start = |at: String| Turn {
+        at,
+        prompt: prompt_of(n).to_string(),
+        entries: Vec::new(),
+    };
     let mut out: Vec<Turn> = Vec::new();
     for (at, e) in entries {
         let e = match e {
@@ -135,7 +155,11 @@ pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
             Entry::User(t) if t.starts_with(HANDOFF_PREFIX) => Entry::Tool(format!("{ASKED} a handoff")),
             Entry::User(t) if t.starts_with("[Request interrupted") => Entry::Tool("interrupted".into()),
             Entry::User(t) => {
-                out.push(Turn { at, prompt: clean(n, &t), entries: Vec::new() });
+                out.push(Turn {
+                    at,
+                    prompt: clean(n, &t),
+                    entries: Vec::new(),
+                });
                 continue;
             }
             e => e,
@@ -193,11 +217,18 @@ impl Row {
 }
 
 fn prompt_lines(prompt: &str, width: usize) -> Vec<Line<'static>> {
-    wrap(prompt, width.saturating_sub(2)).into_iter().map(|l| Line::from(vec![Span::raw("› ").cyan(), Span::raw(l).bold()])).collect()
+    wrap(prompt, width.saturating_sub(2))
+        .into_iter()
+        .map(|l| Line::from(vec![Span::raw("› ").cyan(), Span::raw(l).bold()]))
+        .collect()
 }
 
 fn tool_line(text: &str, width: usize) -> Line<'static> {
-    Line::from(format!("⚙ {}", text.chars().take(width.saturating_sub(2)).collect::<String>())).dark_gray()
+    Line::from(format!(
+        "⚙ {}",
+        text.chars().take(width.saturating_sub(2)).collect::<String>()
+    ))
+    .dark_gray()
 }
 
 /// Which entries were only steps to an answer: the tool calls, and what was
@@ -235,20 +266,33 @@ enum Steps {
 /// A turn's lines, and which of them stands for its steps.
 fn body(t: &Turn, width: usize, show: Steps) -> (Vec<Line<'static>>, Option<usize>) {
     let mut out = prompt_lines(&t.prompt, width);
-    let hide = if show == Steps::Live { vec![false; t.entries.len()] } else { steps(&t.entries) };
+    let hide = if show == Steps::Live {
+        vec![false; t.entries.len()]
+    } else {
+        steps(&t.entries)
+    };
     let count = hide.iter().filter(|h| **h).count();
     let toggle = (count > 0).then(|| {
         let mark = if show == Steps::Opened { "▾" } else { "▸" };
         out.push(Line::from(format!("{mark} {count} step{}", if count == 1 { "" } else { "s" })).dark_gray());
         out.len() - 1
     });
-    let shown: Vec<&Entry> = t.entries.iter().zip(hide).filter(|(_, h)| !h || show == Steps::Opened).map(|(e, _)| e).collect();
+    let shown: Vec<&Entry> = t
+        .entries
+        .iter()
+        .zip(hide)
+        .filter(|(_, h)| !h || show == Steps::Opened)
+        .map(|(e, _)| e)
+        .collect();
     for run in shown.chunk_by(|a, b| matches!((a, b), (Entry::Tool(_), Entry::Tool(_)))) {
         out.push(Line::from(""));
         match run {
             [Entry::User(s) | Entry::Assistant(s)] => out.extend(wrap(s, width).into_iter().map(Line::from)),
             tools => {
-                let all: Vec<&str> = tools.iter().filter_map(|e| if let Entry::Tool(s) = e { Some(s.as_str()) } else { None }).collect();
+                let all: Vec<&str> = tools
+                    .iter()
+                    .filter_map(|e| if let Entry::Tool(s) = e { Some(s.as_str()) } else { None })
+                    .collect();
                 if all.len() > TOOLS && show != Steps::Opened {
                     out.push(tool_line(&format!("{} tool calls, the last one:", all.len()), width));
                     out.push(tool_line(all[all.len() - 1], width));
@@ -265,14 +309,27 @@ fn body(t: &Turn, width: usize, show: Steps) -> (Vec<Line<'static>>, Option<usiz
 fn divider(id: u32, chat: &Chat, width: usize, cross: bool) -> Line<'static> {
     let end = if cross { CROSS } else { "" };
     let width = width.saturating_sub(end.chars().count());
-    let what = chat.parent.map_or("new chat".to_string(), |p| format!("new chat, reply to {p}"));
+    let what = chat
+        .parent
+        .map_or("new chat".to_string(), |p| format!("new chat, reply to {p}"));
     // A topic without a name of its own has its first chat's title.
     let topic = chat.topic.as_ref().filter(|t| **t != chat.title).map(|t| {
         let short: String = t.chars().take(24).collect();
-        format!(" · # {}{}", short.trim_end(), if t.chars().count() > 24 { "…" } else { "" })
+        format!(
+            " · # {}{}",
+            short.trim_end(),
+            if t.chars().count() > 24 { "…" } else { "" }
+        )
     });
-    let head = format!("── {id} · {what}{}{}", topic.unwrap_or_default(), if chat.auto { " · auto-yes" } else { "" });
-    let mut text: String = format!("{head} · {}", chat.title).chars().take(width.saturating_sub(3)).collect();
+    let head = format!(
+        "── {id} · {what}{}{}",
+        topic.unwrap_or_default(),
+        if chat.auto { " · auto-yes" } else { "" }
+    );
+    let mut text: String = format!("{head} · {}", chat.title)
+        .chars()
+        .take(width.saturating_sub(3))
+        .collect();
     text.push(' ');
     let fill = width.saturating_sub(Span::raw(text.as_str()).width());
     text.push_str(&"─".repeat(fill));
@@ -288,7 +345,11 @@ pub(crate) fn cut(text: &str, width: usize) -> String {
             used += Span::raw(c.to_string()).width();
             if used > width {
                 while Span::raw(out.as_str()).width() + 1 > width && out.pop().is_some() {}
-                return if width == 0 { out } else { format!("{}…", out.trim_end()) };
+                return if width == 0 {
+                    out
+                } else {
+                    format!("{}…", out.trim_end())
+                };
             }
             out.push(c);
         }
@@ -299,23 +360,41 @@ pub(crate) fn cut(text: &str, width: usize) -> String {
 /// `● 49 · the prompt, cut…  running`: the state stands on the right.
 fn folded(id: u32, chat: &Chat, prompt: &str, width: usize) -> Line<'static> {
     let (mark, state) = chat.doing.says();
-    let state = if chat.auto { format!("{state} · auto-yes") } else { state.to_string() };
+    let state = if chat.auto {
+        format!("{state} · auto-yes")
+    } else {
+        state.to_string()
+    };
     let head = format!("{mark} {id} · ");
-    let used = Span::raw(head.as_str()).width() + Span::raw(state.as_str()).width() + if state.is_empty() { 0 } else { 2 };
+    let used =
+        Span::raw(head.as_str()).width() + Span::raw(state.as_str()).width() + if state.is_empty() { 0 } else { 2 };
     let prompt = cut(prompt, width.saturating_sub(used));
-    let gap = " ".repeat(width.saturating_sub(used + Span::raw(prompt.as_str()).width()) + if state.is_empty() { 0 } else { 2 });
+    let gap = " "
+        .repeat(width.saturating_sub(used + Span::raw(prompt.as_str()).width()) + if state.is_empty() { 0 } else { 2 });
     let calls = matches!(chat.doing, Doing::Running | Doing::Background | Doing::Asks);
     let tone = match chat.doing {
         Doing::Asks => Style::default().red().bold(),
         Doing::Running | Doing::Background => Style::default().yellow(),
         _ => Style::default().dark_gray(),
     };
-    Line::from(vec![Span::styled(head, if calls { tone } else { Style::default().cyan() }), Span::raw(prompt), Span::raw(gap), Span::styled(state, tone)])
+    Line::from(vec![
+        Span::styled(head, if calls { tone } else { Style::default().cyan() }),
+        Span::raw(prompt),
+        Span::raw(gap),
+        Span::styled(state, tone),
+    ])
 }
 
 /// Grows whenever a turn does: also while its last reply is being written.
 fn weight(t: &Turn) -> usize {
-    t.entries.iter().map(|e| 1 + match e { Entry::User(s) | Entry::Assistant(s) | Entry::Tool(s) => s.len() }).sum()
+    t.entries
+        .iter()
+        .map(|e| {
+            1 + match e {
+                Entry::User(s) | Entry::Assistant(s) | Entry::Tool(s) => s.len(),
+            }
+        })
+        .sum()
 }
 
 /// The wrapped bodies: for each turn, the width, the weight and the steps
@@ -368,7 +447,9 @@ impl App {
 
     /// Whether the conversation of `id` is not shown at all.
     pub(crate) fn hidden(&self, id: u32) -> bool {
-        self.visible.as_ref().is_some_and(|v| !v.iter().any(|o| self.flows.together(*o, id)))
+        self.visible
+            .as_ref()
+            .is_some_and(|v| !v.iter().any(|o| self.flows.together(*o, id)))
     }
 
     /// Brings a hidden conversation in.
@@ -393,7 +474,9 @@ impl App {
     fn all_blocks(&self) -> Vec<Vec<Key>> {
         let mut all: BTreeMap<u32, Vec<Key>> = BTreeMap::new();
         for (id, turns) in self.turns.iter().filter(|(id, _)| self.chats.contains_key(id)) {
-            all.entry(self.flows.of(*id)).or_default().extend((0..turns.len()).map(|k| (*id, k)));
+            all.entry(self.flows.of(*id))
+                .or_default()
+                .extend((0..turns.len()).map(|k| (*id, k)));
         }
         let at = |k: &Key| self.turns[&k.0][k.1].at.as_str();
         let mut out: Vec<Vec<Key>> = all.into_values().filter(|b| !b.is_empty()).collect();
@@ -418,9 +501,16 @@ impl App {
     /// The conversation of `id` as one chat, for its folded line: the chat
     /// that takes the next line, doing what is most urgent in any.
     fn merged(&self, id: u32) -> Option<(u32, Chat)> {
-        let latest = Some(self.flows.latest(id)).filter(|l| self.chats.contains_key(l)).unwrap_or(id);
+        let latest = Some(self.flows.latest(id))
+            .filter(|l| self.chats.contains_key(l))
+            .unwrap_or(id);
         let mut out = self.chats.get(&latest)?.clone();
-        for c in self.chats.iter().filter(|(i, _)| self.flows.together(**i, id)).map(|(_, c)| c) {
+        for c in self
+            .chats
+            .iter()
+            .filter(|(i, _)| self.flows.together(**i, id))
+            .map(|(_, c)| c)
+        {
             out.auto |= c.auto;
             // A question an older one ended with was left behind.
             if midturn(c.doing.says().0) && urgency(c.doing.says().0) > urgency(out.doing.says().0) {
@@ -446,9 +536,13 @@ impl App {
 
     /// The chat whose heading's `✕` is there.
     pub(crate) fn cross(&self, x: u16, y: u16) -> Option<u32> {
-        let row = self.rows.get(self.top + usize::from(y)).filter(|_| usize::from(y) < self.height)?;
+        let row = self
+            .rows
+            .get(self.top + usize::from(y))
+            .filter(|_| usize::from(y) < self.height)?;
         let from = self.width.checked_sub(usize::from(CROSS_WIDTH))?;
-        (self.accordion && row.kind == Kind::Divider && (from..self.width).contains(&usize::from(x))).then_some(row.key.0)
+        (self.accordion && row.kind == Kind::Divider && (from..self.width).contains(&usize::from(x)))
+            .then_some(row.key.0)
     }
 
     /// The user wrote, or chose a chat: every other conversation folds.
@@ -463,7 +557,9 @@ impl App {
     pub(crate) fn neighbour(&self, id: Option<u32>, by: isize) -> Option<u32> {
         let mut blocks = self.all_blocks();
         blocks.sort_by_key(|b| !self.hidden(b[0].0));
-        let at = id.and_then(|id| blocks.iter().position(|b| self.flows.together(b[0].0, id))).unwrap_or(blocks.len());
+        let at = id
+            .and_then(|id| blocks.iter().position(|b| self.flows.together(b[0].0, id)))
+            .unwrap_or(blocks.len());
         let id = blocks.get(at.checked_add_signed(by)?)?[0].0;
         self.merged(id).map(|m| m.0)
     }
@@ -472,7 +568,9 @@ impl App {
     /// when something above it folds or grows.
     pub fn layout(&mut self, width: usize) {
         let anchor = self.rows.get(self.top).map(|r| r.key);
-        let into = anchor.map_or(0, |k| self.rows[..self.top].iter().rev().take_while(|r| r.key == k).count());
+        let into = anchor.map_or(0, |k| {
+            self.rows[..self.top].iter().rev().take_while(|r| r.key == k).count()
+        });
         let under = anchor.map_or(0, |k| self.rows[self.top..].iter().take_while(|r| r.key == k).count());
         let same_width = width == self.width;
         let blocks = self.blocks();
@@ -501,18 +599,35 @@ impl App {
                 let turns = &self.turns[&id];
                 let key = (id, turns.len() - 1);
                 if apart {
-                    rows.push(Row { key, kind: Kind::Body, text: Text::Own(Line::from("")) });
+                    rows.push(Row {
+                        key,
+                        kind: Kind::Body,
+                        text: Text::Own(Line::from("")),
+                    });
                 }
-                rows.push(Row { key, kind: Kind::Folded, text: Text::Own(folded(id, &chat, &turns[0].prompt, width)) });
+                rows.push(Row {
+                    key,
+                    kind: Kind::Folded,
+                    text: Text::Own(folded(id, &chat, &turns[0].prompt, width)),
+                });
                 apart = false;
                 continue;
             }
             apart = true;
-            let mut own = |kind, line| rows.push(Row { key, kind, text: Text::Own(line) });
+            let mut own = |kind, line| {
+                rows.push(Row {
+                    key,
+                    kind,
+                    text: Text::Own(line),
+                })
+            };
             own(Kind::Body, Line::from(""));
             if first {
                 let auto = self.merged(id).is_some_and(|(_, c)| c.auto);
-                own(Kind::Divider, divider(id, &Chat { auto, ..chat.clone() }, width, self.accordion));
+                own(
+                    Kind::Divider,
+                    divider(id, &Chat { auto, ..chat.clone() }, width, self.accordion),
+                );
                 own(Kind::Body, Line::from(""));
             }
             let live = !self.accordion && chat.doing == Doing::Running && k + 1 == turns.len() && Some(key) != last;
@@ -525,8 +640,17 @@ impl App {
                     Some(Entry::Tool(s)) => s,
                     None => "thinking",
                 };
-                let text: String = format!("● running: {now}").chars().take(width.saturating_sub(18)).collect();
-                own(Kind::Live, Line::from(vec![Span::raw(text).yellow(), Span::raw("  click to unfold").dark_gray()]));
+                let text: String = format!("● running: {now}")
+                    .chars()
+                    .take(width.saturating_sub(18))
+                    .collect();
+                own(
+                    Kind::Live,
+                    Line::from(vec![
+                        Span::raw(text).yellow(),
+                        Span::raw("  click to unfold").dark_gray(),
+                    ]),
+                );
                 continue;
             }
             let steps = match chat.doing {
@@ -544,18 +668,40 @@ impl App {
                     (lines, toggle)
                 }
             };
-            rows.extend((0..lines.len()).map(|i| Row { key, kind: if toggle == Some(i) { Kind::Steps } else { Kind::Body }, text: Text::Body(lines.clone(), i) }));
+            rows.extend((0..lines.len()).map(|i| Row {
+                key,
+                kind: if toggle == Some(i) { Kind::Steps } else { Kind::Body },
+                text: Text::Body(lines.clone(), i),
+            }));
             for asks in chat.asks.iter().filter(|_| k + 1 == turns.len()) {
-                let own = |line| Row { key, kind: Kind::Asks, text: Text::Own(line) };
+                let own = |line| Row {
+                    key,
+                    kind: Kind::Asks,
+                    text: Text::Own(line),
+                };
                 rows.push(own(Line::from("")));
-                rows.extend(wrap(asks, width).into_iter().enumerate().map(|(i, l)| own(if i == 0 { Line::from(l).red().bold() } else { Line::from(l) })));
+                rows.extend(wrap(asks, width).into_iter().enumerate().map(|(i, l)| {
+                    own(if i == 0 {
+                        Line::from(l).red().bold()
+                    } else {
+                        Line::from(l)
+                    })
+                }));
             }
             // Something is written above the end: it says so where it is.
             if self.accordion && chat.doing == Doing::Running && k + 1 == turns.len() && key != end {
-                rows.push(Row { key, kind: Kind::Body, text: Text::Own(Line::from("● still running").yellow()) });
+                rows.push(Row {
+                    key,
+                    kind: Kind::Body,
+                    text: Text::Own(Line::from("● still running").yellow()),
+                });
             }
             if live {
-                rows.push(Row { key, kind: Kind::Live, text: Text::Own(Line::from("● running  click to fold").yellow()) });
+                rows.push(Row {
+                    key,
+                    kind: Kind::Live,
+                    text: Text::Own(Line::from("● running  click to fold").yellow()),
+                });
             }
         }
         self.rows = rows;
@@ -563,7 +709,11 @@ impl App {
         if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| r.key == k)) {
             let len = self.rows[at..].iter().take_while(|r| Some(r.key) == anchor).count();
             // Its steps went: the answer, at its end, is what stays in place.
-            let into = if same_width && len < into + under { len.saturating_sub(under) } else { into };
+            let into = if same_width && len < into + under {
+                len.saturating_sub(under)
+            } else {
+                into
+            };
             self.top = at + into.min(len - 1);
         } else if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| self.flows.together(r.key.0, k.0))) {
             // Its conversation folded.
@@ -605,7 +755,11 @@ impl App {
 
     /// Whether the folded line of a conversation is there.
     pub(crate) fn folded_at(&self, y: u16) -> bool {
-        usize::from(y) < self.height && self.rows.get(self.top + usize::from(y)).is_some_and(|r| r.kind == Kind::Folded)
+        usize::from(y) < self.height
+            && self
+                .rows
+                .get(self.top + usize::from(y))
+                .is_some_and(|r| r.kind == Kind::Folded)
     }
 
     /// The chat to give the keyboard to, if the click was on its divider or
@@ -660,14 +814,19 @@ impl App {
         let [text, foot] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(f.area());
         self.draw_text(f, text);
         let below = self.below();
-        let more = if below > 0 { format!(" ↓ {below} more lines ") } else { String::new() };
+        let more = if below > 0 {
+            format!(" ↓ {below} more lines ")
+        } else {
+            String::new()
+        };
         let to = match self.target {
             Some(id) => format!("→ {id} · {}", self.chats.get(&id).map_or("", |c| c.title.as_str())),
             None => "→ new prompt".to_string(),
         };
         let room = usize::from(foot.width).saturating_sub(more.chars().count());
         let to: String = to.chars().take(room).collect();
-        let [left, right] = Layout::horizontal([Constraint::Min(0), Constraint::Length(more.chars().count() as u16)]).areas(foot);
+        let [left, right] =
+            Layout::horizontal([Constraint::Min(0), Constraint::Length(more.chars().count() as u16)]).areas(foot);
         f.render_widget(Paragraph::new(to).style(Style::default().cyan().bold()), left);
         f.render_widget(Paragraph::new(more).yellow(), right);
     }
@@ -704,8 +863,18 @@ impl App {
             let start = self.rows.iter().position(|r| r.key == key).unwrap_or(at);
             self.top = start.max((at + 1).saturating_sub(self.height));
         }
-        self.top = if self.follow { self.end() } else { self.top.min(self.end()) };
-        let shown: Vec<Line> = self.rows.iter().skip(self.top).take(self.height).map(Row::line).collect();
+        self.top = if self.follow {
+            self.end()
+        } else {
+            self.top.min(self.end())
+        };
+        let shown: Vec<Line> = self
+            .rows
+            .iter()
+            .skip(self.top)
+            .take(self.height)
+            .map(Row::line)
+            .collect();
         f.render_widget(Paragraph::new(shown), text);
     }
 
@@ -718,7 +887,9 @@ impl App {
         self.bar = bar;
         if self.end() > 0 {
             // ratatui counts the places the top can have, not the rows.
-            let mut state = ScrollbarState::new(self.end() + 1).position(self.top).viewport_content_length(self.height);
+            let mut state = ScrollbarState::new(self.end() + 1)
+                .position(self.top)
+                .viewport_content_length(self.height);
             let look = Scrollbar::new(ScrollbarOrientation::VerticalRight)
                 .begin_symbol(None)
                 .end_symbol(None)
@@ -802,7 +973,11 @@ impl Reader {
         }
         let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
         let claude = n.meta.harness.as_deref() == Some("claude");
-        let entries = if self.commands && claude { thread::claude_entries(&text, true) } else { thread::timed(n, &text) };
+        let entries = if self.commands && claude {
+            thread::claude_entries(&text, true)
+        } else {
+            thread::timed(n, &text)
+        };
         let turns = Rc::new(turns(n, entries));
         self.seen.insert(n.id, (stamp.0, stamp.1, turns.clone()));
         turns
@@ -812,18 +987,40 @@ impl Reader {
     fn load(&mut self, ctx: &Ctx, app: &mut App) -> Result<()> {
         let panes = ctx.tmux.panes()?;
         let main = ctx.tmux.workspace()?.map(|w| w.main);
-        app.target = panes.iter().find(|p| Some(&p.id) == main.as_ref()).and_then(|p| p.nitty);
+        app.target = panes
+            .iter()
+            .find(|p| Some(&p.id) == main.as_ref())
+            .and_then(|p| p.nitty);
         let all = ctx.store.all()?;
         // Read only: the sidebar puts new chats in their topic.
         let topics = Topics::load(&ctx.store).unwrap_or_default();
         let flows = Flows::new(all.iter().filter(|n| n.meta.state != State::Proposed));
         let (mut chats, mut turns) = (BTreeMap::new(), BTreeMap::new());
         for n in all.iter().filter(|n| n.meta.state != State::Proposed) {
-            let live = panes.iter().any(|p| p.nitty == Some(n.id) && p.state == "running" && !p.dead);
-            chats.insert(n.id, Chat::of(n, &all, &topics, if live && !n.file(WAITING).exists() { Doing::Running } else { Doing::Ended }));
+            let live = panes
+                .iter()
+                .any(|p| p.nitty == Some(n.id) && p.state == "running" && !p.dead);
+            chats.insert(
+                n.id,
+                Chat::of(
+                    n,
+                    &all,
+                    &topics,
+                    if live && !n.file(WAITING).exists() {
+                        Doing::Running
+                    } else {
+                        Doing::Ended
+                    },
+                ),
+            );
             turns.insert(n.id, self.turns(&ctx.store, n));
         }
-        let same = chats == app.chats && flows == app.flows && turns.len() == app.turns.len() && turns.iter().all(|(id, t)| app.turns.get(id).is_some_and(|o| Rc::ptr_eq(o, t)));
+        let same = chats == app.chats
+            && flows == app.flows
+            && turns.len() == app.turns.len()
+            && turns
+                .iter()
+                .all(|(id, t)| app.turns.get(id).is_some_and(|o| Rc::ptr_eq(o, t)));
         if !same {
             app.chats = chats;
             app.flows = flows;
@@ -864,16 +1061,31 @@ fn to_main(ctx: &Ctx, then: impl Fn(&str) -> Result<()>) -> Result<()> {
 
 pub fn run(ctx: &Ctx) -> Result<()> {
     let mut terminal = ratatui::init();
-    let _ = execute!(std::io::stdout(), event::EnableMouseCapture, event::EnableBracketedPaste);
+    let _ = execute!(
+        std::io::stdout(),
+        event::EnableMouseCapture,
+        event::EnableBracketedPaste
+    );
     let result = event_loop(ctx, &mut terminal);
-    let _ = execute!(std::io::stdout(), event::DisableMouseCapture, event::DisableBracketedPaste);
+    let _ = execute!(
+        std::io::stdout(),
+        event::DisableMouseCapture,
+        event::DisableBracketedPaste
+    );
     ratatui::restore();
     result
 }
 
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
-    let selected = || std::fs::read_to_string(selected_path(&ctx.store)).ok().and_then(|s| s.trim().parse::<u32>().ok());
-    let mut app = App { follow: true, ..App::default() };
+    let selected = || {
+        std::fs::read_to_string(selected_path(&ctx.store))
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+    };
+    let mut app = App {
+        follow: true,
+        ..App::default()
+    };
     let mut reader = Reader::default();
     let mut at = selected();
     let mut loaded: Option<Instant> = None;
@@ -931,40 +1143,88 @@ mod tests {
 
     /// `at` is before any real time, so that opening a chat now is later.
     fn turn(at: &str, prompt: &str, reply: &str) -> Turn {
-        Turn { at: format!("1{at}"), prompt: prompt.into(), entries: vec![Entry::Assistant(reply.into())] }
+        Turn {
+            at: format!("1{at}"),
+            prompt: prompt.into(),
+            entries: vec![Entry::Assistant(reply.into())],
+        }
     }
 
     fn chat(title: &str, running: bool) -> Chat {
-        Chat { title: title.into(), parent: None, topic: Some("n8s".into()), doing: if running { Doing::Running } else { Doing::Waiting }, asks: Vec::new(), auto: false }
+        Chat {
+            title: title.into(),
+            parent: None,
+            topic: Some("n8s".into()),
+            doing: if running { Doing::Running } else { Doing::Waiting },
+            asks: Vec::new(),
+            auto: false,
+        }
     }
 
     fn app(turns: Vec<(u32, Vec<Turn>)>, running: &[u32]) -> App {
-        let chats = turns.iter().map(|(id, _)| (*id, chat(&format!("chat {id}"), running.contains(id)))).collect();
-        App { turns: turns.into_iter().map(|(id, t)| (id, Rc::new(t))).collect(), chats, follow: true, ..App::default() }
+        let chats = turns
+            .iter()
+            .map(|(id, _)| (*id, chat(&format!("chat {id}"), running.contains(id))))
+            .collect();
+        App {
+            turns: turns.into_iter().map(|(id, t)| (id, Rc::new(t))).collect(),
+            chats,
+            follow: true,
+            ..App::default()
+        }
     }
 
     fn text(app: &App) -> Vec<String> {
-        app.rows.iter().map(|r| r.line().to_string()).filter(|l| !l.is_empty()).collect()
+        app.rows
+            .iter()
+            .map(|r| r.line().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
     }
 
     #[test]
     fn each_chat_is_one_block_placed_by_its_last_line() {
-        let mut a = app(vec![(1, vec![turn("T1", "a", "A"), turn("T2", "b", "B")]), (2, vec![turn("T3", "c", "C")])], &[]);
+        let mut a = app(
+            vec![
+                (1, vec![turn("T1", "a", "A"), turn("T2", "b", "B")]),
+                (2, vec![turn("T3", "c", "C")]),
+            ],
+            &[],
+        );
         a.layout(44);
         let t = text(&a);
         assert!(t[0].starts_with("── 1 · new chat · # n8s · chat 1 ──"), "{t:?}");
         assert_eq!(t[1..5], ["› a", "A", "› b", "B"]);
         assert!(t[5].starts_with("── 2 · new chat"), "{t:?}");
         assert_eq!(t[6..], ["› c", "C"]);
-        assert!(a.rows.iter().filter(|r| r.kind == Kind::Divider).all(|r| r.line().width() == 44));
+        assert!(
+            a.rows
+                .iter()
+                .filter(|r| r.kind == Kind::Divider)
+                .all(|r| r.line().width() == 44)
+        );
         // Writing in chat 1 moves it, whole, to the bottom.
-        a.turns.insert(1, Rc::new(vec![turn("T1", "a", "A"), turn("T2", "b", "B"), turn("T4", "d", "D")]));
+        a.turns.insert(
+            1,
+            Rc::new(vec![turn("T1", "a", "A"), turn("T2", "b", "B"), turn("T4", "d", "D")]),
+        );
         a.layout(44);
         let t = text(&a);
         assert!(t[0].starts_with("── 2 ·") && t[3].starts_with("── 1 ·"), "{t:?}");
         assert_eq!(t[4..], ["› a", "A", "› b", "B", "› d", "D"]);
-        assert_eq!((a.neighbour(Some(1), -1), a.neighbour(Some(1), 1), a.neighbour(Some(2), -1)), (Some(2), None, None));
-        assert_eq!((a.neighbour(None, -1), a.neighbour(None, 1)), (Some(1), None), "from a new prompt");
+        assert_eq!(
+            (
+                a.neighbour(Some(1), -1),
+                a.neighbour(Some(1), 1),
+                a.neighbour(Some(2), -1)
+            ),
+            (Some(2), None, None)
+        );
+        assert_eq!(
+            (a.neighbour(None, -1), a.neighbour(None, 1)),
+            (Some(1), None),
+            "from a new prompt"
+        );
     }
 
     #[test]
@@ -978,8 +1238,15 @@ mod tests {
         // An older one was chosen: the hidden ones are above it.
         a.bring(2);
         a.layout(40);
-        assert!(text(&a).len() == 1 && text(&a)[0].contains("2 · p2") && !a.all_hidden(), "{:?}", text(&a));
-        assert_eq!((a.neighbour(None, -1), a.neighbour(Some(2), -1), a.neighbour(Some(2), 1)), (Some(2), Some(4), None));
+        assert!(
+            text(&a).len() == 1 && text(&a)[0].contains("2 · p2") && !a.all_hidden(),
+            "{:?}",
+            text(&a)
+        );
+        assert_eq!(
+            (a.neighbour(None, -1), a.neighbour(Some(2), -1), a.neighbour(Some(2), 1)),
+            (Some(2), Some(4), None)
+        );
         a.bring(4);
         assert_eq!((a.neighbour(Some(4), -1), a.neighbour(Some(2), -1)), (Some(2), Some(3)));
     }
@@ -990,18 +1257,43 @@ mod tests {
         a.visible = Some([2].into());
         a.layout(44);
         let t = text(&a);
-        assert!(t[0].starts_with("── 1 ·") && t[1..] == ["› one", "ONE", "› two", "TWO", "› one again", "AGAIN", "› three", "THREE"], "{t:?}");
+        assert!(
+            t[0].starts_with("── 1 ·")
+                && t[1..]
+                    == [
+                        "› one",
+                        "ONE",
+                        "› two",
+                        "TWO",
+                        "› one again",
+                        "AGAIN",
+                        "› three",
+                        "THREE"
+                    ],
+            "{t:?}"
+        );
         assert!(a.hidden(9) && !a.hidden(3));
     }
 
     fn accordion(turns: Vec<(u32, Vec<Turn>)>, open: &[u32]) -> App {
-        App { accordion: true, open: open.iter().copied().collect(), ..app(turns, &[1]) }
+        App {
+            accordion: true,
+            open: open.iter().copied().collect(),
+            ..app(turns, &[1])
+        }
     }
 
     #[test]
     fn a_folded_chat_is_one_line_that_a_click_opens_at_the_bottom() {
         let long = "many words\nof a prompt that goes on and on";
-        let mut a = accordion(vec![(1, vec![turn("T1", long, "A"), turn("T2", "b", "B")]), (2, vec![turn("T3", "c", "C")]), (3, vec![turn("T4", "d", "D")])], &[3]);
+        let mut a = accordion(
+            vec![
+                (1, vec![turn("T1", long, "A"), turn("T2", "b", "B")]),
+                (2, vec![turn("T3", "c", "C")]),
+                (3, vec![turn("T4", "d", "D")]),
+            ],
+            &[3],
+        );
         a.chats.get_mut(&2).unwrap().doing = Doing::Asks;
         a.layout(40);
         a.height = 20;
@@ -1016,10 +1308,20 @@ mod tests {
         assert_eq!((a.rows[3].kind, a.rows[3].key.0, a.follow), (Kind::Divider, 2, true));
         assert!(text(&a).contains(&"C".to_string()) && !text(&a).contains(&"D".to_string()));
         // The heading ends with its ✕, in columns 37 to 39.
-        assert!(a.rows[3].line().to_string().ends_with("─ ✕ ") && a.rows[3].line().width() == 40, "{}", a.rows[3].line());
-        assert_eq!([(36, 3), (37, 3), (39, 3), (40, 3), (38, 0), (38, 4)].map(|(x, y)| a.cross(x, y)), [None, Some(2), Some(2), None, None, None]);
+        assert!(
+            a.rows[3].line().to_string().ends_with("─ ✕ ") && a.rows[3].line().width() == 40,
+            "{}",
+            a.rows[3].line()
+        );
+        assert_eq!(
+            [(36, 3), (37, 3), (39, 3), (40, 3), (38, 0), (38, 4)].map(|(x, y)| a.cross(x, y)),
+            [None, Some(2), Some(2), None, None, None]
+        );
         a.fold(2);
-        assert_eq!((a.rows[2].kind, a.rows[2].key.0, a.cross(38, 2)), (Kind::Folded, 2, None));
+        assert_eq!(
+            (a.rows[2].kind, a.rows[2].key.0, a.cross(38, 2)),
+            (Kind::Folded, 2, None)
+        );
         a.unfold(2);
         // The user writes in 2: the others fold.
         a.fold_all_but(Some(2));
@@ -1027,25 +1329,44 @@ mod tests {
         assert!(t.contains(&"C".to_string()) && !t.contains(&"D".to_string()), "{t:?}");
         assert!(t[1].starts_with("◆ 3 · d"), "{t:?}");
         a.go_to(1);
-        assert!(text(&a).contains(&"of a prompt that goes on and on".to_string()) || text(&a).iter().any(|l| l.contains("goes on")), "open, the whole prompt");
+        assert!(
+            text(&a).contains(&"of a prompt that goes on and on".to_string())
+                || text(&a).iter().any(|l| l.contains("goes on")),
+            "open, the whole prompt"
+        );
     }
 
     #[test]
     fn a_clicked_heading_stays_under_the_mouse_when_one_above_folds() {
         let long = "x\n".repeat(50);
-        let mut a = accordion(vec![(1, vec![turn("T1", "a", &long)]), (2, vec![turn("T2", "b", &long)]), (3, vec![turn("T3", "c", &long)])], &[1, 2]);
+        let mut a = accordion(
+            vec![
+                (1, vec![turn("T1", "a", &long)]),
+                (2, vec![turn("T2", "b", &long)]),
+                (3, vec![turn("T3", "c", &long)]),
+            ],
+            &[1, 2],
+        );
         a.layout(40);
         a.height = 10;
         let at = |a: &App, id, kind| a.rows.iter().position(|r| r.key.0 == id && r.kind == kind).unwrap();
         a.top = at(&a, 2, Kind::Divider) - 1;
         assert_eq!(a.click(1), Some(2));
         assert_eq!((a.open.clone(), at(&a, 2, Kind::Divider) - a.top), ([2].into(), 1));
-        assert!(a.opened.is_empty() && text(&a).last().unwrap().starts_with("◆ 3"), "it was open: it does not move");
+        assert!(
+            a.opened.is_empty() && text(&a).last().unwrap().starts_with("◆ 3"),
+            "it was open: it does not move"
+        );
     }
 
     #[test]
     fn conversations_stand_by_when_they_were_last_opened() {
-        let mut a = accordion((1..=4).map(|id| (id, vec![turn(&format!("T{id}"), "p", "r")])).collect(), &[]);
+        let mut a = accordion(
+            (1..=4)
+                .map(|id| (id, vec![turn(&format!("T{id}"), "p", "r")]))
+                .collect(),
+            &[],
+        );
         let order = |a: &App| a.blocks().iter().map(|b| b[0].0).collect::<Vec<_>>();
         assert_eq!(order(&a), [1, 2, 3, 4], "no saved time: by the last line");
         // As read from the store: opened, or written in before it was opened.
@@ -1055,7 +1376,8 @@ mod tests {
         // What runs or replies does not move, nor does a line that waited its
         // turn in the background.
         a.chats.get_mut(&3).unwrap().doing = Doing::Asks;
-        a.turns.insert(3, Rc::new(vec![turn("T3", "p", "r"), turn("T9", "waited", "r")]));
+        a.turns
+            .insert(3, Rc::new(vec![turn("T3", "p", "r"), turn("T9", "waited", "r")]));
         a.follow = false;
         a.layout(40);
         assert_eq!((order(&a), a.follow), (vec![2, 3, 4, 1], false));
@@ -1074,7 +1396,13 @@ mod tests {
 
     #[test]
     fn going_to_a_chat_shows_its_end_with_all_it_asks() {
-        let mut a = accordion(vec![(1, vec![turn("T1", "a", &"x\n".repeat(50))]), (2, vec![turn("T2", "b", &"y\n".repeat(50))])], &[2]);
+        let mut a = accordion(
+            vec![
+                (1, vec![turn("T1", "a", &"x\n".repeat(50))]),
+                (2, vec![turn("T2", "b", &"y\n".repeat(50))]),
+            ],
+            &[2],
+        );
         let chat = a.chats.get_mut(&1).unwrap();
         (chat.doing, chat.auto) = (Doing::Asks, true);
         chat.asks = vec!["! waits for your answer: Tea?\n  1  Tea".into()];
@@ -1083,14 +1411,30 @@ mod tests {
         let mut draw = |a: &mut App| {
             term.draw(|f| a.draw_with_bar(f, f.area())).unwrap();
             let b = term.backend().buffer();
-            (0..10).map(|y| (0..59).map(|x| b[(x, y)].symbol()).collect::<String>().trim_end().to_string()).collect::<Vec<_>>()
+            (0..10)
+                .map(|y| {
+                    (0..59)
+                        .map(|x| b[(x, y)].symbol())
+                        .collect::<String>()
+                        .trim_end()
+                        .to_string()
+                })
+                .collect::<Vec<_>>()
         };
         draw(&mut a);
-        assert!(text(&a)[0].starts_with("! 1 · a") && text(&a)[0].ends_with("waits for your answer · auto-yes"), "{:?}", text(&a)[0]);
+        assert!(
+            text(&a)[0].starts_with("! 1 · a") && text(&a)[0].ends_with("waits for your answer · auto-yes"),
+            "{:?}",
+            text(&a)[0]
+        );
         a.go_to(1);
         let s = draw(&mut a);
         assert_eq!(s[7..], ["", "! waits for your answer: Tea?", "  1  Tea"], "{s:?}");
-        assert_eq!((a.click(9), a.click(3)), (Some(1), None), "a click on it aims the input");
+        assert_eq!(
+            (a.click(9), a.click(3)),
+            (Some(1), None),
+            "a click on it aims the input"
+        );
         assert!(text(&a)[0].contains(" · auto-yes · chat 1 ─"));
         // It stays where the user scrolls to.
         a.scroll(-3);
@@ -1114,7 +1458,12 @@ mod tests {
             (9, vec![turn("T2b", "other", "OTHER")]),
         ];
         let flows = Flows::new(&store.all().unwrap());
-        App { accordion, open: open.iter().copied().collect(), flows, ..app(turns, running) }
+        App {
+            accordion,
+            open: open.iter().copied().collect(),
+            flows,
+            ..app(turns, running)
+        }
     }
 
     #[test]
@@ -1123,15 +1472,36 @@ mod tests {
         a.layout(44);
         a.height = 40;
         let t = text(&a);
-        assert!(t[0].starts_with("── 9 · new chat") && t[3].starts_with("── 1 · new chat"), "{t:?}");
-        assert_eq!(t[4..], ["› one", "ONE", "› two", "TWO", "› one again", "AGAIN", "› three", "THREE"]);
+        assert!(
+            t[0].starts_with("── 9 · new chat") && t[3].starts_with("── 1 · new chat"),
+            "{t:?}"
+        );
+        assert_eq!(
+            t[4..],
+            [
+                "› one",
+                "ONE",
+                "› two",
+                "TWO",
+                "› one again",
+                "AGAIN",
+                "› three",
+                "THREE"
+            ]
+        );
         // Any of its chats stands for it.
-        assert_eq!((a.neighbour(Some(2), -1), a.neighbour(Some(9), 1), a.neighbour(None, -1)), (Some(9), Some(3), Some(3)));
+        assert_eq!(
+            (a.neighbour(Some(2), -1), a.neighbour(Some(9), 1), a.neighbour(None, -1)),
+            (Some(9), Some(3), Some(3))
+        );
         let heading = a.rows.iter().rposition(|r| r.kind == Kind::Divider).unwrap() as u16;
         assert_eq!((a.cross(42, heading), a.click(heading)), (Some(1), Some(3)));
         assert_eq!(a.open, [1].into(), "the other conversation folds");
         a.fold(2);
-        assert_eq!(text(&a).last().unwrap().trim_end(), "◆ 3 · three                  waiting for you");
+        assert_eq!(
+            text(&a).last().unwrap().trim_end(),
+            "◆ 3 · three                  waiting for you"
+        );
         a.fold_all_but(Some(1));
         assert_eq!(a.open, [1].into());
         a.go_to(2);
@@ -1153,7 +1523,10 @@ mod tests {
         assert_eq!(a.rows[at].key.0, 3);
         a.top = at - 1;
         assert_eq!((a.click(1), a.open.clone(), a.follow), (Some(3), [1].into(), true));
-        assert_eq!((a.rows[0].kind, a.rows[0].key.0, a.last_chat()), (Kind::Folded, 9, Some(3)));
+        assert_eq!(
+            (a.rows[0].kind, a.rows[0].key.0, a.last_chat()),
+            (Kind::Folded, 9, Some(3))
+        );
     }
 
     #[test]
@@ -1173,7 +1546,10 @@ mod tests {
 
     #[test]
     fn a_prompt_is_cut_by_columns() {
-        assert_eq!((cut("a  b\nc", 5), cut("abcdef", 5), cut("abc", 0)), ("a b c".into(), "abcd…".into(), String::new()));
+        assert_eq!(
+            (cut("a  b\nc", 5), cut("abcdef", 5), cut("abc", 0)),
+            ("a b c".into(), "abcd…".into(), String::new())
+        );
         assert_eq!(cut("日本語", 5), "日本…");
         assert_eq!(cut("日本語", 4), "日…");
         let f = folded(7, &chat("t", true), &"日本語".repeat(20), 30);
@@ -1220,9 +1596,19 @@ mod tests {
 
     #[test]
     fn a_running_chat_above_the_last_folds_to_a_live_line() {
-        let mut a = app(vec![(1, vec![turn("T1", "a", "long\nstory")]), (2, vec![turn("T2", "b", "B")])], &[1, 2]);
+        let mut a = app(
+            vec![
+                (1, vec![turn("T1", "a", "long\nstory")]),
+                (2, vec![turn("T2", "b", "B")]),
+            ],
+            &[1, 2],
+        );
         a.layout(40);
-        assert!(text(&a).contains(&"● running: story  click to unfold".to_string()), "{:?}", text(&a));
+        assert!(
+            text(&a).contains(&"● running: story  click to unfold".to_string()),
+            "{:?}",
+            text(&a)
+        );
         assert!(!text(&a).contains(&"long".to_string()));
         assert!(text(&a).contains(&"B".to_string()), "the last one is shown in full");
         a.height = 20;
@@ -1236,7 +1622,13 @@ mod tests {
     #[test]
     fn the_screen_stays_while_reading_and_follows_a_new_turn() {
         let long = |n: usize| "x\n".repeat(n);
-        let mut a = app(vec![(1, vec![turn("T1", "a", &long(20))]), (2, vec![turn("T2", "b", &long(20))])], &[]);
+        let mut a = app(
+            vec![
+                (1, vec![turn("T1", "a", &long(20))]),
+                (2, vec![turn("T2", "b", &long(20))]),
+            ],
+            &[],
+        );
         let mut term = Terminal::new(TestBackend::new(40, 11)).unwrap();
         term.draw(|f| a.draw(f)).unwrap();
         assert_eq!(a.top, a.rows.len() - 10);
@@ -1248,11 +1640,18 @@ mod tests {
         // Chat 1 grows above: the same line stays at the top.
         a.scroll(-2);
         let (key, line) = (a.rows[a.top].key, a.rows.len() - a.top);
-        a.turns.insert(1, Rc::new(vec![Turn { entries: vec![Entry::Assistant(long(20)), Entry::Assistant(long(9))], ..turn("T1", "a", "") }]));
+        a.turns.insert(
+            1,
+            Rc::new(vec![Turn {
+                entries: vec![Entry::Assistant(long(20)), Entry::Assistant(long(9))],
+                ..turn("T1", "a", "")
+            }]),
+        );
         a.layout(40);
         assert_eq!((a.rows[a.top].key, a.rows.len() - a.top, a.follow), (key, line, false));
         // The user writes: to the end.
-        a.turns.insert(1, Rc::new(vec![turn("T1", "a", "A"), turn("T3", "c", "C")]));
+        a.turns
+            .insert(1, Rc::new(vec![turn("T1", "a", "A"), turn("T3", "c", "C")]));
         a.layout(40);
         assert!(a.follow);
     }
@@ -1261,24 +1660,51 @@ mod tests {
     fn a_prompt_is_what_the_user_wrote() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
-        let n = store.create(None, "t", "New subject, from nitty 1 \"x\".\nParent: /p\n\nthe line").unwrap();
+        let n = store
+            .create(None, "t", "New subject, from nitty 1 \"x\".\nParent: /p\n\nthe line")
+            .unwrap();
         let user = |t: &str| ("T".to_string(), Entry::User(t.to_string()));
         let first = format!("{}\n\nand more", store.first_message(&n));
-        let t = turns(&n, vec![user(&first), user(&format!("{CLOSING_PREFIX} x")), user("go on\n\n[n8s notice] `AGENTS.md` changed")]);
-        assert_eq!(t.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(), ["the line\n\nand more", "go on"]);
+        let t = turns(
+            &n,
+            vec![
+                user(&first),
+                user(&format!("{CLOSING_PREFIX} x")),
+                user("go on\n\n[n8s notice] `AGENTS.md` changed"),
+            ],
+        );
+        assert_eq!(
+            t.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
+            ["the line\n\nand more", "go on"]
+        );
         assert_eq!(t[0].entries, [Entry::Tool("n8s asked for the return".into())]);
         assert_eq!(turns(&n, Vec::new())[0].prompt, "the line");
-        let on = store.create_from(None, "u", "New subject, from nitty 1 \"t\".\nParent: /p\n\nthe line", Some(1)).unwrap();
+        let on = store
+            .create_from(
+                None,
+                "u",
+                "New subject, from nitty 1 \"t\".\nParent: /p\n\nthe line",
+                Some(1),
+            )
+            .unwrap();
         let first = store.first_message(&on);
         assert!(first.contains("  > the line\n"), "{first}");
-        assert_eq!(clean(&on, &format!("{first}\n\nand more")), "the line\n\nand more", "what was written before is not shown");
+        assert_eq!(
+            clean(&on, &format!("{first}\n\nand more")),
+            "the line\n\nand more",
+            "what was written before is not shown"
+        );
         let same = store.create(None, "short", "short").unwrap();
         assert_eq!(clean(&same, &store.first_message(&same)), "short");
     }
 
     #[test]
     fn many_tool_calls_fold_to_a_count() {
-        let tools = |n: usize| Turn { at: String::new(), prompt: "p".into(), entries: (1..=n).map(|i| Entry::Tool(format!("t{i}"))).collect() };
+        let tools = |n: usize| Turn {
+            at: String::new(),
+            prompt: "p".into(),
+            entries: (1..=n).map(|i| Entry::Tool(format!("t{i}"))).collect(),
+        };
         assert_eq!(body(&tools(3), 40, Steps::Live).0.len(), 5);
         let many: Vec<String> = body(&tools(9), 40, Steps::Live).0.iter().map(Line::to_string).collect();
         assert_eq!(many, ["› p", "", "⚙ 9 tool calls, the last one:", "⚙ t9"]);
@@ -1292,7 +1718,11 @@ mod tests {
             Entry::Tool("Read: a".into()),
             Entry::Assistant("The\nanswer.".into()),
         ];
-        Turn { at: at.into(), prompt: prompt.into(), entries }
+        Turn {
+            at: at.into(),
+            prompt: prompt.into(),
+            entries,
+        }
     }
 
     #[test]
@@ -1321,8 +1751,20 @@ mod tests {
     fn only_steps_to_an_answer_hide() {
         let (say, tool) = (|s: &str| Entry::Assistant(s.into()), |s: &str| Entry::Tool(s.into()));
         assert_eq!(steps(&[say("a"), tool("t"), tool("interrupted")]), [false; 3]);
-        assert_eq!(steps(&[say("1. one\n2. two"), tool("t"), say("Recorded.")]), [false, true, false]);
-        assert_eq!(steps(&[tool("t"), say("Yes."), tool("n8s asked for the return"), tool("t"), say("ret")]), [true, false, true, true, false]);
+        assert_eq!(
+            steps(&[say("1. one\n2. two"), tool("t"), say("Recorded.")]),
+            [false, true, false]
+        );
+        assert_eq!(
+            steps(&[
+                tool("t"),
+                say("Yes."),
+                tool("n8s asked for the return"),
+                tool("t"),
+                say("ret")
+            ]),
+            [true, false, true, true, false]
+        );
         assert_eq!(steps(&[]), [false; 0]);
     }
 

@@ -73,7 +73,10 @@ pub fn of_task(root: &Path, task: &str) -> (String, String) {
         rest.push(line);
     }
     let known = |k: &&str| *k == TALK || root.join(file(k)).is_file();
-    (asked.filter(known).unwrap_or(TASK).to_string(), rest.join("\n").trim().to_string())
+    (
+        asked.filter(known).unwrap_or(TASK).to_string(),
+        rest.join("\n").trim().to_string(),
+    )
 }
 
 /// The name in a line `Kind: <name>`, which may be marked up.
@@ -119,7 +122,10 @@ mod tests {
         // Not a plain name: no kind, and the line is part of the task.
         assert_eq!(of("Build x\nKind: ../out"), is(TASK, "Build x\nKind: ../out"));
         assert_eq!(of("Build x\nKind: docs or so"), is(TASK, "Build x\nKind: docs or so"));
-        assert_eq!(of("Build x\n```\nKind: docs\n```"), is(TASK, "Build x\n```\nKind: docs\n```"));
+        assert_eq!(
+            of("Build x\n```\nKind: docs\n```"),
+            is(TASK, "Build x\n```\nKind: docs\n```")
+        );
     }
 
     #[test]
@@ -129,16 +135,28 @@ mod tests {
         assert_eq!(instructions("docs", false), task);
         for (kind, off) in [(TALK, talk), (TASK, task)] {
             assert!(!off.contains("feedback.md"));
-            assert_eq!(instructions(kind, true), format!("{off}\n{}", include_str!("protocol-feedback.md")));
+            assert_eq!(
+                instructions(kind, true),
+                format!("{off}\n{}", include_str!("protocol-feedback.md"))
+            );
         }
         assert!(talk.starts_with(include_str!("protocol.md")) && task.starts_with(include_str!("protocol.md")));
         assert_eq!(files(TALK), [PathBuf::from("nanonities/kinds/talk.md")]);
         assert_eq!(files(TASK), [PathBuf::from("nanonities/kinds/task.md")]);
-        assert_eq!(files("docs"), [PathBuf::from("nanonities/kinds/task.md"), PathBuf::from("nanonities/kinds/docs.md")]);
+        assert_eq!(
+            files("docs"),
+            [
+                PathBuf::from("nanonities/kinds/task.md"),
+                PathBuf::from("nanonities/kinds/docs.md")
+            ]
+        );
     }
 
     #[test]
     fn headings_have_their_lines_and_code_has_none() {
-        assert_eq!(headings("# A\n\ntext\n```\n# no\n```\n#no\n### B \n"), [(1, "# A"), (8, "### B")]);
+        assert_eq!(
+            headings("# A\n\ntext\n```\n# no\n```\n#no\n### B \n"),
+            [(1, "# A"), (8, "### B")]
+        );
     }
 }
