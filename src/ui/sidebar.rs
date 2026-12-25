@@ -2,7 +2,7 @@
 //!
 //! The conversations (`flow.rs`), the one the user wrote in last on top, each
 //! with its state on a second line: first those that work, ask or did not
-//! start, then the finished, stopped and closed ones. Activity moves nothing: it only changes the
+//! start, then what finished, then the stopped and closed ones. Activity moves nothing: it only changes the
 //! mark and the second line. It
 //! rereads the store and tmux every second and holds no state of its own
 //! beyond the cursor, whether it has the keyboard and an input being typed.
@@ -12,15 +12,15 @@
 
 use crate::app::create;
 use crate::app::ctx::Ctx;
+use crate::app::finished::Finished;
 use crate::app::headless::CONFIRM;
 use crate::app::home_pane::{self, Told};
 use crate::app::monitor::{Reading, Sampler};
 use crate::app::net::Watched;
-use crate::app::rows::{Item, gather};
+use crate::app::rows::{Item, gather, heads, speaks};
 use crate::app::run;
 use crate::app::submit;
 use crate::app::target;
-use crate::domain::activity::{midturn, urgency};
 use crate::domain::nitty::State;
 use crate::domain::search::{self, Doc, Field, Hit};
 use crate::domain::text::{self, cut};
@@ -51,31 +51,16 @@ const FRAME: Duration = Duration::from_millis(100);
 const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
 const TURN: usize = 4;
 
-/// The chat whose state stands for the whole conversation of `r`, its latest
-/// one: the most urgent, else `r`. An older one counts only in the middle of
-/// a turn: a question its last turn ended with was left behind.
-fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
-    rows.iter()
-        .filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark())))
-        .max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote))
-        .unwrap_or(r)
-}
-
-/// The rows of "Recent chats" and of "Closed chats", the newest line on top: of
-/// each conversation the chat the user wrote in last. The state its row shows
-/// decides the section (`Item::current`).
+/// The rows of "Recent chats" and of "Closed chats", the newest line on top;
+/// what finished and stays (`finished.rs`) ends the first, the last to finish
+/// at the bottom. The state a row shows decides its section (`Item::current`).
 fn sections(rows: &[Item]) -> [Vec<usize>; 2] {
-    let when = |k: usize| (rows[k].wrote, rows[k].id);
-    let mut heads: BTreeMap<u32, usize> = BTreeMap::new();
-    for (k, row) in rows.iter().enumerate() {
-        let head = heads.entry(row.flow).or_insert(k);
-        if when(k) > when(*head) {
-            *head = k;
-        }
-    }
-    let mut heads: Vec<usize> = heads.into_values().collect();
-    heads.sort_by_key(|k| std::cmp::Reverse(when(*k)));
-    let (live, done) = heads.into_iter().partition(|k| speaks(rows, &rows[*k]).current());
+    let (mut live, done): (Vec<usize>, _) = heads(rows).into_iter().partition(|k| speaks(rows, &rows[*k]).current());
+    // Stable: what did not finish keeps its order, before the rest.
+    live.sort_by_key(|k| {
+        let s = speaks(rows, &rows[*k]);
+        s.finished().then_some((s.kept, s.id))
+    });
     [live, done]
 }
 
@@ -1170,6 +1155,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         app.budget = (s.budget_warn, s.budget_cut);
     }
     let mut idle = crate::app::idle::Idle::default();
+    let mut finished: Option<Finished> = None;
     let mut memory = crate::app::idle::Memory::default();
     let mut rows = Vec::new();
     let mut loaded: Option<Instant> = None;
@@ -1191,9 +1177,17 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
         if loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
+            let mut gathered = false;
             match gather(ctx) {
-                Ok(r) => rows = r,
+                Ok(r) => (rows, gathered) = (r, true),
                 Err(e) => app.status = format!("{e:#}"),
+            }
+            if let (Ok(s), true) = (&settings, gathered) {
+                let kept = finished.get_or_insert_with(|| Finished::load(&ctx.store, &rows));
+                let now = crate::domain::clock::seconds();
+                if let Err(e) = kept.tick(&ctx.store, &mut rows, ctx.tmux.last_key(), s.finished, now) {
+                    app.status = format!("{e:#}");
+                }
             }
             app.foot = foot(&rows, 30, crate::domain::clock::seconds());
             app.locks = crate::app::lock::waiting(&ctx.store);
@@ -1341,39 +1335,13 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::rows::tests::item;
     use crate::domain::activity::Run;
     use crate::domain::text::wide;
     use crate::harness::driver::{Call, Job};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
-
-    fn item(id: u32, parent: Option<u32>, level: usize, state: State, wrote: u64) -> Item {
-        Item {
-            id,
-            parent,
-            level,
-            title: format!("t{id}"),
-            state,
-            run: if state == State::Open { Run::Running } else { Run::None },
-            pid: None,
-            has_return: false,
-            wrote,
-            waiting: false,
-            asks: false,
-            jobs: Vec::new(),
-            calls: Vec::new(),
-            harness: 0,
-            question: None,
-            since: 0,
-            shown: false,
-            usage: None,
-            held: 0,
-            stats: crate::app::rows::Row::default(),
-            topic: None,
-            flow: id,
-        }
-    }
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -1548,6 +1516,20 @@ mod tests {
         rows[2].flow = 1;
         assert_eq!(split(&rows)[1], [1, 2]);
         rows[0].waiting = false;
+        assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
+        // What finished and stays ends the list, the last to finish at the
+        // bottom, whether its process still runs or not.
+        (rows[0].waiting, rows[0].kept) = (true, Some(1_002));
+        done(&mut rows[1]);
+        rows[1].kept = Some(1_001);
+        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8, 2, 1], vec![]]);
+        rows[1].kept = Some(1_003);
+        assert_eq!(split(&rows)[0], [4, 5, 6, 7, 8, 1, 2]);
+        // Stopped in the middle of a turn, it goes down at once.
+        rows[1].waiting = false;
+        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8, 1], vec![2]]);
+        // A new line brings it to the top.
+        (rows[0].waiting, rows[0].wrote) = (false, 200);
         assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
         // Resumed, then its process ended: it waits for nothing.
         rows[4].run = Run::Ended;
