@@ -6,7 +6,7 @@ use crate::app::rows::Item;
 use crate::domain::nitty::{NittyId, State};
 use crate::store::topics::Id;
 use anyhow::Result;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use std::time::Instant;
 
 /// What a key asks for; `perform` does it.
@@ -56,7 +56,34 @@ pub enum Action {
         now: bool,
     },
 }
+
 impl App {
+    /// Whether this may come from the right side: tmux sends the Alt keys
+    /// here from either pane.
+    pub(super) fn maybe_from_right(&self, e: &Event) -> bool {
+        matches!(e, Event::Key(k) if k.modifiers.contains(KeyModifiers::ALT)) && self.input.is_none()
+    }
+
+    pub(super) fn event(&mut self, e: Event, rows: &[Item], now: Instant) -> Action {
+        if self.maybe_from_right(&e) {
+            self.status.clear();
+        }
+        match e {
+            Event::Key(k) => return self.key(k, rows, now),
+            Event::Mouse(m) => match m.kind {
+                MouseEventKind::Down(MouseButton::Left) => return self.click_at(m.column, m.row, rows),
+                MouseEventKind::ScrollDown if self.input.is_none() => return self.step(rows, 1),
+                MouseEventKind::ScrollUp if self.input.is_none() => return self.step(rows, -1),
+                _ => {}
+            },
+            Event::Paste(s) => self.paste(&s),
+            Event::FocusGained => self.focused = true,
+            Event::FocusLost => self.focused = false,
+            Event::Resize(..) => {}
+        }
+        Action::None
+    }
+
     pub fn key(&mut self, key: KeyEvent, rows: &[Item], now: Instant) -> Action {
         if key.kind == KeyEventKind::Release {
             return Action::None;

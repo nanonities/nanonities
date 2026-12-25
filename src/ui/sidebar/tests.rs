@@ -13,7 +13,7 @@ use crate::harness::driver::{Call, Job};
 use crate::store::topics::Id;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
 use std::collections::BTreeSet;
 use std::time::Instant;
@@ -1030,4 +1030,61 @@ fn renders_the_open_chats_then_the_closed_ones() {
     );
     assert!(has(3, Modifier::REVERSED) && has(4, Modifier::REVERSED) && !has(6, Modifier::REVERSED));
     assert_eq!(style(11).fg, Some(ratatui::style::Color::DarkGray), "closed");
+}
+
+#[test]
+fn an_event_changes_the_state_or_asks_for_something() {
+    let rows = [
+        item(NittyId(1), None, 1, State::Open, 10),
+        item(NittyId(2), None, 1, State::Open, 20),
+    ];
+    let mut app = App::default();
+    app.settle(&rows);
+    screen(&mut app, &rows, 24);
+    let now = Instant::now();
+    let mouse = |kind, row| {
+        Event::Mouse(MouseEvent {
+            kind,
+            column: 3,
+            row,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert_eq!(app.event(Event::FocusGained, &rows, now), Action::None);
+    assert!(app.focused);
+    assert_eq!(app.event(Event::FocusLost, &rows, now), Action::None);
+    assert!(!app.focused);
+    app.cursor = Some(NittyId(2));
+    let down = mouse(MouseEventKind::ScrollDown, 0);
+    assert_eq!(app.event(down.clone(), &rows, now), Action::Preview(NittyId(1)));
+    let up = mouse(MouseEventKind::ScrollUp, 0);
+    assert_eq!(app.event(up, &rows, now), Action::Preview(NittyId(2)));
+    let line = app.lines.iter().position(|l| *l == Some(NittyId(1))).unwrap() as u16;
+    let click = mouse(MouseEventKind::Down(MouseButton::Left), app.list_top + line);
+    assert_eq!(app.event(click, &rows, now), Action::Show(NittyId(1)));
+    // While a text is typed, the wheel leaves the cursor and a paste is text.
+    assert_eq!(app.event(Event::Key(key('m')), &rows, now), Action::None);
+    app.cursor = Some(NittyId(2));
+    assert_eq!(app.event(down, &rows, now), Action::None);
+    assert_eq!(app.event(Event::Paste("pars".into()), &rows, now), Action::None);
+    assert_eq!(app.input.as_ref().unwrap().text, "pars");
+}
+
+#[test]
+fn an_alt_key_may_come_from_the_right_side_and_clears_the_status() {
+    let rows = [item(NittyId(1), None, 1, State::Open, 10)];
+    let mut app = App::default();
+    app.settle(&rows);
+    let stay = Event::Key(alt('S'));
+    assert!(app.maybe_from_right(&stay));
+    assert!(!app.maybe_from_right(&Event::Key(key('s'))));
+    assert!(!app.maybe_from_right(&Event::FocusGained));
+    app.status = "old".into();
+    assert_eq!(
+        app.event(stay.clone(), &rows, Instant::now()),
+        Action::Stay(Some(NittyId(1)))
+    );
+    assert_eq!(app.status, "");
+    app.key(key('m'), &rows, Instant::now());
+    assert!(!app.maybe_from_right(&stay), "a text is being typed here");
 }

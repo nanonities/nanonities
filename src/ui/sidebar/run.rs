@@ -4,17 +4,26 @@ use super::draw::draw;
 use super::input::Action;
 use super::perform::{ids_of, perform};
 use super::{App, foot};
+use crate::app::closing;
 use crate::app::ctx::Ctx;
+use crate::app::feedback;
 use crate::app::finished::Finished;
 use crate::app::home_pane::{self, Told};
+use crate::app::idle::{Idle, Memory};
+use crate::app::lock;
 use crate::app::monitor::Sampler;
 use crate::app::net::Watched;
+use crate::app::relay;
 use crate::app::rows::{Item, gather};
-use crate::app::target;
+use crate::app::shift::{self, Done};
+use crate::app::target::{self, Target};
+use crate::domain::clock;
+use crate::domain::config::Settings;
 use crate::domain::nitty::NittyId;
 use crate::store::selected;
+use crate::ui::band;
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyModifiers, MouseButton, MouseEventKind};
+use ratatui::crossterm::event;
 use ratatui::crossterm::execute;
 use std::time::{Duration, Instant};
 
@@ -25,7 +34,7 @@ const FRAME: Duration = Duration::from_millis(100);
 /// main pane, the global one on the session. Only what changed is sent.
 pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) -> Result<()> {
     let Some(ws) = ctx.tmux.workspace()? else { return Ok(()) };
-    let now = crate::domain::clock::seconds();
+    let now = clock::seconds();
     // tmux reads `#` in a border line as a format.
     let line = rows
         .iter()
@@ -54,7 +63,7 @@ pub fn run(ctx: &Ctx) -> Result<()> {
         event::EnableFocusChange,
         event::EnableBracketedPaste
     );
-    let result = event_loop(ctx, &mut terminal);
+    let result = Pane::new(ctx).run(&mut terminal);
     let _ = execute!(
         std::io::stdout(),
         event::DisableMouseCapture,
@@ -81,189 +90,274 @@ fn watch(r: &Item) -> Option<Watched> {
     })
 }
 
-fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
-    let project = ctx
-        .store
-        .root
-        .file_name()
-        .map_or("nanonities".into(), |n| n.to_string_lossy().into_owned());
-    let mut app = App::default();
-    let settings = ctx.launch_settings();
-    if let Ok(s) = &settings {
-        app.budget = (s.budget_warn, s.budget_cut);
+/// What the loop keeps from one turn to the next.
+struct Pane<'a> {
+    ctx: &'a Ctx,
+    app: App,
+    /// The name in the title bar.
+    project: String,
+    /// As they were when the pane opened; None when they could not be read.
+    settings: Option<Settings>,
+    rows: Vec<Item>,
+    /// When the rows were last read; None: read them now.
+    loaded: Option<Instant>,
+    /// Known once the rows were read.
+    finished: Option<Finished>,
+    memory: Memory,
+    idle: Idle,
+    sampler: Sampler,
+    watched: Vec<Watched>,
+    /// What `publish` sent last.
+    sent: (String, String, String),
+    /// The cursor, as last written for the other panes.
+    selected: Option<Option<NittyId>>,
+    opened: Instant,
+    /// The start of `n8s` this pane goes on with.
+    began: Option<u64>,
+}
+
+impl<'a> Pane<'a> {
+    fn new(ctx: &'a Ctx) -> Self {
+        let root = ctx.store.root.file_name();
+        let settings = ctx.launch_settings().ok();
+        let mut app = App::default();
+        if let Some(s) = &settings {
+            app.budget = (s.budget_warn, s.budget_cut);
+        }
+        Pane {
+            ctx,
+            app,
+            project: root.map_or("nanonities".into(), |n| n.to_string_lossy().into_owned()),
+            settings,
+            rows: Vec::new(),
+            loaded: None,
+            finished: None,
+            memory: Memory::default(),
+            idle: Idle::default(),
+            sampler: Sampler::start(),
+            watched: Vec::new(),
+            sent: Default::default(),
+            selected: None,
+            opened: Instant::now(),
+            began: None,
+        }
     }
-    let mut idle = crate::app::idle::Idle::default();
-    let mut finished: Option<Finished> = None;
-    let mut memory = crate::app::idle::Memory::default();
-    let mut rows = Vec::new();
-    let mut loaded: Option<Instant> = None;
-    let mut sent = (String::new(), String::new(), String::new());
-    let mut selected: Option<Option<NittyId>> = None;
-    let mut sampler = Sampler::start();
-    let mut watched: Vec<Watched> = Vec::new();
-    let started = Instant::now();
-    let mut began: Option<u64> = None;
-    loop {
-        let start = target::started(&ctx.store).map(|s| s.at);
-        if start != began {
-            began = start;
-            // One that starts over in the middle keeps the chat shown.
-            let new = matches!(target::target(&ctx.store), Some(target::Target::New { .. }));
-            if new && ctx.launch_settings().is_ok_and(|s| s.headless) {
-                app.begin();
-                loaded = None;
+
+    fn run(mut self, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
+        loop {
+            self.start_over();
+            if self.loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
+                self.reread();
+            }
+            self.sample();
+            terminal.draw(|f| draw(f, &mut self.app, &self.rows, &self.project))?;
+            self.select();
+            self.input()?;
+        }
+    }
+
+    /// `n8s` started again while this pane was running.
+    fn start_over(&mut self) {
+        let store = &self.ctx.store;
+        let start = target::started(store).map(|s| s.at);
+        if start == self.began {
+            return;
+        }
+        self.began = start;
+        // One that starts over in the middle keeps the chat shown.
+        let new = matches!(target::target(store), Some(Target::New { .. }));
+        if new && self.ctx.launch_settings().is_ok_and(|s| s.headless) {
+            self.app.begin();
+            self.loaded = None;
+        }
+    }
+
+    /// The rows, and all that is computed from them.
+    fn reread(&mut self) {
+        let ctx = self.ctx;
+        match gather(ctx) {
+            Ok(rows) => {
+                self.rows = rows;
+                self.mark_finished();
+            }
+            Err(e) => self.app.status = format!("{e:#}"),
+        }
+        self.app.foot = foot(&self.rows, 30, clock::seconds());
+        self.app.locks = lock::waiting(&ctx.store);
+        self.watched = self.rows.iter().filter_map(watch).collect();
+        self.memory.fill(&mut self.rows);
+        if let Err(e) = publish(ctx, &self.rows, &mut self.sent) {
+            self.app.status = format!("{e:#}");
+        }
+        if let Ok(on) = ctx.tmux.this_pane_active() {
+            self.app.focused = on;
+        }
+        self.loaded = Some(Instant::now());
+        self.app.settle(&self.rows);
+        self.say_what_waits();
+    }
+
+    fn mark_finished(&mut self) {
+        let Some(s) = &self.settings else { return };
+        let (store, rows) = (&self.ctx.store, &mut self.rows);
+        let kept = self.finished.get_or_insert_with(|| Finished::load(store, rows));
+        if let Err(e) = kept.tick(store, rows, self.ctx.tmux.last_key(), s.finished, clock::seconds()) {
+            self.app.status = format!("{e:#}");
+        }
+    }
+
+    /// A held line opens its chat by itself: the key that stops it is told,
+    /// unless something else is.
+    fn say_what_waits(&mut self) {
+        let store = &self.ctx.store;
+        if !self.app.status.is_empty() {
+            return;
+        }
+        if shift::new_waits(store) {
+            self.app.status = "New prompt: a chat per subject; alt+shift+s keeps one.".into();
+        } else if let Ok(ids) = shift::waiting_ids(store)
+            && let Some((id, budget)) = ids.first()
+        {
+            self.app.status = if *budget {
+                format!("{id}: over budget, handoff first; alt+shift+s stays here.")
+            } else {
+                format!("{id}: new subject; alt+shift+s stays here.")
+            };
+        }
+    }
+
+    /// What moves between two rereads.
+    fn sample(&mut self) {
+        let store = &self.ctx.store;
+        self.sampler.tick(&self.watched, store);
+        self.app.moving.clone_from(&self.sampler.traffic);
+        self.app.readings.clone_from(&self.sampler.readings);
+        self.app.map = band::has_map(store);
+        self.app.frame = (self.opened.elapsed().as_millis() / FRAME.as_millis()) as usize;
+    }
+
+    /// Writes for the other panes which chat is selected.
+    fn select(&mut self) {
+        let cursor = self.app.cursor;
+        if self.selected != Some(cursor) {
+            match selected::select(&self.ctx.store, cursor) {
+                Ok(()) => self.selected = Some(cursor),
+                Err(e) => self.app.status = format!("{e:#}"),
             }
         }
-        if loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
-            let mut gathered = false;
-            match gather(ctx) {
-                Ok(r) => (rows, gathered) = (r, true),
-                Err(e) => app.status = format!("{e:#}"),
-            }
-            if let (Ok(s), true) = (&settings, gathered) {
-                let kept = finished.get_or_insert_with(|| Finished::load(&ctx.store, &rows));
-                let now = crate::domain::clock::seconds();
-                if let Err(e) = kept.tick(&ctx.store, &mut rows, ctx.tmux.last_key(), s.finished, now) {
-                    app.status = format!("{e:#}");
-                }
-            }
-            app.foot = foot(&rows, 30, crate::domain::clock::seconds());
-            app.locks = crate::app::lock::waiting(&ctx.store);
-            watched = rows.iter().filter_map(watch).collect();
-            memory.fill(&mut rows);
-            if let Err(e) = publish(ctx, &rows, &mut sent) {
-                app.status = format!("{e:#}");
-            }
-            if let Ok(on) = ctx.tmux.this_pane_active() {
-                app.focused = on;
-            }
-            loaded = Some(Instant::now());
-            app.settle(&rows);
-            if app.status.is_empty() && crate::app::shift::new_waits(&ctx.store) {
-                app.status = "New prompt: a chat per subject; alt+shift+s keeps one.".into();
-            }
-            if app.status.is_empty()
-                && let Ok(ids) = crate::app::shift::waiting_ids(&ctx.store)
-                && let Some((id, budget)) = ids.first()
-            {
-                app.status = if *budget {
-                    format!("{id}: over budget, handoff first; alt+shift+s stays here.")
-                } else {
-                    format!("{id}: new subject; alt+shift+s stays here.")
-                };
-            }
-        }
-        sampler.tick(&watched, &ctx.store);
-        app.moving.clone_from(&sampler.traffic);
-        app.readings.clone_from(&sampler.readings);
-        app.map = crate::ui::band::has_map(&ctx.store);
-        app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
-        terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
-        if selected != Some(app.cursor) {
-            match selected::select(&ctx.store, app.cursor) {
-                Ok(()) => selected = Some(app.cursor),
-                Err(e) => app.status = format!("{e:#}"),
-            }
-        }
+    }
+
+    /// Waits a moment for input and does it; without any, starts what is due.
+    fn input(&mut self) -> Result<()> {
         let mut action = Action::None;
         // Asked from the right side: what comes of it is told there too.
         let mut right = false;
-        if event::poll(sampler.due(&watched).clamp(Duration::from_millis(10), FRAME))? {
-            match event::read()? {
-                Event::Key(k) => {
-                    right = k.modifiers.contains(KeyModifiers::ALT) && app.input.is_none();
-                    if right {
-                        app.status.clear();
-                    }
-                    action = app.key(k, &rows, Instant::now());
-                }
-                Event::Mouse(m) => match m.kind {
-                    MouseEventKind::Down(MouseButton::Left) => action = app.click_at(m.column, m.row, &rows),
-                    MouseEventKind::ScrollDown if app.input.is_none() => action = app.step(&rows, 1),
-                    MouseEventKind::ScrollUp if app.input.is_none() => action = app.step(&rows, -1),
-                    _ => {}
-                },
-                Event::Paste(s) => app.paste(&s),
-                Event::FocusGained => app.focused = true,
-                Event::FocusLost => app.focused = false,
-                _ => {}
-            }
+        let wait = self.sampler.due(&self.watched);
+        if event::poll(wait.clamp(Duration::from_millis(10), FRAME))? {
+            let e = event::read()?;
+            right = self.app.maybe_from_right(&e);
+            action = self.app.event(e, &self.rows, Instant::now());
         }
         // A close tells it itself.
         right &= !matches!(action, Action::Close(_));
-        let tell = |app: &App| {
-            if right && !app.status.is_empty() {
-                let _ = home_pane::tell(ctx, &Told::Note(app.status.clone()));
-            }
-        };
         if action == Action::None {
-            tell(&app);
-            if let Some(done) = crate::app::shift::split_new(ctx).transpose() {
-                app.status = done.map_or_else(
-                    |e| format!("{e:#}"),
-                    |new| format!("new prompt opened {}.", ids_of(&new)),
-                );
-                loaded = None;
+            self.tell(right);
+            self.start_due();
+        } else {
+            if let Err(e) = perform(self.ctx, &mut self.app, action) {
+                self.app.status = format!("{e:#}");
             }
-            if let Ok(due) = crate::app::shift::due(&ctx.store) {
-                for id in due {
-                    use crate::app::shift::Done;
-                    let done = crate::app::shift::accept(ctx, id).map(|done| match done {
-                        Done::HandingOff => format!("{id}: over budget; writing its handoff."),
-                        Done::Opened(new) => format!("{id}: new subject opened {}.", ids_of(&new)),
-                    });
-                    app.status = done.unwrap_or_else(|e| format!("{e:#}"));
-                    loaded = None;
-                }
-            }
-            if let Ok(ready) = crate::app::shift::handoffs_ready(&ctx.store) {
-                for id in ready {
-                    app.status = match crate::app::shift::commit_handoff(ctx, id) {
-                        Ok(child) => format!("{id}: handed off to {child}."),
-                        Err(e) => format!("{e:#}"),
-                    };
-                    loaded = None;
-                }
-            }
-            match crate::app::feedback::offered(ctx) {
-                Ok(None) => {}
-                Ok(Some(id)) => app.status = format!("{id}: a draft of feedback about n8s."),
-                Err(e) => app.status = format!("feedback: {e:#}"),
-            }
-            if let Ok(ready) = crate::app::closing::builds_ready(&ctx.store) {
-                for id in ready {
-                    app.status = match crate::app::closing::start_build(ctx, id) {
-                        Ok(child) => format!("{id} closed; {child} builds it."),
-                        Err(e) => format!("{id}: the build did not start: {e:#}"),
-                    };
-                    loaded = None;
-                }
-            }
-            if let Ok(ready) = crate::app::relay::ready(&ctx.store) {
-                for id in ready {
-                    app.status = match crate::app::relay::start(ctx, id) {
-                        Ok(child) => format!("{id}: over budget; {child} goes on."),
-                        Err(e) => format!("{id}: the relay did not start: {e:#}"),
-                    };
-                    loaded = None;
-                }
-            }
-            // Last, so that nothing above is still pending. The row's mark
-            // tells which ended.
-            if let Ok(s) = &settings
-                && idle
-                    .tick(ctx, &rows, &app.moving, s.idle, crate::domain::clock::seconds())
-                    .is_ok_and(|ended| !ended.is_empty())
-            {
-                loaded = None;
-            }
+            self.tell(right);
+            self.loaded = None;
         }
-        if action != Action::None {
-            if let Err(e) = perform(ctx, &mut app, action) {
-                app.status = format!("{e:#}");
-            }
-            tell(&app);
-            loaded = None;
+        Ok(())
+    }
+
+    fn tell(&self, right: bool) {
+        if right && !self.app.status.is_empty() {
+            let _ = home_pane::tell(self.ctx, &Told::Note(self.app.status.clone()));
+        }
+    }
+
+    /// Something was started, or was not: the rows are read again.
+    fn came_of(&mut self, says: String) {
+        self.app.status = says;
+        self.loaded = None;
+    }
+
+    fn start_due(&mut self) {
+        self.start_splits();
+        self.start_shifts();
+        self.start_handed_off();
+        self.offer_feedback();
+        self.start_builds();
+        self.start_relays();
+        // Last, so that nothing above is still pending.
+        self.end_idle();
+    }
+
+    fn start_splits(&mut self) {
+        if let Some(done) = shift::split_new(self.ctx).transpose() {
+            self.came_of(match done {
+                Ok(new) => format!("new prompt opened {}.", ids_of(&new)),
+                Err(e) => format!("{e:#}"),
+            });
+        }
+    }
+
+    fn start_shifts(&mut self) {
+        for id in shift::due(&self.ctx.store).unwrap_or_default() {
+            self.came_of(match shift::accept(self.ctx, id) {
+                Ok(Done::HandingOff) => format!("{id}: over budget; writing its handoff."),
+                Ok(Done::Opened(new)) => format!("{id}: new subject opened {}.", ids_of(&new)),
+                Err(e) => format!("{e:#}"),
+            });
+        }
+    }
+
+    fn start_handed_off(&mut self) {
+        for id in shift::handoffs_ready(&self.ctx.store).unwrap_or_default() {
+            self.came_of(match shift::commit_handoff(self.ctx, id) {
+                Ok(child) => format!("{id}: handed off to {child}."),
+                Err(e) => format!("{e:#}"),
+            });
+        }
+    }
+
+    fn offer_feedback(&mut self) {
+        match feedback::offered(self.ctx) {
+            Ok(None) => {}
+            Ok(Some(id)) => self.app.status = format!("{id}: a draft of feedback about n8s."),
+            Err(e) => self.app.status = format!("feedback: {e:#}"),
+        }
+    }
+
+    fn start_builds(&mut self) {
+        for id in closing::builds_ready(&self.ctx.store).unwrap_or_default() {
+            self.came_of(match closing::start_build(self.ctx, id) {
+                Ok(child) => format!("{id} closed; {child} builds it."),
+                Err(e) => format!("{id}: the build did not start: {e:#}"),
+            });
+        }
+    }
+
+    fn start_relays(&mut self) {
+        for id in relay::ready(&self.ctx.store).unwrap_or_default() {
+            self.came_of(match relay::start(self.ctx, id) {
+                Ok(child) => format!("{id}: over budget; {child} goes on."),
+                Err(e) => format!("{id}: the relay did not start: {e:#}"),
+            });
+        }
+    }
+
+    /// The row's mark tells which ended.
+    fn end_idle(&mut self) {
+        let Some(s) = &self.settings else { return };
+        let ended = self
+            .idle
+            .tick(self.ctx, &self.rows, &self.app.moving, s.idle, clock::seconds());
+        if ended.is_ok_and(|ids| !ids.is_empty()) {
+            self.loaded = None;
         }
     }
 }
