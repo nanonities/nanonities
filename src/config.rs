@@ -59,6 +59,10 @@ pub struct Layer {
     /// Ending idle harness processes. Unset keys keep the starting values.
     #[serde(default)]
     pub idle: IdleCfg,
+    /// How long a finished chat stays in "Recent chats". Unset keys keep the
+    /// starting values.
+    #[serde(default)]
+    pub finished: FinishedCfg,
     /// What a claude session starts without. Unset keys keep the values in
     /// `ClaudeCfg`.
     #[serde(default)]
@@ -151,6 +155,40 @@ impl From<&IdleCfg> for IdleLimits {
             after: c.after.unwrap_or(IdleCfg::AFTER) * 60.0,
             cap: c.cap.unwrap_or(IdleCfg::CAP),
             quiet: c.quiet.unwrap_or(IdleCfg::QUIET) * 60.0,
+        }
+    }
+}
+
+/// When a finished chat moves from the end of "Recent chats" to "Closed
+/// chats" (`finished.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FinishedCfg {
+    /// Minutes of the user's activity in other chats, fractions allowed; 0:
+    /// only when `n8s` is started again.
+    pub after: Option<f64>,
+    /// Minutes after a key in which the user still counts as active.
+    pub away: Option<f64>,
+}
+
+impl FinishedCfg {
+    pub const AFTER: f64 = 60.0;
+    pub const AWAY: f64 = 5.0;
+}
+
+/// `[finished]` with its defaults applied, in seconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FinishedLimits {
+    pub after: u64,
+    pub away: u64,
+}
+
+impl From<&FinishedCfg> for FinishedLimits {
+    fn from(c: &FinishedCfg) -> FinishedLimits {
+        let secs = |minutes: f64| (minutes * 60.0).ceil() as u64;
+        FinishedLimits {
+            after: secs(c.after.unwrap_or(FinishedCfg::AFTER)),
+            away: secs(c.away.unwrap_or(FinishedCfg::AWAY)),
         }
     }
 }
@@ -269,6 +307,8 @@ impl Layer {
         self.idle.after = top.idle.after.or(self.idle.after);
         self.idle.cap = top.idle.cap.or(self.idle.cap);
         self.idle.quiet = top.idle.quiet.or(self.idle.quiet);
+        self.finished.after = top.finished.after.or(self.finished.after);
+        self.finished.away = top.finished.away.or(self.finished.away);
         self.claude.connectors = top.claude.connectors.or(self.claude.connectors);
         self.claude.without = top.claude.without.or(self.claude.without);
         self
@@ -301,6 +341,7 @@ pub struct Settings {
     pub budget_relay: u64,
     pub budget_stop: u64,
     pub idle: IdleLimits,
+    pub finished: FinishedLimits,
     pub connectors: bool,
     /// Tools a claude session does not get.
     pub without: Vec<String>,
@@ -361,6 +402,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         budget_relay: merged.budget.relay.unwrap_or(BudgetCfg::RELAY),
         budget_stop: merged.budget.stop.unwrap_or(BudgetCfg::STOP),
         idle: (&merged.idle).into(),
+        finished: (&merged.finished).into(),
         connectors: merged.claude.connectors.unwrap_or(false),
         without: merged
             .claude

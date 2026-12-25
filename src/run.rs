@@ -38,7 +38,11 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
 /// another terminal shows it already.
 pub fn start(ctx: &Ctx) -> Result<()> {
     let settings = ctx.launch_settings()?;
-    let empty = settings.headless && settings.start == config::Start::Empty && !ctx.tmux.attached();
+    let again = !ctx.tmux.attached();
+    let empty = settings.headless && settings.start == config::Start::Empty && again;
+    if again {
+        crate::finished::restarted(&ctx.store)?;
+    }
     if empty {
         // First, so that a timeline made now never shows the last chat.
         crate::target::begin(&ctx.store)?;

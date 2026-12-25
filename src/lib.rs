@@ -19,6 +19,7 @@ pub mod embedding;
 pub mod entry;
 pub mod feedback;
 pub mod feedback_popup;
+pub mod finished;
 pub mod flow;
 pub mod harness;
 pub mod headless;

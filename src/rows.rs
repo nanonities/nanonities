@@ -2,7 +2,7 @@
 //! its numbers, gathered at once. The statistics and the idle check use them
 //! too.
 
-use crate::activity::Run;
+use crate::activity::{Run, midturn, urgency};
 use crate::ctx::Ctx;
 use crate::driver::{Call, Job};
 use crate::monitor::{self, Parts, Reading};
@@ -54,6 +54,9 @@ pub struct Item {
     pub topic: Option<(Id, String)>,
     /// Its conversation: the id of the first chat of it.
     pub flow: u32,
+    /// When its conversation finished, in seconds since the epoch, while that
+    /// keeps it in "Recent chats"; `finished.rs` fills it in.
+    pub kept: Option<u64>,
 }
 
 impl Item {
@@ -67,6 +70,8 @@ impl Item {
             (State::Open, Run::Running) if self.waiting && self.question.is_some() => "◆",
             (State::Open, Run::Running) if self.waiting => "✓",
             (State::Open, Run::Running) => "●",
+            // The end of its idle process changes nothing for the user.
+            (State::Open, _) if self.finished() => "✓",
             (State::Open, _) => "◌",
             (State::Closed, _) => " ",
         }
@@ -116,19 +121,51 @@ impl Item {
         live.unwrap_or_else(|| vec![(self.says(now), false)])
     }
 
-    /// Whether its row is in "Recent chats": it works, needs the user or did
-    /// not start. What is finished, stopped or closed is below.
+    /// Its last turn ended without a question, whether or not its process
+    /// still runs.
+    pub(crate) fn finished(&self) -> bool {
+        self.state == State::Open && self.waiting && !self.asks && self.question.is_none() && self.since > 0
+    }
+
+    /// Whether its row is in "Recent chats": it works, needs the user, did
+    /// not start, or finished and stays. What is stopped or closed is below.
     pub(crate) fn current(&self) -> bool {
         match self.state {
             State::Proposed => true,
             State::Closed => false,
-            // As in `says`: a turn that ended without a question is finished.
+            State::Open if self.finished() => self.kept.is_some(),
             State::Open if self.waiting => {
                 self.asks || self.question.is_some() || (self.since == 0 && self.run == Run::Running)
             }
             State::Open => self.run == Run::Running,
         }
     }
+}
+
+/// The chat whose state stands for the whole conversation of `r`, its latest
+/// one: the most urgent, else `r`. An older one counts only in the middle of
+/// a turn: a question its last turn ended with was left behind.
+pub(crate) fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
+    rows.iter()
+        .filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark())))
+        .max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote))
+        .unwrap_or(r)
+}
+
+/// Of each conversation the chat the user wrote in last, the newest line on
+/// top.
+pub(crate) fn heads(rows: &[Item]) -> Vec<usize> {
+    let when = |k: usize| (rows[k].wrote, rows[k].id);
+    let mut heads: BTreeMap<u32, usize> = BTreeMap::new();
+    for (k, row) in rows.iter().enumerate() {
+        let head = heads.entry(row.flow).or_insert(k);
+        if when(k) > when(*head) {
+            *head = k;
+        }
+    }
+    let mut heads: Vec<usize> = heads.into_values().collect();
+    heads.sort_by_key(|k| std::cmp::Reverse(when(*k)));
+    heads
 }
 
 /// How long after claude's hook its question may take to be on screen.
@@ -255,6 +292,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 },
                 topic: topic_of(n),
                 flow: flows.of(n.id),
+                kept: None,
             };
             item.stats.waiting = item.mark() == "◆";
             item
@@ -278,10 +316,10 @@ pub struct Row {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn item(id: u32, parent: Option<u32>, level: usize, state: State, wrote: u64) -> Item {
+    pub(crate) fn item(id: u32, parent: Option<u32>, level: usize, state: State, wrote: u64) -> Item {
         Item {
             id,
             parent,
@@ -305,6 +343,7 @@ mod tests {
             stats: crate::rows::Row::default(),
             topic: None,
             flow: id,
+            kept: None,
         }
     }
 
@@ -323,6 +362,10 @@ mod tests {
         i.has_return = false;
         i.run = Run::Ended;
         assert_eq!(i.mark(), "◌");
+        (i.asks, i.question, i.since) = (false, None, 9);
+        assert_eq!(i.mark(), "✓", "finished, and its process ended");
+        i.waiting = false;
+        assert_eq!(i.mark(), "◌", "stopped in the middle of a turn");
         i.has_return = true;
         assert_eq!(i.mark(), "↩");
         i.state = State::Proposed;
