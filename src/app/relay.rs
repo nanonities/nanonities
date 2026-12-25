@@ -115,14 +115,25 @@ pub fn after_tool(ctx: &Ctx, id: NittyId, raw: &str) -> Result<Option<String>> {
     }
 }
 
-/// The answer to claude's `PreToolUse` hook: past the second limit, a
-/// refusal of all but the commit and the handoff; else nothing. `dir` is the
-/// nitty's folder. It runs before every tool, so it reads one small file.
+/// The answer to claude's `PreToolUse` hook: a denial, or nothing. Past the
+/// second limit, all but the commit and the handoff are refused. A large
+/// read or a dumping command is refused before that, including a subagent's
+/// call: its result is stored too. `dir` is the nitty's folder.
 pub fn before_tool(dir: &Path, raw: &str) -> Option<String> {
+    let call: Value = serde_json::from_str(raw).ok()?;
+    if let Some(why) = stopped_why(dir, &call) {
+        return Some(deny(&why));
+    }
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    crate::app::read_guard::refuse(&call, &cwd).map(|why| deny(&why))
+}
+
+/// Past the second limit, the reason a tool may not run. A subagent is left
+/// to the read guard: the relay does not stop its tools.
+fn stopped_why(dir: &Path, call: &Value) -> Option<String> {
     if held::relay(dir) != Relay::Stopped || held::is_handing_off(dir) {
         return None;
     }
-    let call: Value = serde_json::from_str(raw).ok()?;
     let input = &call["tool_input"];
     let handoff = dir.join(HANDOFF);
     let allowed = call["agent_id"].is_string()
@@ -136,11 +147,14 @@ pub fn before_tool(dir: &Path, raw: &str) -> Option<String> {
     if allowed {
         return None;
     }
-    let why = format!(
+    Some(format!(
         "[n8s relay] The context is over its limit: only plain `git add`, `git commit -m \"...\"`, `git status` and writing {} still run. Commit, write the handoff with your write tool, its last section `## Next` holding what is left of the task, and end your turn; a new session goes on.",
         handoff.display()
-    );
-    Some(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } }).to_string())
+    ))
+}
+
+fn deny(why: &str) -> String {
+    json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": why } }).to_string()
 }
 
 /// What a handoff leaves to do: what comes before `## Next`, and that section.
@@ -317,6 +331,49 @@ mod tests {
         );
         let sub = json!({ "agent_id": "a", "tool_name": "Read", "tool_input": { "file_path": "/x" } });
         assert_eq!(before_tool(&n.dir, &sub.to_string()), None);
+    }
+
+    #[test]
+    fn a_large_read_is_refused_before_it_is_stored() {
+        let (_d, _s, n) = open();
+        let dir = tempfile::tempdir().unwrap();
+        let big = dir.path().join("big");
+        fs::write(&big, "x".repeat(crate::app::read_guard::BYTE_CAP as usize + 1)).unwrap();
+        let small = dir.path().join("small");
+        fs::write(&small, "ok").unwrap();
+        let denied = |tool: &str, input: Value| {
+            before_tool(&n.dir, &json!({ "tool_name": tool, "tool_input": input }).to_string())
+        };
+        let why = |raw: Option<String>| {
+            let said: Value = serde_json::from_str(&raw.unwrap()).unwrap();
+            assert_eq!(said["hookSpecificOutput"]["permissionDecision"], "deny");
+            said["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        let read = why(denied("Read", json!({ "file_path": big })));
+        assert!(read.contains("read a small part"), "{read}");
+        let dumped = why(denied("Bash", json!({ "command": format!("cat {}", big.display()) })));
+        assert!(dumped.contains("read a small part"), "{dumped}");
+        assert_eq!(denied("Read", json!({ "file_path": small })), None);
+        assert_eq!(
+            denied(
+                "Read",
+                json!({ "file_path": big, "limit": crate::app::read_guard::LINE_CAP })
+            ),
+            None
+        );
+        let sub = json!({ "agent_id": "s", "tool_name": "Read", "tool_input": { "file_path": big } });
+        assert!(
+            why(before_tool(&n.dir, &sub.to_string())).contains("read a small part"),
+            "a subagent's result is stored too"
+        );
+        held::set_relay(&n, &Relay::Stopped).unwrap();
+        assert!(
+            why(before_tool(&n.dir, &sub.to_string())).contains("read a small part"),
+            "the relay leaves a subagent's tools to the read guard"
+        );
     }
 
     #[test]

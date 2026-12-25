@@ -1,4 +1,4 @@
-//! What n8s does with chats: opening, closing, subject shifts, the relay.
+//! What n8s does with chats: opening, closing, subject shifts, the relay, the read guard.
 
 pub mod closing;
 pub mod conversation;
@@ -17,6 +17,7 @@ pub mod mode;
 pub mod monitor;
 pub mod moves;
 pub mod net;
+pub mod read_guard;
 pub mod relay;
 pub mod returns;
 pub mod rows;
