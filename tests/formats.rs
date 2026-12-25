@@ -22,14 +22,14 @@ struct Seen {
 
 fn seen(n: &Nitty) -> Seen {
     Seen {
-        title: n.meta.title.clone(),
-        state: n.meta.state.name(),
-        created: n.meta.created.clone(),
-        kind: n.meta.kind.clone(),
-        harness: n.meta.harness.map(|h| h.to_string()),
-        llm: n.meta.llm.clone(),
-        session: n.meta.session.clone(),
-        from: n.meta.from,
+        title: n.title.clone(),
+        state: n.state().name(),
+        created: n.created.clone(),
+        kind: n.kind.to_string(),
+        harness: n.harness().map(|h| h.to_string()),
+        llm: n.llm().map(String::from),
+        session: n.session().map(|s| s.id.to_string()),
+        from: n.from,
         seed: n.seed.clone(),
     }
 }
@@ -238,4 +238,30 @@ fn an_old_file_still_loads_after_it_was_written_again() {
     reopen(&store, 5);
     close(&store, 5);
     assert_eq!(load(&store, 5), before);
+}
+
+/// Only a hand edit makes one of these: it is refused, and the error says
+/// which file and what is wrong.
+#[test]
+fn an_impossible_file_is_refused_by_name() {
+    for (from, to, why) in [
+        ("session = \"S\"\n", "", "state `closed` needs `session`"),
+        ("harness = \"claude\"\n", "", "state `closed` needs `harness`"),
+        (
+            "\"closed\"\ncreated",
+            "\"proposed\"\ncreated",
+            "state `proposed` cannot have a `session`",
+        ),
+        ("session = \"S\"", "session = \"\"", "a session id cannot be empty"),
+        ("\"claude\"", "\"vim\"", "unknown harness `vim`"),
+        ("\"task\"", "\"../out\"", "`../out` cannot be a kind"),
+        ("from = 2", "form = 2", "form"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        assert!(CLOSED.contains(from), "{from}");
+        put(dir.path(), "7", &CLOSED.replacen(from, to, 1));
+        let error = format!("{:#}", store.all().unwrap_err());
+        assert!(error.contains("nitties/7/nitty.md") && error.contains(why), "{error}");
+    }
 }

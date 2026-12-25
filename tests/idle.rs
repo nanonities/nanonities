@@ -77,7 +77,7 @@ fn an_idle_process_ends_and_its_chat_goes_on() {
     wait_for("the idle one to end", || !live(&env).contains(&idle));
     std::thread::sleep(Duration::from_secs(5));
     assert_eq!(live(&env), [turn, draft, job, handoff, shown]);
-    assert_eq!(store.get(idle).unwrap().meta.state, State::Open);
+    assert_eq!(store.get(idle).unwrap().state(), State::Open);
     // The oldest of six: below the lines the sidebar shows.
     let row = || {
         nanonities::app::rows::gather(&env.ctx)

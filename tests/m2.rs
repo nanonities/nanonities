@@ -78,7 +78,7 @@ fn select(env: &Env, title: &str) {
 }
 
 fn state(env: &Env, id: u32) -> State {
-    env.ctx.store.get(id).unwrap().meta.state
+    env.ctx.store.get(id).unwrap().state()
 }
 
 #[test]
@@ -314,7 +314,7 @@ fn the_sidebar_drives_the_workspace() {
 
     // Writing in a closed nitty's card reopens the same session with that
     // message.
-    let session = store.get(3).unwrap().meta.session.unwrap();
+    let session = store.get(3).unwrap().session().unwrap().id.to_string();
     // The row of its conversation is that of 4, the latest.
     run::show(ctx, 3, true).unwrap();
     wait_for("3's card again", || shown(&env, 3));
@@ -387,7 +387,7 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("nitty 5 on claude", || {
         store
             .get(5)
-            .map(|n| n.meta.harness == Some(Harness::Claude))
+            .map(|n| n.harness() == Some(Harness::Claude))
             .unwrap_or(false)
     });
     assert_eq!(store.get(5).unwrap().parent(), None);
@@ -398,18 +398,15 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("the fake of 5", || !args(store, 5).is_empty());
     t.type_line(&main_pane(&env), "y, build it").unwrap();
     wait_for("the build", || {
-        store.get(6).is_ok_and(|n| n.meta.state == State::Open) && shown(&env, 6)
+        store.get(6).is_ok_and(|n| n.state() == State::Open) && shown(&env, 6)
     });
     assert_eq!(state(&env, 5), State::Closed);
     let build = store.get(6).unwrap();
     assert_eq!(
-        (build.parent(), build.meta.title.as_str(), build.meta.harness),
+        (build.parent(), build.title.as_str(), build.harness()),
         (Some(5), "Build the thing", Some(Harness::Claude))
     );
-    assert_eq!(
-        (store.get(5).unwrap().meta.kind.as_str(), build.meta.kind.as_str()),
-        ("talk", "task")
-    );
+    assert_eq!((store.get(5).unwrap().kind.name(), build.kind.name()), ("talk", "task"));
     wait_for("the fake of 6", || !args(store, 6).is_empty());
     let first = args(store, 6).last().unwrap().clone();
     assert!(

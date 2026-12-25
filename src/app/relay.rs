@@ -104,7 +104,7 @@ pub fn after_tool(ctx: &Ctx, id: u32, raw: &str) -> Result<Option<String>> {
     else {
         return Ok(None);
     };
-    let u = crate::harness::usage::claude(&fs::read_to_string(path)?, n.meta.llm.as_deref());
+    let u = crate::harness::usage::claude(&fs::read_to_string(path)?, n.llm());
     match (limits.step(&u), at) {
         (Step::Stop, Some(_)) => {
             fs::write(n.file(RELAY), STOPPED)?;
@@ -176,7 +176,7 @@ fn left(handoff: &str) -> Option<(&str, &str)> {
 /// Whether this chat's turn has ended with a handoff that n8s asked for and
 /// that leaves work, and nothing runs in the background any more.
 pub fn is_ready(n: &Nitty) -> bool {
-    n.meta.state == State::Open
+    n.state() == State::Open
         && state(n).is_some_and(|s| s == ASKED || s == STOPPED)
         && ![SHIFT, HANDOFF_WAIT].iter().any(|f| n.file(f).exists())
         // Empty: the turn ended, and was not cut short.
@@ -214,7 +214,7 @@ fn seed(store: &Store, n: &Nitty, handoff: &str) -> Result<String> {
     Ok(format!(
         "Continues nitty {} \"{}\", whose context went over budget in the middle of its work. Its handoff:\n\n{done}\n\n{place}What it was asked, if the handoff leaves something unclear: {}\n\n{}\n\n{task}",
         n.id,
-        n.meta.title,
+        n.title,
         n.file(NITTY).display(),
         crate::domain::prompt::REST,
     ))
@@ -229,13 +229,13 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
     let shown = run::is_shown(ctx, id)?;
     // First: a child that fails to start is not tried again and again.
     fs::remove_file(n.file(RELAY))?;
-    let child = create::create_kind(&ctx.store, Some(id), &n.meta.title, &seed, Some(id), &n.meta.kind)?;
+    let child = create::create_kind(&ctx.store, Some(id), &n.title, &seed, Some(id), n.kind.clone())?;
     run::open(
         ctx,
         child.id,
         Layer {
-            harness: n.meta.harness,
-            llm: n.meta.llm.clone(),
+            harness: n.harness(),
+            llm: n.llm().map(String::from),
             ..Layer::default()
         },
     )?;
@@ -249,6 +249,7 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
 mod tests {
     use super::*;
     use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
 
     const L: Limits = Limits {
         ask: 120_000,
@@ -296,7 +297,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "a build", "build it").unwrap();
-        let n = store.start(n.id, "S", Harness::Claude, None).unwrap();
+        let n = store
+            .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
         (dir, store, n)
     }
 

@@ -80,7 +80,7 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
         let n = store.get(id).unwrap();
         assert!(n.file(WAITING).is_file() && !n.file(RETURN).is_symlink());
         assert_eq!(run::close(ctx, id, false).unwrap(), Closed::Done);
-        assert_eq!(store.get(id).unwrap().meta.state, State::Closed);
+        assert_eq!(store.get(id).unwrap().state(), State::Closed);
     }
     let log = fs::read_to_string(store.get(2).unwrap().file(LOG)).unwrap();
     assert!(

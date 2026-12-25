@@ -5,6 +5,7 @@
 use crate::domain::entry::{Entry, fold, from_agent, tag};
 use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
+use crate::domain::nitty::SessionId;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -139,7 +140,7 @@ pub fn pi_timed(transcript: &str) -> Vec<(String, Entry)> {
 
 /// Where pi keeps a session's transcript: `<agent dir>/sessions/--<cwd with
 /// '-' for '/'>--/<time>_<session>.jsonl`.
-pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
+pub fn pi_transcript(cwd: &Path, session: &SessionId) -> Option<std::path::PathBuf> {
     let agent = match std::env::var_os("PI_CODING_AGENT_DIR") {
         Some(d) => std::path::PathBuf::from(d),
         None => std::path::PathBuf::from(std::env::var_os("HOME")?).join(".pi/agent"),
@@ -160,10 +161,10 @@ pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
 /// read.
 pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
-    let session = n.meta.session.as_deref()?;
-    match n.meta.harness? {
-        Harness::Claude => crate::harness::thread::claude_transcript(&root, session),
-        Harness::Pi => pi_transcript(&root, session),
+    let session = n.session()?;
+    match session.harness {
+        Harness::Claude => crate::harness::thread::claude_transcript(&root, &session.id),
+        Harness::Pi => pi_transcript(&root, &session.id),
     }
 }
 
@@ -175,12 +176,12 @@ pub fn read(root: &Path, n: &Nitty) -> Option<(String, PathBuf)> {
 
 type Asked = (PathBuf, u64, Option<SystemTime>, Option<String>);
 /// By session.
-static ASKED: Mutex<Option<HashMap<String, Asked>>> = Mutex::new(None);
+static ASKED: Mutex<Option<HashMap<SessionId, Asked>>> = Mutex::new(None);
 
 /// The question the session's last reply ends with. The transcript is read
 /// again only when its size or time changed.
 pub fn question(root: &Path, n: &Nitty) -> Option<String> {
-    let session = n.meta.session.as_deref()?;
+    let session = &n.session()?.id;
     let mut asked = ASKED.lock().ok()?;
     let asked = asked.get_or_insert_with(HashMap::new);
     let known = asked.get(session);
@@ -194,7 +195,7 @@ pub fn question(root: &Path, n: &Nitty) -> Option<String> {
     }
     let text = std::fs::read_to_string(&path).ok()?;
     let q = last_reply(n, &text).and_then(|r| crate::domain::classify::question(&r));
-    asked.insert(session.to_string(), (path, stamp.0, stamp.1, q.clone()));
+    asked.insert(session.clone(), (path, stamp.0, stamp.1, q.clone()));
     q
 }
 
@@ -208,7 +209,7 @@ pub fn last_reply(n: &Nitty, transcript: &str) -> Option<String> {
 
 /// The entries of a nitty's transcript, each with its time.
 pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
-    if n.meta.harness == Some(Harness::Pi) {
+    if n.harness() == Some(Harness::Pi) {
         pi_timed(transcript)
     } else {
         claude_timed(transcript)
@@ -268,7 +269,7 @@ pub fn claude_user_lines(transcript: &str) -> Vec<String> {
 
 /// Where claude keeps a session's transcript: `<config>/projects/<cwd with
 /// every other character than a letter or digit as '-'>/<session>.jsonl`.
-pub fn claude_transcript(cwd: &Path, session: &str) -> Option<PathBuf> {
+pub fn claude_transcript(cwd: &Path, session: &SessionId) -> Option<PathBuf> {
     let config = match std::env::var_os("CLAUDE_CONFIG_DIR") {
         Some(d) => PathBuf::from(d),
         None => PathBuf::from(std::env::var_os("HOME")?).join(".claude"),
@@ -350,7 +351,7 @@ mod tests {
 
     #[test]
     fn the_transcript_folder_is_the_cwd_with_dashes() {
-        let p = claude_transcript(Path::new("/home/v/my.proj_x"), "S").unwrap();
+        let p = claude_transcript(Path::new("/home/v/my.proj_x"), &"S".parse().unwrap()).unwrap();
         assert!(p.ends_with("projects/-home-v-my-proj-x/S.jsonl"), "{}", p.display());
     }
 }

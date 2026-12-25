@@ -21,7 +21,7 @@ pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
     let mut out = Vec::new();
     for n in store.all()? {
         let ended = || fs::metadata(n.file(WAITING)).is_ok_and(|m| m.len() == 0);
-        if n.meta.state != State::Open || !n.file(RETURN).is_file() || !ended() {
+        if n.state() != State::Open || !n.file(RETURN).is_file() || !ended() {
             continue;
         }
         let written = fs::metadata(n.file(RETURN))?.modified()?;
@@ -49,20 +49,20 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     let (kind, task) = crate::store::of_task(&ctx.store.root, task);
     let seed = format!(
         "The user said yes to building what nitty {id} \"{}\" settled. Its return:\n\n{settled}\n\n{}\n\n{task}",
-        n.meta.title,
+        n.title,
         crate::domain::prompt::BUILD,
     );
     let shown = run::is_shown(ctx, id)?;
     // Not told: the conversation goes on in the build.
     run::end(ctx, id)?;
     let title = crate::domain::text::title_of(task.trim_start_matches(['#', '-', '*', ' ']));
-    let child = create::create_kind(&ctx.store, Some(id), &title, &seed, Some(id), &kind)?;
+    let child = create::create_kind(&ctx.store, Some(id), &title, &seed, Some(id), kind)?;
     run::open(
         ctx,
         child.id,
         Layer {
-            harness: n.meta.harness,
-            llm: n.meta.llm.clone(),
+            harness: n.harness(),
+            llm: n.llm().map(String::from),
             ..Layer::default()
         },
     )?;
@@ -76,13 +76,16 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
 mod tests {
     use super::*;
     use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
 
     #[test]
     fn a_build_is_ready_only_when_its_own_turn_ended() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "t", "").unwrap();
-        store.start(n.id, "S", Harness::Claude, None).unwrap();
+        store
+            .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
         let ready = || builds_ready(&store).unwrap() == [n.id];
         fs::write(n.file(RETURN), "- Decided: x\n\n## Next\n\nBuild x").unwrap();
         assert!(!ready(), "the turn is running");

@@ -236,7 +236,7 @@ fn main() -> Result<()> {
         }
         Cmd::New { title, under, seed } => {
             let n = Store::find(&cwd)?.create(under, &title, &seed)?;
-            println!("{} {}", n.id, n.meta.title);
+            println!("{} {}", n.id, n.title);
         }
         Cmd::List => {
             let ctx = Ctx::new(Store::find(&cwd)?)?;
@@ -247,12 +247,12 @@ fn main() -> Result<()> {
             for n in all {
                 let indent = "  ".repeat(n.level() - 1);
                 let star = if live.contains_key(&n.id) { "*" } else { " " };
-                let ret = if n.meta.state == State::Open && n.file(RETURN).exists() {
+                let ret = if n.state() == State::Open && n.file(RETURN).exists() {
                     "  (return written)"
                 } else {
                     ""
                 };
-                println!("{indent}{}{star}{:>3} {}{ret}", n.meta.state.mark(), n.id, n.meta.title);
+                println!("{indent}{}{star}{:>3} {}{ret}", n.state().mark(), n.id, n.title);
             }
         }
         Cmd::Search { words } => {
@@ -263,7 +263,7 @@ fn main() -> Result<()> {
                 eprintln!("nothing found");
             }
             let states: std::collections::BTreeMap<u32, State> =
-                store.all()?.iter().map(|n| (n.id, n.meta.state)).collect();
+                store.all()?.iter().map(|n| (n.id, n.state())).collect();
             for h in hits {
                 let state = states.get(&h.id).map_or("", |s| s.name());
                 // The title is already on the line.
@@ -308,7 +308,7 @@ fn main() -> Result<()> {
         }
         Cmd::Continue { id, title } => {
             let n = create::continue_from(&Store::find(&cwd)?, id, title.as_deref())?;
-            println!("{} {}", n.id, n.meta.title);
+            println!("{} {}", n.id, n.title);
         }
         Cmd::Move { id, parent } => {
             nanonities::app::moves::to(&Store::find(&cwd)?, id, parent)?;

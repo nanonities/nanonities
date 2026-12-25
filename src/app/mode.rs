@@ -54,7 +54,7 @@ pub fn toggle(ctx: &Ctx) -> Result<String> {
     let panes = ctx.tmux.panes().unwrap_or_default();
     for n in ctx.store.all()? {
         // pi has no permission mode.
-        if n.meta.state != State::Open || n.meta.harness != Some(Harness::Claude) {
+        if n.state() != State::Open || n.harness() != Some(Harness::Claude) {
             continue;
         }
         if drive::driven(&n) {

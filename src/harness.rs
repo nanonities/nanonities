@@ -11,6 +11,7 @@ pub mod thread;
 pub mod usage;
 
 use crate::domain::harness::Harness;
+use crate::domain::nitty::SessionId;
 use anyhow::{Result, bail};
 use std::path::Path;
 
@@ -38,7 +39,7 @@ fn model(harness: Harness, llm: &str) -> Result<&str> {
 /// One start or resume of a session.
 pub struct Launch<'a> {
     pub program: &'a str,
-    pub session: &'a str,
+    pub session: &'a SessionId,
     /// Resume an existing session rather than start it.
     pub resume: bool,
     pub name: &'a str,
@@ -73,13 +74,13 @@ pub fn command(harness: Harness, l: &Launch) -> Result<Spec> {
     match harness {
         Harness::Pi => {
             // pi finds or creates the session by id in the current folder.
-            add(&["--session-id", l.session, "--name", l.name]);
+            add(&["--session-id", l.session.as_str(), "--name", l.name]);
         }
         Harness::Claude => {
             if l.resume {
-                add(&["--resume", l.session]);
+                add(&["--resume", l.session.as_str()]);
             } else {
-                add(&["--session-id", l.session, "--name", l.name]);
+                add(&["--session-id", l.session.as_str(), "--name", l.name]);
             }
             if !l.without.is_empty() {
                 // It takes every argument up to the next flag: one follows.
@@ -116,7 +117,7 @@ mod tests {
     fn launch(resume: bool, llm: Option<&'static str>) -> Launch<'static> {
         Launch {
             program: "x",
-            session: "S",
+            session: Box::leak(Box::new("S".parse().unwrap())),
             resume,
             name: "N",
             protocol: "P",

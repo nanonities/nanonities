@@ -182,13 +182,13 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
         .map(|n| {
             let pane = by_id.get(&n.id);
             let running = pane.is_some_and(|p| p.state == "running" && !p.dead);
-            let run = match n.meta.state {
+            let run = match n.state() {
                 State::Open if running => Run::Running,
                 State::Open => Run::Ended,
                 _ => Run::None,
             };
             let usage = crate::harness::usage::of(&ctx.store.root, n);
-            let live = (n.meta.state == State::Open && crate::harness::drive::driven(n))
+            let live = (n.state() == State::Open && crate::harness::drive::driven(n))
                 .then(|| crate::harness::drive::Live::load(n));
             let ask = live.as_ref().and_then(|l| l.asks.first());
             let asks = ask.is_some() || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id));
@@ -207,7 +207,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                         .map_or(if a.wants.is_empty() { &a.title } else { &a.wants }, |q| &q.text)
                         .clone(),
                 ),
-                None if !asks && jobs.is_empty() && ended.is_some() && n.meta.state == State::Open => {
+                None if !asks && jobs.is_empty() && ended.is_some() && n.state() == State::Open => {
                     crate::harness::thread::question(&ctx.store.root, n)
                 }
                 None => None,
@@ -230,8 +230,8 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 id: n.id,
                 parent: n.parent(),
                 level: n.level(),
-                title: n.meta.title.clone(),
-                state: n.meta.state,
+                title: n.title.clone(),
+                state: n.state(),
                 run,
                 pid: pane.filter(|_| run == Run::Running).and_then(|p| p.pid),
                 has_return: std::fs::metadata(n.file(RETURN)).is_ok_and(|m| m.len() > 0),
@@ -248,10 +248,10 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 held: usage.as_ref().map_or(0, |u| u.held()),
                 stats: crate::app::rows::Row {
                     live: run == Run::Running,
-                    open: n.meta.state == State::Open,
+                    open: n.state() == State::Open,
                     waiting: false,
-                    harness: n.meta.harness,
-                    llm: n.meta.llm.clone(),
+                    harness: n.harness(),
+                    llm: n.llm().map(String::from),
                     usage,
                     memory: 0,
                 },

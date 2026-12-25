@@ -155,7 +155,7 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "made it");
 
     // Its own screen and back: one process at a time, the same session.
-    let session = store.get(1).unwrap().meta.session.unwrap();
+    let session = store.get(1).unwrap().session().unwrap().id.to_string();
     wait_for("the turn's end", || waiting(1));
     t.keys(&ws.sidebar, &["M-R"]).unwrap();
     sees(&env, &format!("fake screen of {session}"));
@@ -175,7 +175,7 @@ fn chats_run_headless_under_one_input() {
     // A cut goes on in the same flow, in a new session; staying sends the line.
     wait_for("the turn's end", || waiting(1));
     shift::offer(store, 1, "plan the trip").unwrap();
-    wait_for("the child", || store.get(2).is_ok_and(|c| c.meta.state == State::Open));
+    wait_for("the child", || store.get(2).is_ok_and(|c| c.state() == State::Open));
     sees(&env, "→ plan the trip");
     sees(&env, "› plan the trip");
     assert!(screen(&env).contains("back again"), "the conversation before it stays");
@@ -255,7 +255,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the turn's end", || waiting(2));
     t.type_line(&home, "next step").unwrap();
     wait_for("the handoff's child", || {
-        store.get(4).is_ok_and(|c| c.meta.state == State::Open)
+        store.get(4).is_ok_and(|c| c.state() == State::Open)
     });
     let c = store.get(4).unwrap();
     assert!(
@@ -263,7 +263,7 @@ fn chats_run_headless_under_one_input() {
         "{}",
         c.seed
     );
-    sees(&env, &format!("→ {}", c.meta.title));
+    sees(&env, &format!("→ {}", c.title));
     sees(&env, "› next step");
     assert!(
         line("› Continues nitty").is_none() && line("› Hand this nitty off").is_none(),
@@ -293,9 +293,9 @@ fn chats_run_headless_under_one_input() {
     // A yes to a build: the chat closes, its process ends, the build starts.
     wait_for("the turn's end", || waiting(4));
     t.type_line(&home, "yes, build").unwrap();
-    wait_for("the build", || store.get(5).is_ok_and(|n| n.meta.state == State::Open));
+    wait_for("the build", || store.get(5).is_ok_and(|n| n.state() == State::Open));
     let closed = store.get(4).unwrap();
-    assert_eq!((closed.meta.state, drive::driven(&closed)), (State::Closed, false));
+    assert_eq!((closed.state(), drive::driven(&closed)), (State::Closed, false));
     sees(&env, "→ Build the thing");
     // It knows the whole conversation, the nearest chat first.
     wait_for("its first line", || lines(store, 5).len() > 1);
@@ -340,17 +340,17 @@ fn chats_run_headless_under_one_input() {
     // While a turn runs, a second time, even on the other side.
     t.keys(&ws.sidebar, &["M-X"]).unwrap();
     sees(&env, "5: a turn is running: again to cut it and close");
-    assert_eq!(store.get(5).unwrap().meta.state, State::Open);
+    assert_eq!(store.get(5).unwrap().state(), State::Open);
     // The box's own ✕, on its upper edge.
     click("✕ ╮");
     sees(&env, "5 closed");
     sees(&env, "→ new chat · claude");
     assert!(line("one two").is_none(), "folded: {}", screen(&env));
     for id in [1, 2, 4, 5] {
-        assert_eq!(store.get(id).unwrap().meta.state, State::Closed, "{id}");
+        assert_eq!(store.get(id).unwrap().state(), State::Closed, "{id}");
         assert!(t.pane_of(id).unwrap().is_none());
     }
-    assert_eq!(store.get(3).unwrap().meta.state, State::Open, "another conversation");
+    assert_eq!(store.get(3).unwrap().state(), State::Open, "another conversation");
     // On a closed one, the ✕ of its heading folds it again.
     run::show(ctx, 5, true).unwrap();
     sees(&env, "closed, writing reopens it");
@@ -368,7 +368,7 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "closed, writing reopens it");
     t.type_line(&home, "open again").unwrap();
     sees(&env, "you said open again");
-    assert_eq!(store.get(5).unwrap().meta.state, State::Open);
+    assert_eq!(store.get(5).unwrap().state(), State::Open);
     assert_eq!(one_at_a_time(&env, 5).len(), 2);
 
     // A chat whose harness has its own screen keeps it, as one without a
@@ -397,7 +397,7 @@ fn chats_run_headless_under_one_input() {
     )
     .unwrap();
     wait_for("the new part's chat", || {
-        store.get(split.id + 1).is_ok_and(|c| c.meta.state == State::Open)
+        store.get(split.id + 1).is_ok_and(|c| c.state() == State::Open)
     });
     wait_for("the kept part", || {
         lines(store, split.id)
@@ -439,7 +439,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the end", || {
         !drive::driven(&store.get(split.id).unwrap()) && t.pane_of(split.id).unwrap().is_none()
     });
-    assert_eq!(store.get(split.id).unwrap().meta.state, State::Open);
+    assert_eq!(store.get(split.id).unwrap().state(), State::Open);
     headless::send(ctx, split.id, "still here").unwrap();
     wait_for("the resume", || {
         lines(store, split.id).iter().any(|l| l.contains("still here"))
@@ -503,9 +503,7 @@ fn chats_run_headless_under_one_input() {
     let last = || store.all().unwrap().iter().map(|n| n.id).max().unwrap();
     let flows = || nanonities::store::flow::Flows::new(&store.all().unwrap());
     let opens = |id: u32| {
-        wait_for("the new chat", || {
-            store.get(id).is_ok_and(|c| c.meta.state == State::Open)
-        });
+        wait_for("the new chat", || store.get(id).is_ok_and(|c| c.state() == State::Open));
         wait_for("it is shown", || {
             target::target(store) == Some(target::Target::Chat(id))
         });
@@ -523,7 +521,7 @@ fn chats_run_headless_under_one_input() {
     shift::offer(store, asker, "plan the party").unwrap();
     opens(party);
     assert!(flows().together(asker, party));
-    assert_eq!(store.get(party).unwrap().meta.from, Some(asker));
+    assert_eq!(store.get(party).unwrap().from, Some(asker));
     sees(&env, "→ plan the party");
     sees(&env, "you said Is it blue?");
     // The left pane has one row for both, and it asks nothing.
@@ -568,7 +566,7 @@ fn chats_run_headless_under_one_input() {
     )
     .unwrap();
     wait_for("the first part's chat", || {
-        store.get(trip + 1).is_ok_and(|c| c.meta.state == State::Open)
+        store.get(trip + 1).is_ok_and(|c| c.state() == State::Open)
     });
     opens(trip + 2);
     let f = flows();

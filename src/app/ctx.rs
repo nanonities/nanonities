@@ -90,20 +90,20 @@ impl Ctx {
     /// the command line. A started nitty keeps its harness; a new one runs
     /// a Claude model on the claude CLI only.
     pub(crate) fn settings(&self, n: &Nitty, cli: Layer) -> Result<Settings> {
-        if let (Some(want), Some(have)) = (cli.harness, n.meta.harness)
+        if let (Some(want), Some(have)) = (cli.harness, n.harness())
             && want != have
         {
             bail!("nitty {} runs on {have}: a session stays with its harness", n.id);
         }
         let pinned = Layer {
-            harness: n.meta.harness,
-            llm: n.meta.llm.clone(),
+            harness: n.harness(),
+            llm: n.llm().map(String::from),
             ..Layer::default()
         };
-        if n.meta.state == State::Proposed {
+        if n.state() == State::Proposed {
             return Ok(config::resolve_new([self.global.clone(), self.project()?, pinned], cli));
         }
-        if let (Some(have), Some(llm)) = (n.meta.harness, &cli.llm)
+        if let (Some(have), Some(llm)) = (n.harness(), &cli.llm)
             && have != Harness::Claude
             && config::is_claude_model(llm)
         {

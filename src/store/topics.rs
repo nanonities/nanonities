@@ -277,7 +277,7 @@ impl Topics {
             c.nitties
                 .first()
                 .and_then(|id| all.iter().find(|n| n.id == *id))
-                .map_or_else(|| format!("topic {}", c.id), |n| n.meta.title.clone())
+                .map_or_else(|| format!("topic {}", c.id), |n| n.title.clone())
         })
     }
 
@@ -436,7 +436,7 @@ pub fn share(store: &Store, number: u32, name: &str) -> Result<Id> {
 pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
     let tops_of = |all: &[Nitty]| -> Vec<(u32, String)> {
         let tops = all.iter().filter(|n| n.ancestors.is_empty());
-        tops.map(|n| (n.id, classify::about(&n.meta.title, &n.seed))).collect()
+        tops.map(|n| (n.id, classify::about(&n.title, &n.seed))).collect()
     };
     let tops = tops_of(all);
     let mut ch = Topics::load(store)?;
@@ -554,7 +554,7 @@ mod tests {
         let t: Vec<(u32, String)> = all
             .iter()
             .filter(|n| n.ancestors.is_empty())
-            .map(|n| (n.id, n.meta.title.clone()))
+            .map(|n| (n.id, n.title.clone()))
             .collect();
         ch.assign(&t, 0.5, &none);
         ch.save(&store).unwrap();
@@ -566,7 +566,7 @@ mod tests {
         assert_eq!(sync(&store, &all, 0.5).unwrap(), ch);
         assert!(dir.path().join(".nanonities/topics.toml").is_file());
         assert!(!dir.path().join("nanonities").exists(), "nothing for git");
-        let child = all.iter().find(|n| n.meta.title == "child").unwrap();
+        let child = all.iter().find(|n| n.title == "child").unwrap();
         assert_eq!(
             agents_of(&store, child),
             Some(PathBuf::from("nanonities/topics/1/AGENTS.md"))

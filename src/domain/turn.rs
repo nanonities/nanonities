@@ -83,7 +83,7 @@ pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
         out.last_mut().expect("a turn").entries.push(e);
     }
     if out.is_empty() {
-        out.push(start(n.meta.created.clone()));
+        out.push(start(n.created.clone()));
     }
     out
 }

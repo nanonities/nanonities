@@ -37,7 +37,7 @@ fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
 
 /// A chat's prompts and replies as Markdown, without tool calls.
 fn markdown(store: &Store, n: &Nitty, before: Option<&Nitty>) -> String {
-    let mut out = format!("# Chat {}: {}\n", n.id, n.meta.title);
+    let mut out = format!("# Chat {}: {}\n", n.id, n.title);
     if let Some(b) = before {
         out.push_str(&format!(
             "\nIt goes on from chat {}: {}\n",
@@ -100,7 +100,7 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
         } else {
             String::new()
         };
-        let mut entry = format!("- {} \"{}\"{place}\n", c.id, cut(&c.meta.title, PROMPT_WIDTH));
+        let mut entry = format!("- {} \"{}\"{place}\n", c.id, cut(&c.title, PROMPT_WIDTH));
         let turns = turns_of(store, c);
         let left_out = turns.len().saturating_sub(PROMPTS);
         if left_out > 0 {
@@ -126,7 +126,9 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
 mod tests {
     use super::*;
     use crate::app::create;
+    use crate::domain::nitty::NITTY;
     use crate::store::flow::Flows;
+    use std::fs;
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -138,10 +140,13 @@ mod tests {
     fn a_chat_an_older_n8s_marked_apart_is_in_the_same_conversation() {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
-        let mut two = create::create_from(&store, None, "two", "two", Some(1)).unwrap();
-        two.meta.apart = true;
-        store.save(&two).unwrap();
-        assert!(store.get(2).unwrap().meta.apart, "the file can still be read");
+        let two = create::create_from(&store, None, "two", "two", Some(1)).unwrap();
+        let file = two.file(NITTY);
+        let marked = fs::read_to_string(&file)
+            .unwrap()
+            .replace("from = 1", "from = 1\napart = true");
+        assert!(marked.contains("apart"));
+        fs::write(&file, marked).unwrap();
         create::create_from(&store, None, "three", "three", Some(2)).unwrap();
         let f = Flows::new(&store.all().unwrap());
         assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 1, 1]);

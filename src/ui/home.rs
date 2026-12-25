@@ -250,7 +250,7 @@ fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
 impl Known {
     fn doing(&self) -> Doing {
         let live = self.live.as_ref();
-        match self.nitty.meta.state {
+        match self.nitty.state() {
             State::Closed => Doing::Closed,
             _ if self.asking || live.is_some_and(|l| !l.asks.is_empty()) => Doing::Asks,
             _ if live.is_some_and(|l| l.busy) || (self.screen && !self.waiting) => Doing::Running,
@@ -315,7 +315,7 @@ fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
         // No transcript yet: the seed alone stands for the first turn.
         if let [only] = &turns[..]
             && only.entries.is_empty()
-            && only.at == n.meta.created
+            && only.at == n.created
         {
             turns.clear();
         }
@@ -337,12 +337,7 @@ impl Home {
     /// chosen to be started.
     fn aim(&self) -> Target {
         match self.target.or(self.app.last_chat().map(Target::Chat)) {
-            Some(Target::Chat(id))
-                if self
-                    .known
-                    .get(&id)
-                    .is_none_or(|k| k.nitty.meta.state != State::Proposed) =>
-            {
+            Some(Target::Chat(id)) if self.known.get(&id).is_none_or(|k| k.nitty.state() != State::Proposed) => {
                 Target::Chat(self.app.flows.latest(id))
             }
             t => t.unwrap_or(Target::New { other: false }),
@@ -494,7 +489,7 @@ impl Home {
         let mut known = BTreeMap::new();
         for n in &all {
             // A proposal is only there to be started.
-            if n.meta.state == State::Proposed && self.target != Some(Target::Chat(n.id)) {
+            if n.state() == State::Proposed && self.target != Some(Target::Chat(n.id)) {
                 continue;
             }
             let driven = drive::driven(n);
@@ -555,7 +550,7 @@ impl Home {
     fn remap(&mut self) {
         let node = |n: &Nitty| map::Node {
             id: n.id,
-            title: n.meta.title.clone(),
+            title: n.title.clone(),
             up: crate::store::flow::from(n).or(n.parent()),
             wrote: n.last_write(),
         };
@@ -619,7 +614,7 @@ impl Home {
     fn poll(&mut self, all: bool) {
         let mut changed = all;
         for (id, k) in &mut self.known {
-            if k.nitty.meta.state != State::Open && !all {
+            if k.nitty.state() != State::Open && !all {
                 continue;
             }
             let stamp = fs::metadata(k.nitty.file(LIVE)).and_then(|m| m.modified()).ok();
@@ -683,7 +678,7 @@ impl Home {
             && !self
                 .known
                 .values()
-                .any(|k| k.nitty.meta.state == State::Open && self.app.flows.together(k.nitty.id, id))
+                .any(|k| k.nitty.state() == State::Open && self.app.flows.together(k.nitty.id, id))
         {
             self.app.fold(id);
         }
@@ -915,7 +910,7 @@ impl Home {
             }
             // Enter alone starts a chat that was only proposed.
             KeyCode::Enter if self.editor.text().trim().is_empty() && !alt => {
-                if !self.sending && self.chat().is_some_and(|k| k.nitty.meta.state == State::Proposed) {
+                if !self.sending && self.chat().is_some_and(|k| k.nitty.state() == State::Proposed) {
                     return Act::Send(String::new());
                 }
             }
@@ -1020,14 +1015,14 @@ impl Home {
         if let Some(asker) = self.typing().and_then(|id| self.known.get(&id)) {
             return format!(
                 " → your answer to {}'s question · {} ",
-                asker.nitty.id, asker.nitty.meta.title
+                asker.nitty.id, asker.nitty.title
             );
         }
         let n = &k.nitty;
-        let title: String = n.meta.title.chars().take(40).collect();
-        let harness = n.meta.harness.unwrap_or(default);
+        let title: String = n.title.chars().take(40).collect();
+        let harness = n.harness().unwrap_or(default);
         let used = self.usage.get(&n.id).map(|p| format!(" {p}%")).unwrap_or_default();
-        let state = match n.meta.state {
+        let state = match n.state() {
             State::Proposed => " · ↵ starts it",
             State::Closed => " · closed, writing reopens it",
             State::Open if k.screen => " · in its own screen",
@@ -1432,7 +1427,7 @@ impl Home {
         // A proposal has nothing to close.
         let closes = self
             .chat()
-            .filter(|k| k.nitty.meta.state != State::Proposed)
+            .filter(|k| k.nitty.state() != State::Proposed)
             .map(|k| k.nitty.id);
         self.cross = closes.map(|id| {
             (
@@ -1715,6 +1710,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::nitty::Session;
     use crate::domain::turn;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
@@ -1723,7 +1719,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         store.create(None, "Parsers", "about parsers").unwrap();
-        let n = store.start(1, "S", Harness::Claude, None).unwrap();
+        let n = store
+            .start(1, Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
         let base = Rc::new(turn::turns(&n, Vec::new()));
         let doing = if live.busy { Doing::Running } else { Doing::Waiting };
         let mut h = Home {
@@ -2195,6 +2193,11 @@ mod tests {
         assert_eq!((act, h.editor.text()), (Act::Send("hello".into()), String::new()));
     }
 
+    fn close(h: &mut Home, id: u32) {
+        let nitty = &mut h.known.get_mut(&id).unwrap().nitty;
+        *nitty = nitty.clone().close().unwrap();
+    }
+
     /// Chats 2 and 3 beside [`home`]'s 1, in the order 1, 2, 3.
     fn three(live: Live) -> (Home, tempfile::TempDir) {
         let (mut h, d) = home(live);
@@ -2205,7 +2208,9 @@ mod tests {
             store
                 .create(None, &format!("Chat {id}"), &format!("prompt {id}"))
                 .unwrap();
-            let n = store.start(id, "S", Harness::Claude, None).unwrap();
+            let n = store
+                .start(id, Session::on(Harness::Claude, "S".parse().unwrap()))
+                .unwrap();
             let base = Rc::new(vec![Turn {
                 at: format!("9{id}"),
                 prompt: format!("prompt {id}"),
@@ -2296,7 +2301,7 @@ mod tests {
         );
 
         // 3 closed: its line, and a new prompt, whose box has no ✕.
-        h.known.get_mut(&3).unwrap().nitty.meta.state = State::Closed;
+        close(&mut h, 3);
         h.set(Target::New { other: false });
         h.poll(true);
         h.reported(Told::Closed(3), Instant::now());
@@ -2325,7 +2330,7 @@ mod tests {
     fn talk(live: Live) -> (Home, tempfile::TempDir) {
         let (mut h, d) = three(live);
         for id in [2, 3] {
-            h.known.get_mut(&id).unwrap().nitty.meta.from = Some(id - 1);
+            h.known.get_mut(&id).unwrap().nitty.from = Some(id - 1);
         }
         h.app.flows = Flows::new(h.known.values().map(|k| &k.nitty));
         h.poll(true);
@@ -2360,7 +2365,7 @@ mod tests {
         let s = screen(&mut h);
         assert!(!s.contains("new context") && s.contains("↵ send"), "{s}");
         // One of it closed: the rest goes on.
-        h.known.get_mut(&1).unwrap().nitty.meta.state = State::Closed;
+        close(&mut h, 1);
         h.reported(Told::Closed(1), Instant::now());
         assert_eq!(h.app.open, [1].into());
     }

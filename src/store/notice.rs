@@ -39,7 +39,7 @@ pub const MAX_LINES: usize = 40;
 /// the root first.
 pub fn watched(store: &Store, n: &Nitty) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from(AGENTS)];
-    out.extend(crate::domain::kind::files(&n.meta.kind));
+    out.extend(crate::domain::kind::files(&n.kind));
     out.extend(crate::store::topics::agents_of(store, n));
     let mut dir = store
         .nitties_dir()
@@ -411,7 +411,7 @@ mod tests {
     fn a_chat_watches_the_files_of_its_kind() {
         let (_d, store) = store();
         let talk = store.create(None, "t", "").unwrap();
-        let docs = store.create_kind(None, "d", "", None, "docs").unwrap();
+        let docs = store.create_kind(None, "d", "", None, "docs".parse().unwrap()).unwrap();
         assert_eq!(
             watched(&store, &docs)[1..],
             [

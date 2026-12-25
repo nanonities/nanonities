@@ -43,7 +43,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
         .unwrap();
         wait_for("the fake", || !args(store, n.id).is_empty());
         let n = store.get(n.id).unwrap();
-        let session = n.meta.session.clone().unwrap();
+        let session = n.session().unwrap().id.clone();
 
         // The transcript the harness would write.
         let (path, lines) = if harness == Harness::Claude {
@@ -86,7 +86,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
         let c = store.get(child).unwrap();
         let said = fs::read_to_string(n.file(CONVERSATION)).unwrap();
         assert!(
-            said.contains(&n.meta.title)
+            said.contains(&n.title)
                 && said.contains("which parser")
                 && said.ends_with(&format!("Looking.\n\n{reply}\n")),
             "{said}"

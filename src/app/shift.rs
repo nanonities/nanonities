@@ -69,7 +69,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     }
     let n = ctx.store.get(id)?;
     let settings = ctx.launch_settings()?;
-    let context = classify::context(&n.meta.title, lines.iter().map(String::as_str), settings.window);
+    let context = classify::context(&n.title, lines.iter().map(String::as_str), settings.window);
     let cfg = ShiftCfg {
         min_words: Some(settings.min_words),
         same_above: Some(settings.same_above),
@@ -398,16 +398,16 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
     let seed = format!(
         "Continues nitty {} \"{}\", whose context went over budget. Its handoff:\n\n{}\n\n{}\n\n{}",
         n.id,
-        n.meta.title,
+        n.title,
         handoff.trim(),
         crate::domain::prompt::LINE,
         message.trim()
     );
-    let child = create::create_kind(&ctx.store, Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
+    let child = create::create_kind(&ctx.store, Some(n.id), &n.title, &seed, Some(n.id), n.kind.clone())?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
     let layer = crate::domain::config::Layer {
-        harness: n.meta.harness,
-        llm: n.meta.llm.clone(),
+        harness: n.harness(),
+        llm: n.llm().map(String::from),
         ..crate::domain::config::Layer::default()
     };
     run::open(ctx, child.id, layer)?;
@@ -468,7 +468,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
 
 /// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::domain::nitty::Nitty) -> bool {
-    n.meta.harness == Some(Harness::Claude) && !crate::harness::drive::driven(n)
+    n.harness() == Some(Harness::Claude) && !crate::harness::drive::driven(n)
 }
 
 /// Gives n8s's own words, or a line that waited, to the running session.
@@ -576,8 +576,8 @@ fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
 /// Starts a new subject's session, on the harness of the nitty it came from.
 pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
     let layer = crate::domain::config::Layer {
-        harness: n.meta.harness,
-        llm: n.meta.llm.clone(),
+        harness: n.harness(),
+        llm: n.llm().map(String::from),
         ..crate::domain::config::Layer::default()
     };
     run::open(ctx, child, layer).map(drop)
@@ -731,7 +731,7 @@ fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Res
     let seed = format!(
         "New subject, from nitty {} \"{}\".\nParent: {}{}{note}\n\n{line}",
         n.id,
-        n.meta.title,
+        n.title,
         pointer.display(),
         if note.is_empty() { "" } else { "\n" },
     );
@@ -749,7 +749,7 @@ pub fn placement(ctx: &Ctx, n: &crate::domain::nitty::Nitty, message: &str) -> O
     };
     // Shallow first, then by id: a tie goes to the deeper, then the newer.
     all.sort_by_key(|a| (a.level(), a.id));
-    let texts: Vec<String> = all.iter().map(|a| classify::about(&a.meta.title, &a.seed)).collect();
+    let texts: Vec<String> = all.iter().map(|a| classify::about(&a.title, &a.seed)).collect();
     let above = ctx
         .launch_settings()
         .map_or(crate::domain::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);

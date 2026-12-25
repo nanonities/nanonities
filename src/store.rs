@@ -7,13 +7,13 @@ pub mod flow;
 pub mod held;
 pub mod note;
 pub mod notice;
+pub mod record;
 pub mod selected;
 pub mod topics;
 
 use crate::domain::clock;
-use crate::domain::harness::Harness;
-use crate::domain::kind::{TALK, TASK, file, is_plain};
-use crate::domain::nitty::{DIR, LOG, Meta, NITTY, Nitty, OPENED, RETURN, State, WROTE};
+use crate::domain::kind::{Kind, file};
+use crate::domain::nitty::{DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::Write;
@@ -80,7 +80,7 @@ impl Store {
         let doc = |n: Nitty| {
             // A return that cannot be read hides only itself.
             let ret = n.read_return().ok().flatten().unwrap_or_default();
-            crate::domain::search::Doc::new(n.id, &n.meta.title, &n.seed, &ret)
+            crate::domain::search::Doc::new(n.id, &n.title, &n.seed, &ret)
         };
         Ok(self.all()?.into_iter().map(doc).collect())
     }
@@ -109,13 +109,13 @@ impl Store {
 
     pub fn save(&self, n: &Nitty) -> Result<()> {
         let path = n.file(NITTY);
-        replace(&path, &n.render()?)
+        replace(&path, &record::render(n)?)
     }
 
     /// A new nitty in state `proposed`: a top chat without a parent, else a
     /// child of `parent`, at any depth.
     pub fn create(&self, parent: Option<u32>, title: &str, seed: &str) -> Result<Nitty> {
-        self.create_kind(parent, title, seed, None, TALK)
+        self.create_kind(parent, title, seed, None, Kind::Talk)
     }
 
     /// The same, of any kind, and of a chat that came out of chat `from`.
@@ -126,7 +126,7 @@ impl Store {
         title: &str,
         seed: &str,
         from: Option<u32>,
-        kind: &str,
+        kind: Kind,
     ) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
         let lock = self.lock()?;
@@ -146,17 +146,11 @@ impl Store {
         let n = Nitty {
             id,
             ancestors,
-            meta: Meta {
-                title: title.trim().to_string(),
-                state: State::Proposed,
-                created: clock::now(),
-                kind: kind.to_string(),
-                harness: None,
-                llm: None,
-                session: None,
-                from,
-                apart: false,
-            },
+            title: title.trim().to_string(),
+            created: clock::now(),
+            kind,
+            from,
+            lifecycle: Lifecycle::Proposed(Proposal::default()),
             seed: seed.trim().to_string(),
             dir,
         };
@@ -169,28 +163,18 @@ impl Store {
     }
 
     /// A proposal gets its session: `proposed` becomes `open`.
-    pub fn start(&self, id: u32, session: &str, harness: Harness, llm: Option<&str>) -> Result<Nitty> {
-        let mut n = self.get(id)?;
-        if n.meta.state != State::Proposed {
-            bail!("nitty {id} already has a session");
-        }
-        n.meta.state = State::Open;
-        n.meta.session = Some(session.to_string());
-        n.meta.harness = Some(harness);
-        n.meta.llm = llm.map(str::to_string);
+    pub fn start(&self, id: u32, session: Session) -> Result<Nitty> {
+        let event = format!("opened: {}, session {}", session.harness, session.id);
+        let n = self.get(id)?.start(session)?;
         self.save(&n)?;
-        log(&n, &format!("opened: {harness}, session {session}"), None)?;
+        log(&n, &event, None)?;
         Ok(n)
     }
 
     /// Closes a nitty, with its return if there is one.
     /// The return is copied into the log; `return.md` stays while closed.
     pub fn close(&self, id: u32) -> Result<Nitty> {
-        let mut n = self.get(id)?;
-        if n.meta.state != State::Open {
-            bail!("nitty {id} is not open");
-        }
-        n.meta.state = State::Closed;
+        let n = self.get(id)?.close()?;
         self.save(&n)?;
         match n.read_return()? {
             Some(ret) => log(&n, "closed", Some(&ret))?,
@@ -203,11 +187,7 @@ impl Store {
     /// last return is already in the log, so `return.md` is removed: while
     /// open, its presence means the session has written a new one.
     pub fn reopen(&self, id: u32) -> Result<Nitty> {
-        let mut n = self.get(id)?;
-        if n.meta.state != State::Closed || n.meta.session.is_none() {
-            bail!("nitty {id} is not a closed nitty with a session");
-        }
-        n.meta.state = State::Open;
+        let n = self.get(id)?.reopen()?;
         self.save(&n)?;
         let ret = n.file(RETURN);
         if ret.exists() {
@@ -247,7 +227,9 @@ fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
             continue;
         }
         let text = fs::read_to_string(&file).with_context(|| format!("reading {}", file.display()))?;
-        out.push(Nitty::parse(&text, id, ancestors.to_vec(), sub.clone())?);
+        out.push(
+            record::parse(&text, id, ancestors.to_vec(), sub.clone()).with_context(|| file.display().to_string())?,
+        );
         let mut below = ancestors.to_vec();
         below.push(id);
         walk(&sub, &below, out)?;
@@ -303,7 +285,7 @@ impl Nitty {
         fs::read_to_string(self.file(WROTE))
             .ok()
             .and_then(|s| s.trim().parse().ok())
-            .unwrap_or_else(|| clock::parse(&self.meta.created).unwrap_or(0) * 1000)
+            .unwrap_or_else(|| clock::parse(&self.created).unwrap_or(0) * 1000)
     }
 
     /// When the user was last here, opening it or writing in it, as harnesses
@@ -332,34 +314,11 @@ impl Nitty {
         let text = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
         Ok(Some(text.trim().to_string()).filter(|t| !t.is_empty()))
     }
-
-    fn render(&self) -> Result<String> {
-        let front = toml::to_string(&self.meta)?;
-        Ok(format!("+++\n{front}+++\n\n{}\n", self.seed.trim()))
-    }
-
-    fn parse(text: &str, id: u32, ancestors: Vec<u32>, dir: PathBuf) -> Result<Nitty> {
-        let ctx = || dir.join(NITTY).display().to_string();
-        let rest = text
-            .strip_prefix("+++\n")
-            .with_context(|| format!("{}: no front matter", ctx()))?;
-        let (front, seed) = rest
-            .split_once("\n+++\n")
-            .with_context(|| format!("{}: front matter not closed", ctx()))?;
-        let meta: Meta = toml::from_str(front).with_context(ctx)?;
-        Ok(Nitty {
-            id,
-            ancestors,
-            meta,
-            seed: seed.trim().to_string(),
-            dir,
-        })
-    }
 }
 
 /// The kind a line `Kind: <name>` of a task asks for, and the task without
 /// that line. Without one, or when the project has no such kind, `task`.
-pub fn of_task(root: &Path, task: &str) -> (String, String) {
+pub fn of_task(root: &Path, task: &str) -> (Kind, String) {
     let mut asked = None;
     let mut fenced = false;
     let mut rest = Vec::new();
@@ -373,23 +332,27 @@ pub fn of_task(root: &Path, task: &str) -> (String, String) {
         }
         rest.push(line);
     }
-    let known = |k: &&str| *k == TALK || root.join(file(k)).is_file();
+    let known = |k: &Kind| k.is_talk() || root.join(file(k)).is_file();
     (
-        asked.filter(known).unwrap_or(TASK).to_string(),
+        asked.filter(known).unwrap_or(Kind::Task),
         rest.join("\n").trim().to_string(),
     )
 }
 
 /// The name in a line `Kind: <name>`, which may be marked up.
-fn named(line: &str) -> Option<&str> {
+fn named(line: &str) -> Option<Kind> {
     let line = line.trim_start_matches(['-', '*', '`', ' ']);
-    let name = line.strip_prefix("Kind:")?.trim_matches(['*', '`', ' ', '.']);
-    is_plain(name).then_some(name)
+    line.strip_prefix("Kind:")?
+        .trim_matches(['*', '`', ' ', '.'])
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
+    use crate::domain::nitty::State;
     use std::fs;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -429,7 +392,7 @@ mod tests {
     fn a_nitty_round_trips() {
         let (_d, store) = store();
         let n = store.create(None, "Root topic", "Start here.\n\nTwo lines.").unwrap();
-        assert_eq!((n.id, n.level(), n.meta.state), (1, 1, State::Proposed));
+        assert_eq!((n.id, n.level(), n.state()), (1, 1, State::Proposed));
         assert!(n.dir.ends_with("nitties/1"));
         assert_eq!(store.get(1).unwrap(), n);
         let log = fs::read_to_string(n.file(LOG)).unwrap();
@@ -457,17 +420,17 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "t", "").unwrap();
         assert!(store.close(1).is_err());
-        let n = store.start(1, "S", Harness::Pi, None).unwrap();
-        assert_eq!((n.meta.state, n.meta.session.as_deref()), (State::Open, Some("S")));
-        assert!(store.start(1, "T", Harness::Pi, None).is_err());
+        let n = store.start(1, Session::on(Harness::Pi, "S".parse().unwrap())).unwrap();
+        assert_eq!((n.state(), n.session().unwrap().id.as_str()), (State::Open, "S"));
+        assert!(store.start(1, Session::on(Harness::Pi, "T".parse().unwrap())).is_err());
 
         fs::write(n.file(RETURN), "- Decided: x\n").unwrap();
         let n = store.close(1).unwrap();
-        assert_eq!(n.meta.state, State::Closed);
+        assert_eq!(n.state(), State::Closed);
         assert_eq!(n.read_return().unwrap().as_deref(), Some("- Decided: x"));
 
         let n = store.reopen(1).unwrap();
-        assert_eq!(n.meta.state, State::Open);
+        assert_eq!(n.state(), State::Open);
         assert_eq!(n.read_return().unwrap(), None);
         store.close(1).unwrap();
         let log = fs::read_to_string(n.file(LOG)).unwrap();
@@ -480,15 +443,17 @@ mod tests {
     fn a_chat_is_a_talk_unless_it_says_otherwise() {
         let (_d, store) = store();
         let n = store.create(None, "t", "").unwrap();
-        assert_eq!(n.meta.kind, "talk");
+        assert_eq!(n.kind, Kind::Talk);
         assert!(
             !fs::read_to_string(n.file(NITTY)).unwrap().contains("kind"),
             "as before kinds"
         );
-        assert_eq!(store.get(n.id).unwrap().meta.kind, "talk");
-        let n = store.create_kind(None, "t", "", None, "docs").unwrap();
-        store.start(n.id, "S", Harness::Pi, None).unwrap();
-        assert_eq!(store.get(n.id).unwrap().meta.kind, "docs");
+        assert_eq!(store.get(n.id).unwrap().kind, Kind::Talk);
+        let n = store.create_kind(None, "t", "", None, "docs".parse().unwrap()).unwrap();
+        store
+            .start(n.id, Session::on(Harness::Pi, "S".parse().unwrap()))
+            .unwrap();
+        assert_eq!(store.get(n.id).unwrap().kind.name(), "docs");
     }
 
     #[test]
@@ -507,18 +472,18 @@ mod tests {
         fs::write(kinds.join("docs.md"), "x").unwrap();
         fs::write(dir.path().join("nanonities/out.md"), "x").unwrap();
         let of = |t: &str| of_task(dir.path(), t);
-        let is = |k: &str, t: &str| (k.to_string(), t.to_string());
-        assert_eq!(of("Build x\n\nAll."), is(TASK, "Build x\n\nAll."));
+        let is = |k: &str, t: &str| (k.parse::<Kind>().unwrap(), t.to_string());
+        assert_eq!(of("Build x\n\nAll."), is("task", "Build x\n\nAll."));
         assert_eq!(of("Build x\nKind: docs\n\nAll."), is("docs", "Build x\n\nAll."));
         assert_eq!(of("- **Kind:** `docs`\nBuild x"), is("docs", "Build x"));
-        assert_eq!(of("Build x\nKind: talk"), is(TALK, "Build x"));
-        assert_eq!(of("Build x\nKind: other"), is(TASK, "Build x"), "no such file");
+        assert_eq!(of("Build x\nKind: talk"), is("talk", "Build x"));
+        assert_eq!(of("Build x\nKind: other"), is("task", "Build x"), "no such file");
         // Not a plain name: no kind, and the line is part of the task.
-        assert_eq!(of("Build x\nKind: ../out"), is(TASK, "Build x\nKind: ../out"));
-        assert_eq!(of("Build x\nKind: docs or so"), is(TASK, "Build x\nKind: docs or so"));
+        assert_eq!(of("Build x\nKind: ../out"), is("task", "Build x\nKind: ../out"));
+        assert_eq!(of("Build x\nKind: docs or so"), is("task", "Build x\nKind: docs or so"));
         assert_eq!(
             of("Build x\n```\nKind: docs\n```"),
-            is(TASK, "Build x\n```\nKind: docs\n```")
+            is("task", "Build x\n```\nKind: docs\n```")
         );
     }
 }

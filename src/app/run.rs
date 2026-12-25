@@ -186,14 +186,14 @@ pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
 /// Whether closing the nitty would cut a turn.
 pub fn busy(ctx: &Ctx, n: &Nitty) -> Result<bool> {
     let running = ctx.tmux.pane_of(n.id)?.is_some_and(|p| p.state == "running" && !p.dead);
-    Ok(n.meta.state == State::Open && running && !n.file(WAITING).exists() && n.read_return()?.is_none())
+    Ok(n.state() == State::Open && running && !n.file(WAITING).exists() && n.read_return()?.is_none())
 }
 
 /// Closes one nitty as [`close`] does, whatever runs, and tells no one: its
 /// conversation may go on.
 pub fn end(ctx: &Ctx, id: u32) -> Result<()> {
     let n = ctx.store.get(id)?;
-    if n.meta.state != State::Open {
+    if n.state() != State::Open {
         bail!("nitty {id} is not open");
     }
     let pane = ctx.tmux.pane_of(id)?;
@@ -222,9 +222,7 @@ pub fn end(ctx: &Ctx, id: u32) -> Result<()> {
 pub fn closed(ctx: &Ctx, id: u32) -> Result<()> {
     let all = ctx.store.all()?;
     let flows = Flows::new(&all);
-    let over = !all
-        .iter()
-        .any(|n| n.meta.state == State::Open && flows.together(n.id, id));
+    let over = !all.iter().any(|n| n.state() == State::Open && flows.together(n.id, id));
     if over && target(&ctx.store).is_none_or(|t| matches!(t, Target::Chat(at) if flows.together(at, id))) {
         set_target(&ctx.store, Target::New { other: false })?;
     }

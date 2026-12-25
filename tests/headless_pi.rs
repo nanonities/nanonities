@@ -224,7 +224,7 @@ fn pi_chats_run_headless_too() {
     sees(&env, "you said now then");
 
     // pi's own screen and back: one process at a time, the same session.
-    let session = store.get(1).unwrap().meta.session.unwrap();
+    let session = store.get(1).unwrap().session().unwrap().id.to_string();
     wait_for("the turn's end", || waiting(1));
     t.keys(&ws.sidebar, &["M-R"]).unwrap();
     sees(&env, &format!("pi's screen of {session}"));
@@ -253,7 +253,7 @@ fn pi_chats_run_headless_too() {
     wait_for("the turn's end", || waiting(1));
     t.type_line(&home, "next step").unwrap();
     wait_for("the handoff's child", || {
-        store.get(2).is_ok_and(|c| c.meta.state == State::Open)
+        store.get(2).is_ok_and(|c| c.state() == State::Open)
     });
     let c = store.get(2).unwrap();
     assert!(
@@ -261,7 +261,7 @@ fn pi_chats_run_headless_too() {
         "{}",
         c.seed
     );
-    sees(&env, &format!("→ {}", c.meta.title));
+    sees(&env, &format!("→ {}", c.title));
 
     // It ends in the middle: said why, not by its first warning, and the line
     // is kept.
@@ -277,9 +277,9 @@ fn pi_chats_run_headless_too() {
     // A yes to a build closes the chat, and the build runs on pi too.
     wait_for("the turn's end", || waiting(2));
     t.type_line(&home, "yes, build").unwrap();
-    wait_for("the build", || store.get(3).is_ok_and(|n| n.meta.state == State::Open));
+    wait_for("the build", || store.get(3).is_ok_and(|n| n.state() == State::Open));
     let closed = store.get(2).unwrap();
-    assert_eq!((closed.meta.state, drive::driven(&closed)), (State::Closed, false));
+    assert_eq!((closed.state(), drive::driven(&closed)), (State::Closed, false));
     wait_for("the turn's end", || waiting(3));
     assert!(drive::driven(&store.get(3).unwrap()));
 

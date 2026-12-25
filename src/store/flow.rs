@@ -29,7 +29,7 @@ pub fn from(n: &Nitty) -> Option<u32> {
                 .ok()
         })
     };
-    n.meta.from.or_else(told).filter(|f| *f < n.id)
+    n.from.or_else(told).filter(|f| *f < n.id)
 }
 
 /// Which conversation each chat is in, and which chat of it takes the user's
@@ -143,7 +143,7 @@ mod tests {
         store.wrote(&store.get(1).unwrap()).unwrap();
         assert_eq!(Flows::new(&store.all().unwrap()).latest(three.id), 1);
         // Stored, and read back.
-        assert_eq!(store.get(4).unwrap().meta.from, Some(3));
+        assert_eq!(store.get(4).unwrap().from, Some(3));
         assert!(
             !std::fs::read_to_string(store.get(1).unwrap().file(crate::domain::nitty::NITTY))
                 .unwrap()

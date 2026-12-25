@@ -77,12 +77,15 @@ pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
 mod tests {
     use super::*;
     use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
 
     fn open() -> (tempfile::TempDir, Store, Nitty) {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "a build", "build it").unwrap();
-        let n = store.start(n.id, "S", Harness::Claude, None).unwrap();
+        let n = store
+            .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
         (dir, store, n)
     }
 

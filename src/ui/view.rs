@@ -88,7 +88,7 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
                     let title = all
                         .iter()
                         .find(|c| c.id == topic)
-                        .map_or(String::new(), |c| c.meta.title.clone());
+                        .map_or(String::new(), |c| c.title.clone());
                     (format!("# {title}"), None)
                 }
             };
@@ -107,8 +107,8 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
             Row {
                 id: n.id,
                 level,
-                title: n.meta.title.clone(),
-                closed: n.meta.state == State::Closed,
+                title: n.title.clone(),
+                closed: n.state() == State::Closed,
                 crumb,
                 heading,
             }

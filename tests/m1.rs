@@ -36,7 +36,7 @@ fn three_in_parallel_close_continue_reopen() {
     assert_eq!(a[0], "--session-id");
     assert!(a.last().unwrap().starts_with("[nanonities] nitty 1: one"));
     assert!(a.last().unwrap().ends_with("Seed of one."));
-    assert_eq!(store.get(1).unwrap().meta.state, State::Open);
+    assert_eq!(store.get(1).unwrap().state(), State::Open);
 
     // A live session is never started twice.
     let (opened, w) = run::open(ctx, 1, Layer::default()).unwrap();
@@ -48,7 +48,7 @@ fn three_in_parallel_close_continue_reopen() {
     ctx.tmux.type_line(&panes[0], "write the return").unwrap();
     wait_for("the return", || store.get(1).unwrap().file(RETURN).exists());
     assert_eq!(run::close(ctx, 1, false).unwrap(), Closed::Done);
-    assert_eq!(store.get(1).unwrap().meta.state, State::Closed);
+    assert_eq!(store.get(1).unwrap().state(), State::Closed);
     assert!(!ctx.tmux.live().unwrap().contains_key(&1));
 
     // A new one continues from it.
@@ -60,7 +60,7 @@ fn three_in_parallel_close_continue_reopen() {
 
     // Another closes in the middle of a turn, with a collected return, and
     // reopens its own session.
-    let session = store.get(2).unwrap().meta.session.unwrap();
+    let session = store.get(2).unwrap().session().unwrap().id.to_string();
     assert_eq!(run::close(ctx, 2, true).unwrap(), Closed::Done);
     assert!(
         store
@@ -78,7 +78,7 @@ fn three_in_parallel_close_continue_reopen() {
     let a = args(store, 2);
     assert_eq!(a[..2], ["--session-id".to_string(), session]);
     assert!(!a.contains(&"--".to_string()), "a resume sends no first message");
-    assert_eq!(store.get(2).unwrap().meta.state, State::Open);
+    assert_eq!(store.get(2).unwrap().state(), State::Open);
 
     // A session whose process ended resumes too.
     ctx.tmux.kill(&panes[2]).unwrap();

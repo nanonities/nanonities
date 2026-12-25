@@ -75,11 +75,11 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
         return Ok((Opened::Live, p.id));
     }
     // A slash command goes alone: nothing is added to it.
-    let alone = message.filter(|m| n.meta.state != State::Proposed && driver::command(m).is_some());
+    let alone = message.filter(|m| n.state() != State::Proposed && driver::command(m).is_some());
     let known = thread::path_of(&ctx.store.root, &n).is_some_and(|p| p.is_file());
     let (opened, mut spec) = launch::prepare(ctx, id, cli, message.filter(|_| alone.is_none()))?;
     let n = ctx.store.get(id)?;
-    let harness = n.meta.harness.context("no harness")?;
+    let harness = n.harness().context("no harness")?;
     let driver = drive::driver(harness).context("no headless driver")?;
     let first = spec
         .argv
@@ -189,7 +189,7 @@ pub fn close(ctx: &Ctx, n: &Nitty) -> Result<()> {
 
 /// Whether a chat waits for an answer: a permission, or a question.
 pub fn asks(n: &Nitty) -> bool {
-    n.meta.state == State::Open && driven(n) && !Live::load(n).asks.is_empty()
+    n.state() == State::Open && driven(n) && !Live::load(n).asks.is_empty()
 }
 
 /// Fits the workspace to the switch: with it on, the main area is the

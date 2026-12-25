@@ -12,6 +12,7 @@ use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
 use nanonities::domain::harness::Harness;
+use nanonities::domain::nitty::Session;
 use nanonities::domain::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::store::held;
 use std::fs;
@@ -122,13 +123,13 @@ fn a_claude_nitty_cuts_a_new_subject() {
     // old session's input.
     shift::offer(store, 1, "plan the holiday trip").unwrap();
     wait_for("the child started", || {
-        store.get(2).is_ok_and(|c| c.meta.harness.is_some())
+        store.get(2).is_ok_and(|c| c.harness().is_some())
     });
     let child = store.get(2).unwrap();
     // Placement follows meaning: a trip is nothing like parsers, so it
     // opens at the top; without the model it stays under the old nitty.
     assert!(matches!(child.parent(), None | Some(1)), "{:?}", child.parent());
-    assert_eq!(child.meta.harness, Some(Harness::Claude));
+    assert_eq!(child.harness(), Some(Harness::Claude));
     assert!(child.seed.ends_with("plan the holiday trip"), "{}", child.seed);
     wait_for("ctrl+c in the old pane", || {
         lines(store, 1).last().map(String::as_str) == Some("INT")
@@ -274,7 +275,7 @@ fn a_claude_nitty_over_budget_hands_off() {
 
     // The transcript claude would write: past 200k the window is taken as
     // 1M, so this is 21% of it and still over the budget.
-    let session = store.get(1).unwrap().meta.session.unwrap();
+    let session = store.get(1).unwrap().session().unwrap().id.clone();
     let path = nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
     let path = env
         .dir
@@ -315,7 +316,7 @@ fn a_claude_nitty_over_budget_hands_off() {
     // The session writes it; the child opens, seeded with it and the line.
     fs::write(store.get(1).unwrap().file(held::HANDOFF), "- Next: finish the parser").unwrap();
     wait_for("the child started", || {
-        store.get(2).is_ok_and(|c| c.meta.harness.is_some())
+        store.get(2).is_ok_and(|c| c.harness().is_some())
     });
     let child = store.get(2).unwrap();
     assert_eq!(child.parent(), Some(1));
@@ -355,7 +356,7 @@ fn a_long_turn_is_handed_over_by_itself() {
     let store = &ctx.store;
     run::workspace(ctx).unwrap();
     let n = store
-        .create_kind(None, "A build", "build the parser", None, "docs")
+        .create_kind(None, "A build", "build the parser", None, "docs".parse().unwrap())
         .unwrap();
     run::open(
         ctx,
@@ -405,11 +406,11 @@ fn a_long_turn_is_handed_over_by_itself() {
     assert!(store.get(2).is_err(), "the turn still runs");
     fs::write(n.file("waiting"), "").unwrap();
     wait_for("the child started", || {
-        store.get(2).is_ok_and(|c| c.meta.harness.is_some())
+        store.get(2).is_ok_and(|c| c.harness().is_some())
     });
     let child = store.get(2).unwrap();
-    assert_eq!((child.parent(), child.meta.from), (Some(1), Some(1)));
-    assert_eq!(child.meta.kind, "docs", "the relay keeps the kind");
+    assert_eq!((child.parent(), child.from), (Some(1), Some(1)));
+    assert_eq!(child.kind.name(), "docs", "the relay keeps the kind");
     assert!(
         child.seed.contains("The lexer is done.") && child.seed.ends_with("The tests."),
         "{}",
@@ -424,7 +425,7 @@ fn a_long_turn_is_handed_over_by_itself() {
     assert!(
         spec.argv
             .iter()
-            .any(|a| a == nanonities::domain::kind::instructions("docs", false))
+            .any(|a| a == nanonities::domain::kind::instructions(&child.kind, false))
     );
 }
 
@@ -432,10 +433,14 @@ fn a_long_turn_is_handed_over_by_itself() {
 /// user, then `reply`.
 fn transcript_of_1(env: &Env, reply: &str, tokens: u64) -> std::path::PathBuf {
     let store = &env.ctx.store;
-    if store.get(1).unwrap().meta.session.is_none() {
-        store.start(1, "S", Harness::Claude, None).unwrap();
+    if store.get(1).unwrap().session().is_none() {
+        store
+            .start(1, Session::on(Harness::Claude, "S".parse().unwrap()))
+            .unwrap();
     }
-    let path = nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
+    let path =
+        nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), &"S".parse().unwrap())
+            .unwrap();
     let path = env
         .dir
         .path()
@@ -608,7 +613,9 @@ fn own_edits_are_left_out_and_queued_notes_are_added() {
 
     // Resumed: with no message everything stays for the next line; the
     // notes stay queued for the hook, the notice goes in the message.
-    store.start(n.id, "S", Harness::Claude, None).unwrap();
+    store
+        .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+        .unwrap();
     store.close(n.id).unwrap();
     fs::write(&agents, "changed while closed\n").unwrap();
     n8s(&["note", "1", "while closed"], n.id, "");
@@ -677,8 +684,8 @@ fn a_split_line_opens_its_new_parts() {
             !(store.get(id).is_err() || args(store, id).is_empty())
         });
         let child = store.get(id).unwrap();
-        assert_eq!(child.meta.title, title);
-        assert_eq!(child.meta.harness, Some(Harness::Claude));
+        assert_eq!(child.title, title);
+        assert_eq!(child.harness(), Some(Harness::Claude));
         assert_eq!(nanonities::domain::split::own(&child.seed).as_deref(), Some(part));
         assert!(child.seed.contains("1. make the parser faster"), "{}", child.seed);
     }
@@ -806,8 +813,8 @@ fn a_new_prompt_opens_a_chat_per_subject() {
             !(store.get(id).is_err() || args(store, id).is_empty())
         });
         let n = store.get(id).unwrap();
-        assert_eq!((n.meta.title.as_str(), n.parent()), (title, None));
-        assert_eq!(n.meta.harness, Some(Harness::Claude));
+        assert_eq!((n.title.as_str(), n.parent()), (title, None));
+        assert_eq!(n.harness(), Some(Harness::Claude));
         assert_eq!(nanonities::domain::split::own(&n.seed).as_deref(), Some(part));
         assert!(nanonities::domain::prompt::prompt_of(&n).starts_with("Today:"));
     }

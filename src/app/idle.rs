@@ -117,7 +117,7 @@ fn due(secs: u64, live: usize, l: IdleLimits) -> bool {
 fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
     let n = ctx.store.get(id)?;
     let held = [SHIFT, PASS, HANDOFF_WAIT].iter().any(|f| n.file(f).exists());
-    if n.meta.state != State::Open
+    if n.state() != State::Open
         || !n.file(WAITING).exists()
         || held
         || crate::app::relay::is_ready(&n)
@@ -148,10 +148,7 @@ fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
         return Ok((is_free(&live) && drive::requests(&n.dir, live.read).0.is_empty()).then_some(harness));
     }
     let screen = ctx.tmux.capture_styled(&pane.id)?;
-    Ok(n.meta
-        .harness
-        .is_some_and(|h| input_empty(h, &screen))
-        .then_some(harness))
+    Ok(n.harness().is_some_and(|h| input_empty(h, &screen)).then_some(harness))
 }
 
 /// Whether a driven chat has nothing left to do or to ask.

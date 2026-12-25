@@ -155,14 +155,14 @@ pub fn pi(text: &str) -> Option<Usage> {
 /// A nitty's numbers, if its harness writes them where n8s can read.
 /// A transcript is read again only when its size or time changed.
 pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
-    if n.meta.harness == Some(Harness::Pi) {
+    if n.harness() == Some(Harness::Pi) {
         return pi(&std::fs::read_to_string(n.file(crate::harness::usage::USAGE)).ok()?);
     }
-    if n.meta.harness != Some(Harness::Claude) {
+    if n.harness() != Some(Harness::Claude) {
         return None;
     }
     let root = root.canonicalize().ok()?;
-    let path = claude_transcript(&root, n.meta.session.as_deref()?)?;
+    let path = claude_transcript(&root, &n.session()?.id)?;
     let meta = std::fs::metadata(&path).ok()?;
     let key = (meta.len(), meta.modified().ok());
     let mut cache = CACHE.lock().ok()?;
@@ -173,7 +173,7 @@ pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
         return Some(u.clone());
     }
     let text = std::fs::read_to_string(&path).ok()?;
-    let u = claude(&text, n.meta.llm.as_deref());
+    let u = claude(&text, n.llm());
     cache.insert(path, (key.0, key.1, u.clone()));
     Some(u)
 }

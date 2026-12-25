@@ -73,7 +73,7 @@ impl Chat {
         let top = n.ancestors.first().copied().unwrap_or(n.id);
         let topic = topics.of(top).map(|t| Topics::title(t, all));
         Chat {
-            title: n.meta.title.clone(),
+            title: n.title.clone(),
             parent: n.parent(),
             topic,
             doing,
@@ -863,7 +863,7 @@ impl Reader {
             return turns.clone();
         }
         let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let claude = n.meta.harness == Some(Harness::Claude);
+        let claude = n.harness() == Some(Harness::Claude);
         let entries = if self.commands && claude {
             thread::claude_entries(&text, true)
         } else {
@@ -885,9 +885,9 @@ impl Reader {
         let all = ctx.store.all()?;
         // Read only: the sidebar puts new chats in their topic.
         let topics = Topics::load(&ctx.store).unwrap_or_default();
-        let flows = Flows::new(all.iter().filter(|n| n.meta.state != State::Proposed));
+        let flows = Flows::new(all.iter().filter(|n| n.state() != State::Proposed));
         let (mut chats, mut turns) = (BTreeMap::new(), BTreeMap::new());
-        for n in all.iter().filter(|n| n.meta.state != State::Proposed) {
+        for n in all.iter().filter(|n| n.state() != State::Proposed) {
             let live = panes
                 .iter()
                 .any(|p| p.nitty == Some(n.id) && p.state == "running" && !p.dead);

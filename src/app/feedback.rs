@@ -82,7 +82,7 @@ pub(crate) fn folder(ctx: &Ctx, id: Option<u32>) -> Result<PathBuf> {
 /// The version, the OS and the harness: all that n8s adds.
 pub(crate) fn footer(ctx: &Ctx, id: Option<u32>) -> Result<String> {
     let harness = match id {
-        Some(id) => ctx.store.get(id)?.meta.harness,
+        Some(id) => ctx.store.get(id)?.harness(),
         None => None,
     };
     let harness = harness.map_or_else(|| ctx.default_harness(), Ok)?;

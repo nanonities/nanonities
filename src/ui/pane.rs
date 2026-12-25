@@ -64,8 +64,8 @@ pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result
         }
         first = false;
         let n = ctx.store.get(id)?;
-        set_state(if n.meta.state == State::Open { "ended" } else { "card" });
-        println!("\r\n\x1b[2m{}\x1b[0m", hint(n.meta.state));
+        set_state(if n.state() == State::Open { "ended" } else { "card" });
+        println!("\r\n\x1b[2m{}\x1b[0m", hint(n.state()));
         let line = prompt()?;
         match crate::app::feedback::taken(ctx, Some(id), &line) {
             Ok(false) => {}
@@ -84,21 +84,21 @@ pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result
 
 /// The card of a nitty without a running session.
 pub fn card(n: &Nitty) -> String {
-    let state = match n.meta.state {
+    let state = match n.state() {
         State::Proposed => "proposed",
         State::Open => "open, its session is not running",
         State::Closed => "closed",
     };
     // The whole prompt: the cut title is for the sidebar only.
     let mut out = format!("\x1b[1mchat {}\x1b[0m · {state}", n.id);
-    if let Some(h) = &n.meta.harness {
+    if let Some(h) = &n.harness() {
         out.push_str(&format!(" · {h}"));
     }
     out.push_str("\n\n");
-    if n.meta.state != State::Proposed {
+    if n.state() != State::Proposed {
         out.push_str(&format!("Prompt:\n{}\n\n", prompt::prompt_of(n)));
     }
-    match (n.meta.state, n.read_return().ok().flatten()) {
+    match (n.state(), n.read_return().ok().flatten()) {
         (State::Proposed, _) => out.push_str(&format!("Seed:\n{}\n", n.seed)),
         (State::Closed, Some(ret)) => out.push_str(&format!("Return:\n{ret}\n")),
         (State::Closed, None) => out.push_str("Closed without a return.\n"),
@@ -188,6 +188,7 @@ fn keep_on_signals() {
 mod tests {
     use super::*;
     use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
     use crate::store::Store;
 
     #[test]
@@ -200,7 +201,7 @@ mod tests {
             c.contains("chat 1\x1b[0m · proposed") && c.ends_with("Seed:\nDo the thing.\n"),
             "{c}"
         );
-        store.start(1, "S", Harness::Pi, None).unwrap();
+        store.start(1, Session::on(Harness::Pi, "S".parse().unwrap())).unwrap();
         std::fs::write(n.file(crate::domain::nitty::RETURN), "- Decided: x").unwrap();
         let c = card(&store.close(1).unwrap());
         assert!(

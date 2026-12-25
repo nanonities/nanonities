@@ -1,6 +1,7 @@
 //! A new chat that comes out of another one, and the first message of a
 //! chat's session.
 
+use crate::domain::kind::Kind;
 use crate::domain::nitty::{AGENTS, Nitty, RETURN, State};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
@@ -9,7 +10,7 @@ use std::fs;
 /// A new talk, for a chat that came out of chat `from`: it goes on with
 /// that conversation, so what was said there is written down for it.
 pub fn create_from(store: &Store, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>) -> Result<Nitty> {
-    create_kind(store, parent, title, seed, from, crate::domain::kind::TALK)
+    create_kind(store, parent, title, seed, from, Kind::Talk)
 }
 
 /// The same, of a kind other than a talk.
@@ -19,7 +20,7 @@ pub fn create_kind(
     title: &str,
     seed: &str,
     from: Option<u32>,
-    kind: &str,
+    kind: Kind,
 ) -> Result<Nitty> {
     let n = store.create_kind(parent, title, seed, from, kind)?;
     if from.is_some() {
@@ -33,7 +34,7 @@ pub fn create_kind(
 /// child.
 pub fn continue_from(store: &Store, id: u32, title: Option<&str>) -> Result<Nitty> {
     let n = store.get(id)?;
-    if n.meta.state != State::Closed {
+    if n.state() != State::Closed {
         bail!("nitty {id} is not closed");
     }
     let ret = n
@@ -41,8 +42,8 @@ pub fn continue_from(store: &Store, id: u32, title: Option<&str>) -> Result<Nitt
         .with_context(|| format!("nitty {id} closed without a return"))?;
     let title = title
         .map(str::to_string)
-        .unwrap_or_else(|| format!("{} (continued)", n.meta.title));
-    let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.meta.title);
+        .unwrap_or_else(|| format!("{} (continued)", n.title));
+    let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.title);
     create_from(store, Some(n.id), &title, &seed, Some(n.id))
 }
 
@@ -53,10 +54,10 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
     let mut out = format!(
         "[nanonities] nitty {}: {}\nReturn file: {}\n",
         n.id,
-        n.meta.title,
+        n.title,
         n.file(RETURN).display()
     );
-    let kinds: Vec<_> = crate::domain::kind::files(&n.meta.kind)
+    let kinds: Vec<_> = crate::domain::kind::files(&n.kind)
         .iter()
         .map(|f| store.root.join(f))
         .filter(|p| p.exists())
@@ -74,7 +75,7 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
     // Only a talk reads the topic's file whole (Closing point 16).
     if let Some(rel) = crate::store::topics::agents_of(store, n) {
         let path = store.root.join(rel);
-        let text = if n.meta.kind == crate::domain::kind::TALK {
+        let text = if n.kind.is_talk() {
             String::new()
         } else {
             fs::read_to_string(&path).unwrap_or_default()
@@ -117,6 +118,7 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
 mod tests {
     use super::*;
     use crate::domain::harness::Harness;
+    use crate::domain::nitty::Session;
     use crate::domain::nitty::without_header;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -130,12 +132,14 @@ mod tests {
         let (_d, store) = store();
         for (parent, title) in [(None, "a"), (Some(1), "b"), (Some(2), "c")] {
             let n = store.create(parent, title, "").unwrap();
-            store.start(n.id, "S", Harness::Pi, None).unwrap();
+            store
+                .start(n.id, Session::on(Harness::Pi, "S".parse().unwrap()))
+                .unwrap();
             fs::write(n.file(RETURN), format!("return of {title}")).unwrap();
             store.close(n.id).unwrap();
         }
         let next = continue_from(&store, 1, None).unwrap();
-        assert_eq!((next.parent(), next.meta.title.as_str()), (Some(1), "a (continued)"));
+        assert_eq!((next.parent(), next.title.as_str()), (Some(1), "a (continued)"));
         assert!(next.seed.ends_with("return of a"));
         let next = continue_from(&store, 3, Some("c2")).unwrap();
         assert_eq!((next.parent(), next.level()), (Some(3), 4));
@@ -183,7 +187,11 @@ mod tests {
     #[test]
     fn the_first_message_gives_each_kind_its_files() {
         let (_d, store) = store();
-        let of = |kind| store.create_kind(None, kind, "Do it.", None, kind).unwrap();
+        let of = |kind: &str| {
+            store
+                .create_kind(None, kind, "Do it.", None, kind.parse().unwrap())
+                .unwrap()
+        };
         let (talk, task, docs) = (of("talk"), of("task"), of("docs"));
         for n in [&talk, &task, &docs] {
             assert_eq!(first_message(&store, n).lines().count(), 4, "nothing to read");

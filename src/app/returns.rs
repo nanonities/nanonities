@@ -32,7 +32,7 @@ pub fn write(root: &Path, n: &Nitty) -> Result<()> {
 
 /// The collected return. `transcript` is the session's, and its path.
 pub(crate) fn text(root: &Path, n: &Nitty, transcript: Option<(String, PathBuf)>) -> String {
-    let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.meta.title);
+    let mut out = format!("# Return: chat {}, {}\n\n", n.id, n.title);
     out.push_str("Collected by n8s when the chat closed; no model wrote it.\n\n");
 
     let prompt = crate::domain::prompt::prompt_of(n);

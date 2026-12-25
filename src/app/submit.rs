@@ -47,12 +47,10 @@ pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
             .iter()
             .find(|n| n.id == id)
             .with_context(|| format!("no nitty {id}"))?
-            .meta
-            .state;
+            .state();
         let flows = Flows::new(&all);
         let whole = ctx.launch_settings()?.headless;
-        let goes =
-            |n: &&Nitty| n.meta.state == State::Open && if whole { flows.together(n.id, id) } else { n.id == id };
+        let goes = |n: &&Nitty| n.state() == State::Open && if whole { flows.together(n.id, id) } else { n.id == id };
         let open: Vec<&Nitty> = all.iter().filter(goes).collect();
         let timeline = in_main(ctx)?;
         if open.is_empty() && !(state == State::Closed && timeline) {
@@ -128,7 +126,7 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
         ctx.tmux.paste(&pane, text)?;
         return Ok(Sent::Screen(id));
     }
-    if n.meta.state != State::Proposed && driver::command(text).is_none() {
+    if n.state() != State::Proposed && driver::command(text).is_none() {
         if shift::waiting(&ctx.store, id) {
             bail!("the line before this one still waits for its new chat");
         }
