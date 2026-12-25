@@ -26,7 +26,7 @@ const PROMPTS: usize = 8;
 
 const PROMPT_WIDTH: usize = 200;
 
-fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
+pub(crate) fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
     turns(
         n,
         thread::read(&store.root, n)
@@ -93,7 +93,7 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
     if chain.is_empty() {
         return String::new();
     }
-    let mut out = "This chat goes on from other sessions, nearest first; the user sees them and this one as a single conversation. What the user wrote there, shortened, and the whole conversation as a file:\n".to_string();
+    let mut out = "The line below was typed in another chat, and this one goes on from it and from those before it, nearest first. What the user wrote there, shortened, and the whole conversation as a file:\n".to_string();
     for (i, c) in chain.iter().enumerate() {
         let file = c.file(CONVERSATION);
         let place = if file.exists() {
@@ -119,7 +119,7 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
         }
         out.push_str(&entry);
     }
-    out.push_str("When the text below, or a later line of the user, refers to something you do not have (\"apply the colour I told you\"), read the nearest file, then the one before it, until you find it. Ask only when it is not there or still unclear. Otherwise leave the files unread.\n");
+    out.push_str("When the text below, or a later line of the user, refers to something you do not have (\"apply the colour I told you\"), first run `n8s find \"<its telling words>\"`, or read the nearest file, then the one before it. Ask only when it is not there or still unclear. Otherwise leave the files unread.\n");
     out
 }
 
@@ -129,7 +129,6 @@ mod tests {
     use crate::app::create;
     use crate::domain::nitty::NITTY;
     use crate::domain::nitty::NittyId;
-    use crate::store::flow::Flows;
     use std::fs;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -139,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn a_chat_an_older_n8s_marked_apart_is_in_the_same_conversation() {
+    fn a_chat_an_older_n8s_marked_apart_is_still_read() {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
         let two = create::create_from(&store, None, "two", "two", Some(NittyId(1))).unwrap();
@@ -150,14 +149,13 @@ mod tests {
         assert!(marked.contains("apart"));
         fs::write(&file, marked).unwrap();
         create::create_from(&store, None, "three", "three", Some(NittyId(2))).unwrap();
-        let f = Flows::new(&store.all().unwrap());
-        assert_eq!([1, 2, 3].map(|id| f.of(NittyId(id)).0), [1, 1, 1]);
-        assert_eq!(
-            f.latest(NittyId(1)),
-            NittyId(3),
-            "the next line goes to the newest chat, not to the old question"
+        let three = store.get(NittyId(3)).unwrap();
+        assert!(
+            ["- 2 \"two\"", "- 1 \"one\""]
+                .iter()
+                .all(|c| summary(&store, &three).contains(c))
         );
-        assert!(summary(&store, &two).contains("single conversation"));
+        assert!(summary(&store, &two).contains("- 1 \"one\""));
     }
 
     #[test]

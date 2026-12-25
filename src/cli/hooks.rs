@@ -15,7 +15,7 @@ use nanonities::store::{Store, notice};
 use std::path::{Path, PathBuf};
 
 /// None outside a chat's session.
-fn chat() -> Option<NittyId> {
+pub fn chat() -> Option<NittyId> {
     std::env::var("N8S_NITTY").ok()?.parse().ok()
 }
 

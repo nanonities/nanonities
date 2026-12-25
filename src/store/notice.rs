@@ -1,13 +1,12 @@
 //! The notice: a running session learns that a shared file changed.
 //!
 //! A nitty watches the project's `AGENTS.md`, the files of its kind
-//! (`kind.rs`), its topic's `nanonities/topics/<name>/AGENTS.md` and the
-//! `AGENTS.md` of each of its ancestors: never a sibling's, never its own.
-//! `seen.json`, in the nitty's folder, holds the text of each watched file as
-//! the session last saw it. When the user sends the next line, the hook adds
-//! a note after it with the diff since then, and the seen text moves on.
-//! Nothing is sent while the user is not writing, and the note goes at the
-//! end of the context, so the cache stays valid.
+//! (`kind.rs`) and its topic's `nanonities/topics/<name>/AGENTS.md`: never
+//! another chat's. `seen.json`, in the nitty's folder, holds the text of each
+//! watched file as the session last saw it. When the user sends the next
+//! line, the hook adds a note after it with the diff since then, and the
+//! seen text moves on. Nothing is sent while the user is not writing, and
+//! the note goes at the end of the context, so the cache stays valid.
 //!
 //! On reopen the same note travels with the resume message: the seen text
 //! is kept while the nitty is closed.
@@ -40,15 +39,6 @@ pub fn watched(store: &Store, n: &Nitty) -> Vec<PathBuf> {
     let mut out = vec![PathBuf::from(AGENTS)];
     out.extend(crate::domain::kind::files(&n.kind));
     out.extend(crate::store::topics::agents_of(store, n));
-    let mut dir = store
-        .nitties_dir()
-        .strip_prefix(&store.root)
-        .map(PathBuf::from)
-        .unwrap_or_default();
-    for a in &n.ancestors {
-        dir = dir.join(a.to_string());
-        out.push(dir.join(AGENTS));
-    }
     out
 }
 
@@ -115,10 +105,7 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
         if let Some((was, _)) = moved {
             parts.push(format!("The topic's file {was} is now {path}."));
         }
-        let old = seen
-            .get(path)
-            .or(moved.map(|(_, text)| text))
-            .or_else(|| before_move(&seen, path));
+        let old = seen.get(path).or(moved.map(|(_, text)| text));
         let old = old.map(String::as_str).unwrap_or("");
         if old != new {
             parts.push(file_note(path, old, new));
@@ -132,17 +119,6 @@ pub fn take(store: &Store, n: &Nitty) -> Result<Option<String>> {
     }
     store_seen(n, &now)?;
     Ok(Some(format!("{MARK} {}", parts.join("\n\n"))))
-}
-
-/// What the session saw of a chat's summary under the path it had before a
-/// move: the same id, in another folder.
-fn before_move<'a>(seen: &'a Seen, path: &str) -> Option<&'a String> {
-    let nitties = format!("{}/nitties/", crate::domain::nitty::DIR);
-    let id = path.strip_prefix(&nitties)?.rsplit('/').nth(1)?;
-    let end = format!("/{id}/{AGENTS}");
-    seen.iter()
-        .find(|(p, _)| p.starts_with(&nitties) && p.ends_with(&end))
-        .map(|(_, text)| text)
 }
 
 /// The topic's file the session saw before its folder got a name, as path
@@ -220,9 +196,10 @@ pub fn own_edit(store: &Store, n: &Nitty, path: &Path, edit: &Edit) -> Result<()
     let Some(mut seen) = load(n) else { return Ok(()) };
     let now = fs::read_to_string(&path).on("reading", &path)?;
     let key = key.display().to_string();
-    // A chat moved, or a topic shared, since its last line still has the text under its old path.
-    let shared = before_share(store, &seen, &key).map(|(_, text)| text);
-    let before = shared.or_else(|| before_move(&seen, &key)).cloned().unwrap_or_default();
+    // A topic shared since its last line still has the text under its old path.
+    let before = before_share(store, &seen, &key)
+        .map(|(_, text)| text.clone())
+        .unwrap_or_default();
     let text = seen.entry(key).or_insert(before);
     // A line sent in the middle of the turn may have noted the edit already.
     if *text == now {
@@ -436,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_is_given_once_and_only_for_the_files_above() {
+    fn the_notice_is_given_once_and_never_for_a_parents_file() {
         let (_d, store) = store();
         let root = store.root.join(AGENTS);
         fs::write(&root, "## A\none\n").unwrap();
@@ -446,25 +423,16 @@ mod tests {
         let a2 = store.create(Some(a.id), "a2", "").unwrap();
         assert_eq!(
             watched(&store, &a2),
-            vec![
-                PathBuf::from("AGENTS.md"),
-                PathBuf::from("nanonities/kinds/talk.md"),
-                PathBuf::from(".nanonities/nitties/1/AGENTS.md"),
-                PathBuf::from(".nanonities/nitties/1/2/AGENTS.md"),
-            ]
+            vec![PathBuf::from("AGENTS.md"), PathBuf::from("nanonities/kinds/talk.md"),]
         );
         for n in [&a2, &b] {
             snapshot(&store, n).unwrap();
         }
         assert_eq!(take(&store, &a2).unwrap(), None);
 
-        // a's summary changes: only a2, below it, is told.
-        fs::write(a.file(AGENTS), "## Decided\nuse tabs\n").unwrap();
-        let note = take(&store, &a2).unwrap().expect("a2 sees a's change");
-        assert!(note.starts_with(MARK), "{note}");
-        assert!(note.contains("+use tabs"), "{note}");
-        assert_eq!(take(&store, &a2).unwrap(), None, "given once");
-        assert_eq!(take(&store, &b).unwrap(), None, "a sibling's file is not watched");
+        // An older n8s had a summary in each folder: the tree gives nothing.
+        fs::write(a.file(AGENTS), "use tabs\n").unwrap();
+        assert_eq!(take(&store, &a2).unwrap(), None);
 
         // The root changes: both are told.
         fs::write(&root, "## A\none\ntwo\n").unwrap();

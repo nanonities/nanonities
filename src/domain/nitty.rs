@@ -5,7 +5,6 @@
 //! project; its depth is the level, with no limit: 1 a chat, 2 and
 //! deeper a reply. `n8s move` leaves a link at the old place. Each folder holds:
 //! - `nitty.md`: TOML front matter between `+++` lines, then the seed;
-//! - `AGENTS.md`: the summary for everything below, written by sessions;
 //! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
 //!   by the session when the user asks for it;
 //! - `conversation.md`: what was said here, written when a chat comes out of
@@ -27,6 +26,8 @@ pub const RETURN: &str = "return.md";
 pub const LOG: &str = "log.md";
 /// When the user last wrote in the nitty, in milliseconds since the epoch.
 pub const WROTE: &str = "wrote";
+/// When the nitty was created, as [`WROTE`]: `created` is in whole seconds.
+pub const BORN: &str = "born";
 /// When the user last opened the chat, as [`WROTE`].
 pub const OPENED: &str = "opened";
 /// Present once the session's turn ended, until the user writes. Empty when

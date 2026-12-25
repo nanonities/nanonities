@@ -37,6 +37,12 @@ pub enum Cmd {
         #[arg(required = true)]
         words: Vec<String>,
     },
+    /// Find what was said in the other chats: short passages with all the
+    /// words, then similar ones. Inside a chat, the nearest chats come first.
+    Find {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
     /// Start or resume a nitty's session, and show it in the workspace.
     Open {
         id: NittyId,

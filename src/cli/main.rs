@@ -35,6 +35,7 @@ fn main() -> Result<()> {
         Cmd::New { title, under, seed } => new(&store()?, under, &title, &seed)?,
         Cmd::List => list(&ctx()?)?,
         Cmd::Search { words } => search(&store()?, &words.join(" "))?,
+        Cmd::Find { words } => find(&store()?, &words.join(" "))?,
         Cmd::Open {
             id,
             detached,
@@ -135,6 +136,19 @@ fn search(store: &Store, words: &str) -> Result<()> {
             format!(": {}", h.excerpt)
         };
         println!("{:>3} {state:<8} {}  [{}{excerpt}]", h.id, h.title, h.field.name());
+    }
+    Ok(())
+}
+
+fn find(store: &Store, words: &str) -> Result<()> {
+    let me = hooks::chat();
+    let found = nanonities::app::find::run(store, me, words)?;
+    if found.is_empty() {
+        eprintln!("nothing found");
+    }
+    for f in found {
+        let alike = if f.alike { " (similar)" } else { "" };
+        println!("{} \"{}\"{alike}: {}", f.id, f.title, f.excerpt);
     }
     Ok(())
 }

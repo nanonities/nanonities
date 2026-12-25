@@ -3,12 +3,12 @@
 //!
 //! A turn is one line of the user and all that followed it. Each conversation
 //! (`flow.rs`) is one block, under a divider that names it, placed by its
-//! last turn; inside it nothing tells its chats apart, and their turns stand
-//! in the order the user wrote. A chat still running above the last block
-//! folds its running turn to a live line. The pane follows the chat the
-//! sidebar selects, and a new turn scrolls to the end. A click on a divider
-//! gives that chat the keyboard, in the main area; what is typed here goes to
-//! the main area too.
+//! last turn: the chats from the top one down to its end, with nothing that
+//! tells them apart. What stands above two siblings is repeated in the block
+//! of each. A chat still running above the last block folds its running turn
+//! to a live line. The pane follows the chat the sidebar selects, and a new
+//! turn scrolls to the end. A click on a divider gives that chat the
+//! keyboard, in the main area; what is typed here goes to the main area too.
 //!
 //! Once a turn has its answer, the steps to it (tool calls, and what the
 //! harness said between them) hide behind one grey line; a click shows them.
@@ -76,6 +76,9 @@ impl Chat {
 /// One turn of one chat: the chat's id, and which of its turns.
 pub type Key = (NittyId, usize);
 
+/// A conversation's turns, and its end.
+type Block = (NittyId, Vec<Key>);
+
 #[derive(Default)]
 pub struct App {
     pub turns: BTreeMap<NittyId, Rc<Vec<Turn>>>,
@@ -125,6 +128,12 @@ impl App {
             .is_some_and(|v| !v.iter().any(|o| self.flows.together(*o, id)))
     }
 
+    /// The conversations as they are now. One that went on stays open.
+    pub(crate) fn set_flows(&mut self, flows: Flows) {
+        self.open = self.open.iter().map(|id| flows.of(*id)).collect();
+        self.flows = flows;
+    }
+
     /// Brings a hidden conversation in.
     pub(crate) fn bring(&mut self, id: NittyId) {
         if let Some(v) = &mut self.visible {
@@ -138,30 +147,35 @@ impl App {
     }
 
     /// The conversations shown.
-    fn blocks(&self) -> Vec<Vec<Key>> {
-        self.all_blocks().into_iter().filter(|b| !self.hidden(b[0].0)).collect()
+    fn blocks(&self) -> Vec<Block> {
+        self.all_blocks().into_iter().filter(|b| !self.hidden(b.0)).collect()
     }
 
     /// The conversations, by when the user last opened them or wrote in them:
-    /// the turns of all their chats, in the order of the user's lines.
-    fn all_blocks(&self) -> Vec<Vec<Key>> {
-        let mut all: BTreeMap<NittyId, Vec<Key>> = BTreeMap::new();
-        for (id, turns) in self.turns.iter().filter(|(id, _)| self.chats.contains_key(id)) {
-            all.entry(self.flows.of(*id))
-                .or_default()
-                .extend((0..turns.len()).map(|k| (*id, k)));
-        }
-        let at = |k: &Key| self.turns[&k.0][k.1].at;
-        let mut out: Vec<Vec<Key>> = all.into_values().filter(|b| !b.is_empty()).collect();
-        for block in &mut out {
-            block.sort_by_key(at);
-        }
-        let last = |b: &[Key]| {
-            let end = b[b.len() - 1];
-            let time = |k: &Key| self.opened.get(&k.0).copied().or(at(k));
-            (b.iter().map(time).max().flatten(), end.0)
-        };
-        out.sort_by_cached_key(|b| last(b));
+    /// all the turns of the top chat, then those of the next one.
+    fn all_blocks(&self) -> Vec<Block> {
+        let ends = self.chats.keys().filter(|id| self.flows.of(**id) == **id);
+        let mut out: Vec<Block> = ends
+            .map(|end| {
+                let path = self
+                    .flows
+                    .path(*end)
+                    .into_iter()
+                    .filter(|id| self.chats.contains_key(id));
+                let turns = |id| (0..self.turns.get(&id).map_or(0, |t| t.len())).map(move |k| (id, k));
+                (*end, path.flat_map(turns).collect())
+            })
+            .filter(|b: &Block| !b.1.is_empty())
+            .collect();
+        // A chat above siblings counts for one of them, or all would move.
+        out.sort_by_cached_key(|(end, turns)| {
+            let own = turns.iter().filter(|k| self.flows.of(k.0) == *end);
+            let time = |k: &Key| {
+                let line = self.turns[&k.0][k.1].at;
+                self.opened.get(&k.0).copied().or(line)
+            };
+            (own.map(time).max().flatten(), *end)
+        });
         out
     }
 
@@ -174,7 +188,7 @@ impl App {
     /// The conversation of `id` as one chat, for its folded line: the chat
     /// that takes the next line, doing what is most urgent in any.
     fn merged(&self, id: NittyId) -> Option<(NittyId, Chat)> {
-        let latest = Some(self.flows.latest(id))
+        let latest = Some(self.flows.of(id))
             .filter(|l| self.chats.contains_key(l))
             .unwrap_or(id);
         let mut out = self.chats.get(&latest)?.clone();
@@ -218,11 +232,11 @@ impl App {
     /// the last block. The hidden ones are above all that is shown.
     pub(crate) fn neighbour(&self, id: Option<NittyId>, by: isize) -> Option<NittyId> {
         let mut blocks = self.all_blocks();
-        blocks.sort_by_key(|b| !self.hidden(b[0].0));
+        blocks.sort_by_key(|b| !self.hidden(b.0));
         let at = id
-            .and_then(|id| blocks.iter().position(|b| self.flows.together(b[0].0, id)))
+            .and_then(|id| blocks.iter().position(|b| b.0 == self.flows.of(id)))
             .unwrap_or(blocks.len());
-        let id = blocks.get(at.checked_add_signed(by)?)?[0].0;
+        let id = blocks.get(at.checked_add_signed(by)?)?.0;
         self.merged(id).map(|m| m.0)
     }
 
@@ -245,7 +259,7 @@ impl App {
             self.to_end = Some(id);
             self.follow = false;
         } else if let Some(k) = self.turns.get(&id).map(|t| (id, t.len() - 1))
-            && let Some(at) = self.rows.iter().position(|r| r.key == k)
+            && let Some(at) = self.rows.iter().position(|r| r.key == k && r.conv == self.flows.of(id))
         {
             self.top = at;
             self.follow = false;

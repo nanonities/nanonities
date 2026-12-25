@@ -690,11 +690,11 @@ fn a_cross_on_the_box_and_on_open_headings_closes() {
     assert!(!screen(&mut h).contains("again to cut"));
 }
 
-/// [`three`], where 2 came from 1 and 3 from 2.
+/// [`three`], where 2 is under 1 and 3 under 2.
 fn talk(live: Live) -> (Home, tempfile::TempDir) {
     let (mut h, d) = three(live);
     for id in [2, 3] {
-        h.known.get_mut(&NittyId(id)).unwrap().nitty.from = Some(NittyId(id - 1));
+        h.known.get_mut(&NittyId(id)).unwrap().nitty.ancestors = (1..id).map(NittyId).collect();
     }
     h.app.flows = Flows::new(h.known.values().map(|k| &k.nitty));
     h.poll(true);
@@ -722,7 +722,7 @@ fn a_line_goes_to_the_latest_chat_whichever_was_chosen() {
     h.sent();
     assert_eq!(
         (h.target, h.app.open.clone()),
-        (Some(Target::Chat(NittyId(3))), [NittyId(1)].into())
+        (Some(Target::Chat(NittyId(3))), [NittyId(3)].into())
     );
     // The hint of a cut, for as long as the line waits.
     h.sending = false;
@@ -734,7 +734,32 @@ fn a_line_goes_to_the_latest_chat_whichever_was_chosen() {
     // One of it closed: the rest goes on.
     close(&mut h, NittyId(1));
     h.reported(Report::Closed(NittyId(1)), Instant::now());
-    assert_eq!(h.app.open, [NittyId(1)].into());
+    assert_eq!(h.app.open, [NittyId(3)].into());
+}
+
+#[test]
+fn a_sibling_made_elsewhere_does_not_take_the_next_line() {
+    let (mut h, _d) = talk(Live::default());
+    // 2 and 3 are both under 1; the last line was in 2.
+    let wrote = |h: &mut Home, id, at| {
+        let file = h.known[&NittyId(id)].nitty.file(crate::domain::nitty::WROTE);
+        fs::write(file, u64::to_string(&at)).unwrap();
+        h.app.set_flows(Flows::new(h.known.values().map(|k| &k.nitty)));
+    };
+    h.known.get_mut(&NittyId(3)).unwrap().nitty.ancestors = vec![NittyId(1)];
+    wrote(&mut h, 2, u64::MAX - 2);
+    h.set_target(Target::Chat(NittyId(1)));
+    assert_eq!(h.destination(), Target::Chat(NittyId(2)));
+    wrote(&mut h, 3, u64::MAX - 1);
+    h.pin();
+    assert_eq!(h.app.flows.of(NittyId(1)), NittyId(3));
+    assert_eq!(h.destination(), Target::Chat(NittyId(2)));
+    // Chosen again, it is the latest.
+    h.set_target(Target::Chat(NittyId(1)));
+    assert_eq!(h.destination(), Target::Chat(NittyId(3)));
+    // Written in itself, it goes on by itself.
+    wrote(&mut h, 1, u64::MAX);
+    assert_eq!(h.destination(), Target::Chat(NittyId(1)));
 }
 
 #[test]

@@ -99,7 +99,7 @@ impl Reader {
                 .all(|(id, t)| app.turns.get(id).is_some_and(|o| Rc::ptr_eq(o, t)));
         if !same {
             app.chats = chats;
-            app.flows = flows;
+            app.set_flows(flows);
             app.turns = turns;
             app.layout(app.width);
         }

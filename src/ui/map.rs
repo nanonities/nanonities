@@ -1,7 +1,7 @@
-//! The map: which chat came out of which, in a band above the conversation. A
-//! lane runs left to right in time: a chat, then the first one that came out
-//! of it, and so on; what else came out of a chat drops to a lane of its own
-//! below. No ids: a click opens a chat.
+//! The map: the tree, by parent, in a band above the conversation. A lane runs
+//! left to right in time: a chat, then the first one that came out of it, and
+//! so on; what else came out of a chat drops to a lane of its own below. No
+//! ids: a click opens a chat.
 //!
 //! A lane too long for the window keeps its newest end, after `‹ 12 earlier`.
 //! One that would start too far to the right starts anew on the left, after
@@ -32,7 +32,7 @@ const LANE: usize = 30;
 pub struct Node {
     pub id: NittyId,
     pub title: String,
-    /// The chat it came out of: always an older one.
+    /// Its parent; a chat that was moved can be older than it.
     pub up: Option<NittyId>,
     /// When the user last wrote in it.
     pub wrote: u64,
@@ -79,18 +79,21 @@ impl Lanes {
         };
         let by_id: BTreeMap<NittyId, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
         let (mut kids, mut roots) = (Kids::new(), Vec::new());
-        let mut newest: BTreeMap<NittyId, u64> = BTreeMap::new();
-        // What came out of a chat has the higher id: it is counted first.
-        for n in by_id.values().rev() {
-            let at = newest.get(&n.id).copied().unwrap_or(0).max(n.wrote);
-            newest.insert(n.id, at);
-            match n.up.filter(|u| *u < n.id && by_id.contains_key(u)) {
-                Some(up) => {
-                    kids.entry(up).or_default().insert(0, n.id);
-                    let above = newest.entry(up).or_default();
-                    *above = at.max(*above);
-                }
+        let up = |n: &Node| n.up.filter(|u| by_id.contains_key(u));
+        for n in by_id.values() {
+            match up(n) {
+                Some(up) => kids.entry(up).or_default().push(n.id),
                 None => roots.push(n.id),
+            }
+        }
+        // By chat: the last line in it or under it.
+        let mut newest: BTreeMap<NittyId, u64> = BTreeMap::new();
+        for n in by_id.values() {
+            let mut at = Some(*n);
+            while let Some(a) = at {
+                let last = newest.entry(a.id).or_default();
+                *last = n.wrote.max(*last);
+                at = up(a).map(|u| by_id[&u]);
             }
         }
         roots.sort_by_key(|id| std::cmp::Reverse((newest[id], *id)));

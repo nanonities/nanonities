@@ -24,7 +24,7 @@ impl App {
             .filter(|_| usize::from(y) < self.height)?;
         let from = self.width.checked_sub(usize::from(CLOSE_WIDTH))?;
         (self.accordion && row.kind == Kind::Divider && (from..self.width).contains(&usize::from(x)))
-            .then_some(row.key.0)
+            .then_some(row.conv)
     }
 
     /// Whether the folded line of a conversation is there.
@@ -43,25 +43,22 @@ impl App {
     pub fn click(&mut self, y: u16) -> Option<NittyId> {
         let at = self.top + usize::from(y);
         let row = self.rows.get(at).filter(|_| usize::from(y) < self.height)?;
-        let (id, kind) = (row.key.0, row.kind);
+        let (id, conv, kind) = (row.key.0, row.conv, row.kind);
         match kind {
             Kind::Divider | Kind::Asks | Kind::Folded => {
                 if kind == Kind::Folded {
-                    self.touch(id);
-                    self.fold_all_but(Some(id));
+                    self.touch(conv);
+                    self.fold_all_but(Some(conv));
                     self.follow = true;
                 } else if self.accordion && self.open.len() > 1 {
-                    let first = |a: &App| a.rows.iter().position(|r| a.flows.together(r.key.0, id)).unwrap_or(0);
+                    let first = |a: &App| a.rows.iter().position(|r| r.conv == conv).unwrap_or(0);
                     let into = at - first(self);
-                    self.fold_all_but(Some(id));
+                    self.fold_all_but(Some(conv));
                     self.top = (first(self) + into).saturating_sub(usize::from(y)).min(self.end());
                     self.follow = self.top >= self.end();
                 }
                 // The heading is the conversation's: where its next line goes.
-                if kind == Kind::Divider {
-                    return self.merged(id).map(|m| m.0);
-                }
-                return Some(id);
+                return Some(if kind == Kind::Asks { id } else { conv });
             }
             Kind::Live => {
                 if !self.unfolded.remove(&id) {

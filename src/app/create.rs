@@ -3,7 +3,7 @@
 
 use crate::domain::kind::Kind;
 use crate::domain::nitty::NittyId;
-use crate::domain::nitty::{AGENTS, Nitty, RETURN, State};
+use crate::domain::nitty::{Nitty, RETURN, State};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -75,11 +75,10 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
             out.push_str(&format!("- {}\n", k.display()));
         }
     }
-    let mut dir = store.nitties_dir();
-    let mut summaries = Vec::new();
+    let mut whole = None;
     let mut sections = String::new();
-    // The topic's file, then the ancestors'. Only a talk reads the topic's
-    // file whole.
+    // The topic's file, and nothing of the chats above: the parent link gives
+    // no context. Only a talk reads the topic's file whole.
     if let Some(rel) = crate::store::topics::agents_of(store, n) {
         let path = store.root.join(rel);
         let text = if n.kind.is_talk() {
@@ -97,21 +96,11 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
                 sections.push_str(&format!("- {line}: {heading}\n"));
             }
         } else if path.exists() {
-            summaries.push(path);
+            whole = Some(path);
         }
     }
-    for a in &n.ancestors {
-        dir = dir.join(a.to_string());
-        let path = dir.join(AGENTS);
-        if path.exists() {
-            summaries.push(path);
-        }
-    }
-    if !summaries.is_empty() {
-        out.push_str("Read first, the summaries above this nitty:\n");
-        for s in summaries {
-            out.push_str(&format!("- {}\n", s.display()));
-        }
+    if let Some(path) = whole {
+        out.push_str(&format!("Read first, the topic's file:\n- {}\n", path.display()));
     }
     out.push_str(&sections);
     // Not in the seed, which placement and titles are made from.
@@ -162,17 +151,18 @@ mod tests {
     }
 
     #[test]
-    fn the_first_message_points_to_the_summaries_above() {
+    fn the_first_message_points_to_the_topics_file_and_to_no_parents() {
         let (_d, store) = store();
         store.create(None, "topic", "").unwrap();
         store.create(Some(NittyId(1)), "message", "").unwrap();
         let reply = store.create(Some(NittyId(2)), "reply", "Do the thing.").unwrap();
-        fs::write(store.nitties_dir().join("1").join(AGENTS), "summary").unwrap();
+        for above in ["1", "1/2"] {
+            fs::write(store.nitties_dir().join(above).join("AGENTS.md"), "summary").unwrap();
+        }
         let m = first_message(&store, &reply);
         assert!(m.starts_with("[nanonities] nitty 3: reply\nReturn file: "));
         assert!(m.contains("nitties/1/2/3/return.md\n"));
-        assert!(m.contains("nitties/1/AGENTS.md\n"));
-        assert!(!m.contains("nitties/1/2/AGENTS.md"));
+        assert!(!m.contains("AGENTS.md"), "{m}");
         assert!(m.ends_with("\n\nDo the thing."));
         assert!(!m.contains("nanonities/topics/"), "no topic file yet");
         assert!(!m.contains("goes on from"), "a parent is not where it came from");
@@ -190,11 +180,8 @@ mod tests {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(&file, "topic decisions").unwrap();
         let m = first_message(&store, &reply);
-        let (at_topic, at_parent) = (
-            m.find("topics/7/AGENTS.md\n").unwrap(),
-            m.find("nitties/1/AGENTS.md\n").unwrap(),
-        );
-        assert!(at_topic < at_parent, "the topic's file comes first: {m}");
+        assert!(m.contains("topics/7/AGENTS.md\n"), "{m}");
+        assert_eq!(m.matches("AGENTS.md").count(), 1, "{m}");
     }
 
     #[test]
@@ -224,7 +211,7 @@ mod tests {
             topic.display()
         );
         let kinds = store.root.join(crate::domain::kind::DIR);
-        let whole = format!("Read first, the summaries above this nitty:\n- {}\n", topic.display());
+        let whole = format!("Read first, the topic's file:\n- {}\n", topic.display());
         assert!(first_message(&store, &talk).contains(&whole));
         assert!(first_message(&store, &task).contains(&sections), "without kind files");
         fs::create_dir_all(&kinds).unwrap();

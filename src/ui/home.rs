@@ -4,8 +4,8 @@
 //! The timeline is an accordion of conversations: only the one the input
 //! writes to is open. A line the user sends folds every other one, and so
 //! does choosing one, with a click, with alt+↑/↓ or in the left pane. A
-//! line goes to the conversation's latest chat, whichever of its chats was
-//! chosen; a subject cut goes on in the same flow.
+//! line goes to the conversation's end, whichever of its chats was chosen; a
+//! subject cut placed under it goes on in the same flow.
 //!
 //! The conversation comes from the transcripts, as in the timeline alone; the
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
@@ -64,6 +64,10 @@ pub struct Home {
     /// None: the last block's chat. The chat that was chosen; the line goes
     /// where [`Home::destination`] says.
     target: Option<Target>,
+    /// The end the target stood for when it was chosen. A chat above siblings
+    /// is in several conversations, and one that goes on elsewhere does not
+    /// take the next line.
+    pin: Option<(NittyId, NittyId)>,
     /// When a line was held for a new chat.
     held_since: Option<Instant>,
     known: BTreeMap<NittyId, ChatSnapshot>,
@@ -119,10 +123,27 @@ impl Home {
     fn destination(&self) -> Target {
         match self.target.or(self.app.last_chat().map(Target::Chat)) {
             Some(Target::Chat(id)) if self.known.get(&id).is_none_or(|k| k.nitty.state() != State::Proposed) => {
-                Target::Chat(self.app.flows.latest(id))
+                Target::Chat(self.end(id))
             }
             t => t.unwrap_or(Target::New { other: false }),
         }
+    }
+
+    /// The end of the conversation the target `id` stands for.
+    fn end(&self, id: NittyId) -> NittyId {
+        let now = self.app.flows.of(id);
+        match self.pin {
+            // Written in again, the target is an end itself.
+            Some((of, end)) if of == id && now != id => self.app.flows.of(end),
+            _ => now,
+        }
+    }
+
+    fn pin(&mut self) {
+        self.pin = match self.target {
+            Some(Target::Chat(id)) => Some((id, self.end(id))),
+            _ => None,
+        };
     }
 
     fn chat(&self) -> Option<&ChatSnapshot> {
@@ -182,6 +203,9 @@ impl Home {
         self.status.clear();
         self.report = None;
         self.held_since = None;
+        // Chosen again, it stands for where the last line went.
+        self.pin = None;
+        self.pin();
         if let Target::Chat(id) = t {
             self.app.bring(id);
             self.app.fold_all_but(Some(id));

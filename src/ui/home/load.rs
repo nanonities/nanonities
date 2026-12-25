@@ -88,7 +88,8 @@ impl Home {
             .map(|k| (k.nitty.id, Chat::of(&k.nitty, &all, &topics, k.doing())))
             .collect();
         self.app.turns.retain(|id, _| self.known.contains_key(id));
-        self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
+        self.app.set_flows(Flows::new(self.known.values().map(|k| &k.nitty)));
+        self.pin();
         // The time of the last line is only for chats of before it was kept.
         let line = |k: &ChatSnapshot| k.base.last().and_then(|t| t.at);
         self.app.opened = self
@@ -109,7 +110,7 @@ impl Home {
         let node = |n: &Nitty| map::Node {
             id: n.id,
             title: n.title.clone(),
-            up: crate::store::flow::from(n).or(n.parent()),
+            up: n.parent(),
             wrote: n.last_write(),
         };
         self.map.nodes = self.known.values().map(|k| node(&k.nitty)).collect();
@@ -139,7 +140,7 @@ impl Home {
                 .map(|k| k.nitty.id),
         );
         if let Some(Target::Chat(id)) = self.target {
-            out.insert(id);
+            out.extend([id, self.end(id)]);
         }
         out
     }

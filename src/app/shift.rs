@@ -25,7 +25,7 @@ use crate::domain::clock;
 use crate::domain::config::ShiftCfg;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
-use crate::domain::nitty::{AGENTS, NITTY, Nitty, without_header};
+use crate::domain::nitty::{Nitty, without_header};
 use crate::domain::relay::Relay;
 use crate::domain::shift::{Accepted, HandingOff, HoldReason, Offer, SubjectShift, WAIT};
 use crate::domain::split::{self, Plan};
@@ -311,13 +311,17 @@ pub fn accept(ctx: &Ctx, id: NittyId) -> Result<Done> {
     let n = ctx.store.get(id)?;
     let offer = held::offer(&n)?.with_context(|| format!("nitty {id}: no line waits"))?;
     match offer.accept() {
-        Accepted::NewSubject(line) => Ok(Done::Opened(vec![open_subject(ctx, &n, &line)?])),
+        Accepted::NewSubject(line) => {
+            let parent = placement(ctx, &n, &line);
+            Ok(Done::Opened(vec![open_subject(ctx, &n, parent, &line)?]))
+        }
         Accepted::Split(line, plan) => Ok(Done::Opened(open_split(ctx, &n, &line, plan)?)),
         Accepted::HandingOff(waits) => {
             match running(ctx, &n)? {
                 Some(pane) => ask_handoff(ctx, &n, &waits, &pane)?,
                 // Nothing to hand off from: the line opens a child without one.
-                None => drop(open_subject(ctx, &n, &waits.line)?),
+                // It goes on with this chat's topic, so nothing is looked for.
+                None => drop(open_subject(ctx, &n, Some(n.id), &waits.line)?),
             }
             Ok(Done::HandingOff)
         }
@@ -409,9 +413,9 @@ pub fn waiting(store: &Store, id: NittyId) -> bool {
     store.get(id).is_ok_and(|n| held::holds_line(&n))
 }
 
-/// Opens the child, and drops the waiting line.
-fn open_subject(ctx: &Ctx, n: &Nitty, line: &str) -> Result<NittyId> {
-    let child = new_subject(ctx, n, line, "", line.trim())?;
+/// Opens the child under `parent`, and drops the waiting line.
+fn open_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, line: &str) -> Result<NittyId> {
+    let child = new_subject(ctx, n, parent, line, "", line.trim())?;
     held::drop_offer(n)?;
     if let Some(p) = running(ctx, n)?
         && is_claude(n)
@@ -446,7 +450,15 @@ fn open_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<NittyI
     for group in &new {
         let own = split::text(message, &parts, group);
         let seed = split::marked(message, &parts, group);
-        children.push(new_subject(ctx, n, split::unnumbered(&own), split::NOTE, &seed)?);
+        let about = split::unnumbered(&own);
+        children.push(new_subject(
+            ctx,
+            n,
+            placement(ctx, n, about),
+            about,
+            split::NOTE,
+            &seed,
+        )?);
     }
     held::drop_offer(n)?;
     if let Some(p) = &pane {
@@ -466,13 +478,8 @@ fn open_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<NittyI
         start(ctx, n, c)?;
     }
     if left {
-        // One conversation: the end of it is where the next line goes.
-        let at = if crate::app::home_pane::in_main(ctx)? {
-            children.len() - 1
-        } else {
-            0
-        };
-        run::show(ctx, children[at], true)?;
+        // Each is a conversation of its own.
+        run::show(ctx, children[0], true)?;
     }
     Ok(children)
 }
@@ -640,19 +647,19 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<NittyId>>> {
     Ok(Some(ids))
 }
 
-/// Creates the nitty of a new subject: titled and placed by `about`, seeded
-/// with a pointer to `n`, a `note` if any, and `line`.
-fn new_subject(ctx: &Ctx, n: &Nitty, about: &str, note: &str, line: &str) -> Result<NittyId> {
-    let pointer = n.file(AGENTS);
-    let pointer = if pointer.exists() { pointer } else { n.file(NITTY) };
+/// Creates the nitty of a new subject under `parent`: titled by `about`,
+/// seeded with the names of `n` and of its parent, a `note` if any, and `line`.
+fn new_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, about: &str, note: &str, line: &str) -> Result<NittyId> {
+    let under = match parent.and_then(|p| ctx.store.get(p).ok()) {
+        Some(p) => format!("{} \"{}\", the chat it is shown under.", p.id, p.title),
+        None => "none, a top-level chat.".into(),
+    };
     let seed = format!(
-        "New subject, from nitty {} \"{}\".\nParent: {}{}{note}\n\n{line}",
+        "New subject, from nitty {} \"{}\".\nParent: {under}{}{note}\n\n{line}",
         n.id,
         n.title,
-        pointer.display(),
         if note.is_empty() { "" } else { "\n" },
     );
-    let parent = placement(ctx, n, about);
     Ok(create::create_from(&ctx.store, parent, &title_of(about), &seed, Some(n.id))?.id)
 }
 

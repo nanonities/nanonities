@@ -39,6 +39,9 @@ enum Text {
 #[derive(Debug, Clone)]
 pub struct Row {
     pub key: Key,
+    /// The conversation whose block it is in: a chat with siblings under it
+    /// is in several.
+    pub conv: NittyId,
     pub kind: Kind,
     text: Text,
 }
@@ -220,46 +223,53 @@ impl App {
     /// Rebuilds the rows. The turn at the top of the screen stays there
     /// when something above it folds or grows.
     pub fn layout(&mut self, width: usize) {
-        let anchor = self.rows.get(self.top).map(|r| r.key);
+        let place = |r: &Row| (r.conv, r.key);
+        let anchor = self.rows.get(self.top).map(place);
         let into = anchor.map_or(0, |k| {
-            self.rows[..self.top].iter().rev().take_while(|r| r.key == k).count()
+            self.rows[..self.top].iter().rev().take_while(|r| place(r) == k).count()
         });
-        let under = anchor.map_or(0, |k| self.rows[self.top..].iter().take_while(|r| r.key == k).count());
+        let under = anchor.map_or(0, |k| {
+            self.rows[self.top..].iter().take_while(|r| place(r) == k).count()
+        });
+        // The conversation may have gone on under another chat since.
+        let anchor = anchor.map(|(conv, key)| (self.flows.of(conv), key));
         let same_width = width == self.width;
         let blocks = self.blocks();
-        let last = blocks.last().and_then(|b| b.last()).copied();
+        let last = blocks.last().and_then(|b| b.1.last()).copied();
         let mut rows = Vec::new();
         // The block before was open: a folded line keeps its distance.
         let mut apart = false;
-        // Each turn, whether its block starts with it, and the block's end.
-        let mut shown: Vec<(Key, bool, Key)> = Vec::new();
-        for block in &blocks {
+        // Each turn with its block's conversation, whether the block starts
+        // with it, and the block's end.
+        let mut shown: Vec<(NittyId, Key, bool, Key)> = Vec::new();
+        for (conv, block) in &blocks {
             let (first, end) = (block[0], block[block.len() - 1]);
-            if self.is_open(first.0) {
-                shown.extend(block.iter().map(|k| (*k, *k == first, end)));
+            if self.is_open(*conv) {
+                shown.extend(block.iter().map(|k| (*conv, *k, *k == first, end)));
             } else {
-                shown.push((first, true, end));
+                shown.push((*conv, first, true, end));
             }
         }
-        for (key, first, end) in shown {
+        for (conv, key, first, end) in shown {
             let (id, k) = key;
             let turns = &self.turns[&id];
             let turn = &turns[k];
             let chat = &self.chats[&id];
-            let open = self.is_open(id);
-            if !open {
-                let Some((id, chat)) = self.merged(id) else { continue };
+            if !self.is_open(conv) {
+                let Some((id, chat)) = self.merged(conv) else { continue };
                 let turns = &self.turns[&id];
                 let key = (id, turns.len() - 1);
                 if apart {
                     rows.push(Row {
                         key,
+                        conv,
                         kind: Kind::Body,
                         text: Text::Own(Line::from("")),
                     });
                 }
                 rows.push(Row {
                     key,
+                    conv,
                     kind: Kind::Folded,
                     text: Text::Own(folded(id, &chat, &turns[0].prompt, width)),
                 });
@@ -270,13 +280,14 @@ impl App {
             let mut own = |kind, line| {
                 rows.push(Row {
                     key,
+                    conv,
                     kind,
                     text: Text::Own(line),
                 })
             };
             own(Kind::Body, Line::from(""));
             if first {
-                let auto = self.merged(id).is_some_and(|(_, c)| c.auto);
+                let auto = self.merged(conv).is_some_and(|(_, c)| c.auto);
                 own(
                     Kind::Divider,
                     divider(id, &Chat { auto, ..chat.clone() }, width, self.accordion),
@@ -323,12 +334,17 @@ impl App {
             };
             rows.extend((0..lines.len()).map(|i| Row {
                 key,
+                conv,
                 kind: if toggle == Some(i) { Kind::Steps } else { Kind::Body },
                 text: Text::Body(lines.clone(), i),
             }));
-            for asks in chat.asks.iter().filter(|_| k + 1 == turns.len()) {
+            // Above siblings, only in the conversation the chat counts for: an
+            // answer goes there.
+            let here = k + 1 == turns.len() && self.flows.of(id) == conv;
+            for asks in chat.asks.iter().filter(|_| here) {
                 let own = |line| Row {
                     key,
+                    conv,
                     kind: Kind::Asks,
                     text: Text::Own(line),
                 };
@@ -345,6 +361,7 @@ impl App {
             if self.accordion && chat.doing == Doing::Running && k + 1 == turns.len() && key != end {
                 rows.push(Row {
                     key,
+                    conv,
                     kind: Kind::Body,
                     text: Text::Own(Line::from("● still running").yellow()),
                 });
@@ -352,6 +369,7 @@ impl App {
             if live {
                 rows.push(Row {
                     key,
+                    conv,
                     kind: Kind::Live,
                     text: Text::Own(Line::from("● running  click to fold").yellow()),
                 });
@@ -359,8 +377,8 @@ impl App {
         }
         self.rows = rows;
         self.width = width;
-        if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| r.key == k)) {
-            let len = self.rows[at..].iter().take_while(|r| Some(r.key) == anchor).count();
+        if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| place(r) == k)) {
+            let len = self.rows[at..].iter().take_while(|r| Some(place(r)) == anchor).count();
             // Its steps went: the answer, at its end, is what stays in place.
             let into = if same_width && len < into + under {
                 len.saturating_sub(under)
@@ -368,7 +386,7 @@ impl App {
                 into
             };
             self.top = at + into.min(len - 1);
-        } else if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| self.flows.together(r.key.0, k.0))) {
+        } else if let Some(at) = anchor.and_then(|k| self.rows.iter().position(|r| r.conv == k.0)) {
             // Its conversation folded.
             self.top = at;
         }

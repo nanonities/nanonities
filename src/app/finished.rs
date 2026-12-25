@@ -17,7 +17,10 @@ use std::collections::BTreeMap;
 use std::fs;
 
 /// The count and the finished conversations, under `.nanonities/`.
-const FINISHED: &str = "finished.json";
+///
+/// Not `finished.json`: there a conversation has the id of its first chat, and
+/// all that ever finished would come back.
+const FINISHED: &str = "finished-by-end.json";
 
 /// When `n8s` was started last, in milliseconds since the epoch.
 const RESTARTED: &str = "restarted";

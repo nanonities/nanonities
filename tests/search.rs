@@ -79,3 +79,29 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
         1
     );
 }
+
+#[test]
+fn find_gives_passages_the_nearest_chats_first() {
+    let Some(env) = common::setup() else { return };
+    let store = &env.ctx.store;
+    store.create(None, "Bar", "the bar is teal").unwrap();
+    store.create(None, "Elsewhere", "a teal bar, and a lamp").unwrap();
+    store.create(Some(NittyId(1)), "Reply", "which teal bar").unwrap();
+    let find = |words: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_n8s"))
+            .arg("find")
+            .args(words)
+            .current_dir(&store.root)
+            .env("N8S_NITTY", "3")
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        [out.stdout, out.stderr].map(|o| String::from_utf8(o).unwrap())
+    };
+    assert_eq!(find(&["lamp"])[0], "2 \"Elsewhere\": a teal bar, and a lamp\n");
+    assert_eq!(
+        find(&["teal bar"])[0],
+        "1 \"Bar\": the bar is teal\n2 \"Elsewhere\": a teal bar, and a lamp\n"
+    );
+    assert_eq!(find(&["xylophone"]), ["", "nothing found\n"]);
+}

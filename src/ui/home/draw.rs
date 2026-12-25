@@ -97,7 +97,7 @@ fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
 }
 impl Home {
     /// `→ title · claude 12% · running, esc interrupts`. No id: a conversation
-    /// is shown under its first chat's, and the line goes to its latest.
+    /// is shown under its end's, where the line goes.
     pub(super) fn title(&self, harnesses: (Harness, Harness)) -> String {
         let (default, second) = harnesses;
         let k = match self.destination() {

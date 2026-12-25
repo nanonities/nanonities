@@ -369,6 +369,12 @@ fn the_sidebar_drives_the_workspace() {
     });
     wait_for("3 running", || t.live().unwrap().contains_key(&NittyId(3)));
 
+    // 4 has a row of its own, where the cursor was. The left pane rereads once
+    // a second; when 3 is no longer under the closed ones, the cursor is on it.
+    wait_for("the cursor on 3", || {
+        let s = screen(&env, &ws.sidebar);
+        !s.contains("CLOSED CHATS") && s.lines().any(|l| l.starts_with('›'))
+    });
     // x twice closes in the middle of a turn, with a collected return. The
     // pane was in the main area: it shows the card.
     t.keys(&ws.sidebar, &["M-x", "M-x"]).unwrap();

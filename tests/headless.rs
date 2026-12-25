@@ -174,14 +174,15 @@ fn chats_run_headless_under_one_input() {
     );
     assert_eq!(one_at_a_time(&env, NittyId(1)), ["1", "screen", "1"]);
 
-    // A cut goes on in the same flow, in a new session; staying sends the line.
+    // A cut on the same topic goes on in the same flow, in a new session;
+    // staying sends the line.
     wait_for("the turn's end", || waiting(NittyId(1)));
-    shift::offer(store, NittyId(1), "plan the trip").unwrap();
+    shift::offer(store, NittyId(1), "the first subject, more").unwrap();
     wait_for("the child", || {
         store.get(NittyId(2)).is_ok_and(|c| c.state() == State::Open)
     });
-    sees(&env, "→ plan the trip");
-    sees(&env, "› plan the trip");
+    sees(&env, "→ the first subject, more");
+    sees(&env, "› the first subject, more");
     assert!(screen(&env).contains("back again"), "the conversation before it stays");
     assert!(
         !screen(&env).contains("2 · new chat"),
@@ -208,7 +209,7 @@ fn chats_run_headless_under_one_input() {
             .collect::<Vec<_>>()
     };
     wait_for("one recent row", || {
-        recent().len() == 1 && recent()[0].contains("plan the trip")
+        recent().len() == 1 && recent()[0].contains("the first subject, more")
     });
 
     // The older chat, chosen in the left pane: the line still goes to the
@@ -219,7 +220,7 @@ fn chats_run_headless_under_one_input() {
     wait_for("the left pane on 1", || selected() == "1");
     t.type_line(&home, "one more").unwrap();
     sees(&env, "you said one more");
-    sees(&env, "→ plan the trip");
+    sees(&env, "→ the first subject, more");
     assert!(
         lines(store, NittyId(2)).iter().any(|l| l.contains("one more"))
             && !lines(store, NittyId(1)).iter().any(|l| l.contains("one more"))
@@ -231,7 +232,7 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "→ new chat · claude");
     t.type_line(&home, "Second talk").unwrap();
     sees(&env, "→ Second talk");
-    sees(&env, "✓ 2 · plan the trip");
+    sees(&env, "✓ 2 · the first subject, more");
     assert!(line("you said stay with it").is_none(), "folded");
     wait_for("two recent rows", || recent().len() == 2);
     wait_for("the turn's end", || waiting(NittyId(3)));
@@ -245,7 +246,7 @@ fn chats_run_headless_under_one_input() {
     let keys = String::from_utf8(keys.stdout).unwrap();
     assert!(keys.contains("home") && keys.contains("{bottom-left}"), "{keys}");
     t.sign(&home, Verb::Up, 0).unwrap();
-    sees(&env, "→ plan the trip");
+    sees(&env, "→ the first subject, more");
     sees(&env, "you said one more");
     assert!(line("› Second talk").is_none(), "one open at a time: {}", screen(&env));
     wait_for("the left pane on 2", || selected() == "2");
@@ -254,7 +255,7 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "› Second talk");
     wait_for("the left pane on 3", || selected() == "3");
     t.sign(&home, Verb::Up, 0).unwrap();
-    sees(&env, "→ plan the trip");
+    sees(&env, "→ the first subject, more");
 
     // Over budget: the handoff is asked for, and the line opens a chat.
     t.type_line(&home, "fill the context").unwrap();
@@ -521,8 +522,8 @@ fn chats_run_headless_under_one_input() {
         "no rule in claude's settings"
     );
 
-    // A new subject while a question is open stays in the same conversation:
-    // its row speaks for the new chat, and the question is above in the flow.
+    // A line on the same topic while a question is open goes under its chat,
+    // in the same conversation: its row speaks for the new chat, and the question is above in the flow.
     let last = || store.all().unwrap().iter().map(|n| n.id).max().unwrap();
     let flows = || nanonities::store::flow::Flows::new(&store.all().unwrap());
     let opens = |id: NittyId| {
@@ -540,12 +541,12 @@ fn chats_run_headless_under_one_input() {
     t.type_line(&home, "Is it blue?").unwrap();
     sees(&env, "you said Is it blue?");
     wait_for("the turn's end", || waiting(asker));
-    let party = NittyId(asker.0 + 1);
-    shift::offer(store, asker, "plan the party").unwrap();
-    opens(party);
-    assert!(flows().together(asker, party));
-    assert_eq!(store.get(party).unwrap().from, Some(asker));
-    sees(&env, "→ plan the party");
+    let green = NittyId(asker.0 + 1);
+    shift::offer(store, asker, "paint the wall green").unwrap();
+    opens(green);
+    assert!(flows().together(asker, green));
+    assert_eq!(store.get(green).unwrap().from, Some(asker));
+    sees(&env, "→ paint the wall green");
     sees(&env, "you said Is it blue?");
     // The left pane has one row for both, and it asks nothing.
     let left = |a: &str, b: &str| {
@@ -553,65 +554,59 @@ fn chats_run_headless_under_one_input() {
         let lines: Vec<&str> = s.lines().collect();
         lines.windows(2).any(|w| w[0].contains(a) && w[1].contains(b))
     };
-    wait_for("the end on the left", || left("✓ plan the party", "finished · "));
+    wait_for("the end on the left", || left("✓ paint the wall green", "finished · "));
     let side = t.capture(&t.workspace().unwrap().unwrap().sidebar).unwrap();
     assert!(
         !side.contains("Paint the wall") && !side.contains("asks: you said Is it"),
         "{side}"
     );
     assert!(
-        lines(store, party)[1].contains("Is it blue?"),
+        lines(store, green)[1].contains("Is it blue?"),
         "the summary: {:?}",
-        lines(store, party)
+        lines(store, green)
     );
     // Choosing the old chat aims at the end of the conversation too.
     run::show(ctx, asker, true).unwrap();
-    sees(&env, "→ plan the party");
+    sees(&env, "→ paint the wall green");
     sees(&env, "you said Is it blue?");
     t.type_line(&home, "yes it is").unwrap();
     sees(&env, "you said yes it is");
-    assert!(lines(store, party).iter().any(|l| l.contains("yes it is")));
-    // The last reply asks nothing: the same flow.
-    wait_for("the turn's end", || waiting(party));
-    let trip = NittyId(party.0 + 1);
-    shift::offer(store, party, "plan the trip").unwrap();
-    opens(trip);
-    assert!(flows().together(asker, trip) && flows().together(party, trip));
-    // Several subjects after a question: all in the flow, the last is shown.
+    assert!(lines(store, green).iter().any(|l| l.contains("yes it is")));
+    // Several subjects after a question: each a conversation of its own, and
+    // the first is shown.
+    wait_for("the turn's end", || waiting(green));
     t.type_line(&home, "Is it far?").unwrap();
     sees(&env, "you said Is it far?");
-    wait_for("the turn's end", || waiting(trip));
+    wait_for("the turn's end", || waiting(green));
     shift::offer_split(
         store,
-        trip,
+        green,
         "1. plan the holiday trip\n2. buy a new bicycle",
         &"|0|1".parse().unwrap(),
     )
     .unwrap();
-    wait_for("the first part's chat", || {
-        store.get(NittyId(trip.0 + 1)).is_ok_and(|c| c.state() == State::Open)
+    let (trip, bicycle) = (NittyId(green.0 + 1), NittyId(green.0 + 2));
+    wait_for("the other part's chat", || {
+        store.get(bicycle).is_ok_and(|c| c.state() == State::Open)
     });
-    opens(NittyId(trip.0 + 2));
-    let f = flows();
-    assert_eq!(
-        [trip, NittyId(trip.0 + 1), NittyId(trip.0 + 2)].map(|id| f.of(id)),
-        [asker; 3]
-    );
+    opens(trip);
+    assert_eq!([trip, bicycle].map(|id| flows().of(id)), [trip, bicycle]);
     // A budget cut goes on with the subject, also after a question.
+    let (next, after) = (NittyId(bicycle.0 + 1), NittyId(bicycle.0 + 2));
     t.type_line(&home, "Is it cheap?").unwrap();
     sees(&env, "you said Is it cheap?");
-    wait_for("the turn's end", || waiting(NittyId(trip.0 + 2)));
-    shift::offer_budget(store, NittyId(trip.0 + 2), "next step").unwrap();
-    opens(NittyId(trip.0 + 3));
-    assert!(flows().together(NittyId(trip.0 + 2), NittyId(trip.0 + 3)));
+    wait_for("the turn's end", || waiting(trip));
+    shift::offer_budget(store, trip, "next step").unwrap();
+    opens(next);
+    assert!(flows().together(trip, next));
     // Also when its session has ended, with nobody to write the handoff.
     t.type_line(&home, "Is it soon?").unwrap();
     sees(&env, "you said Is it soon?");
-    wait_for("the turn's end", || waiting(NittyId(trip.0 + 3)));
-    headless::stop(ctx, &store.get(NittyId(trip.0 + 3)).unwrap()).unwrap();
-    shift::offer_budget(store, NittyId(trip.0 + 3), "and the next").unwrap();
-    opens(NittyId(trip.0 + 4));
-    assert!(flows().together(NittyId(trip.0 + 3), NittyId(trip.0 + 4)));
+    wait_for("the turn's end", || waiting(next));
+    headless::stop(ctx, &store.get(next).unwrap()).unwrap();
+    shift::offer_budget(store, next, "and the next").unwrap();
+    opens(after);
+    assert!(flows().together(next, after));
 
     // Everything the user wrote is in the transcripts once.
     let all: Vec<String> = [1, 2, 5]

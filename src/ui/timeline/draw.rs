@@ -37,11 +37,18 @@ impl App {
             self.layout(usize::from(text.width));
         }
         if let Some(id) = self.to_end.take()
-            && let Some(at) = self.rows.iter().rposition(|r| r.key.0 == id)
+            && let Some(at) = self
+                .rows
+                .iter()
+                .rposition(|r| r.key.0 == id && r.conv == self.flows.of(id))
         {
             // A turn that fits is shown from its start.
-            let key = self.rows[at].key;
-            let start = self.rows.iter().position(|r| r.key == key).unwrap_or(at);
+            let (conv, key) = (self.rows[at].conv, self.rows[at].key);
+            let start = self
+                .rows
+                .iter()
+                .position(|r| (r.conv, r.key) == (conv, key))
+                .unwrap_or(at);
             self.top = start.max((at + 1).saturating_sub(self.height));
         }
         self.top = if self.follow {

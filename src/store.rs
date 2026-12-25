@@ -16,7 +16,7 @@ use crate::domain::clock;
 use crate::domain::clock::Timestamp;
 use crate::domain::kind::{Kind, file};
 use crate::domain::nitty::NittyId;
-use crate::domain::nitty::{DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
+use crate::domain::nitty::{BORN, DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
 use crate::store::error::OnFile;
 pub use crate::store::error::{Error, Result};
 use std::fs;
@@ -153,6 +153,8 @@ impl Store {
             seed: seed.trim().to_string(),
             dir,
         };
+        let born = n.file(BORN);
+        fs::write(&born, clock::millis().to_string()).on("writing", &born)?;
         self.save(&n)?;
         log(&n, "created", Some(&n.seed))?;
         drop(lock);
@@ -289,6 +291,15 @@ pub(crate) fn lock(n: &Nitty) -> Result<fs::File> {
 }
 
 impl Nitty {
+    /// When it was created, in milliseconds. For one of before [`BORN`] was
+    /// written, the end of that second.
+    pub fn born(&self) -> u64 {
+        fs::read_to_string(self.file(BORN))
+            .ok()
+            .and_then(|s| s.trim().parse().ok())
+            .unwrap_or_else(|| self.created.millis() + 999)
+    }
+
     /// When the user last wrote here, in milliseconds since the epoch;
     /// else when it was created.
     pub fn last_write(&self) -> u64 {
