@@ -21,6 +21,7 @@ use crate::app::rows::{Item, gather, heads, speaks};
 use crate::app::run;
 use crate::app::submit;
 use crate::app::target;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::State;
 use crate::domain::search::{self, Doc, Field, Hit};
 use crate::domain::text::{self, cut};
@@ -127,9 +128,9 @@ pub fn foot(rows: &[Item], days: u32, now: u64) -> Option<Foot> {
 pub enum Action {
     None,
     /// Shows the nitty in the main area and gives it the keyboard.
-    Show(u32),
+    Show(NittyId),
     /// Shows the nitty in the main area; the keyboard stays where it is.
-    Preview(u32),
+    Preview(NittyId),
     /// An answer to what the chats ask, as a tmux key for the timeline.
     Answer(String),
     /// The new prompt, in the main area; `other` toggles its harness.
@@ -138,13 +139,13 @@ pub enum Action {
     },
     /// Moves a chat to the topic named; empty for a new one.
     Move {
-        id: u32,
+        id: NittyId,
         to: String,
     },
     /// Moves a chat or a reply under another one; to the top without one.
     MoveUnder {
-        id: u32,
-        parent: Option<u32>,
+        id: NittyId,
+        parent: Option<NittyId>,
     },
     Rename {
         topic: Id,
@@ -157,12 +158,12 @@ pub enum Action {
     /// Reads the texts and opens the search input.
     Search,
     /// Closes; in the middle of a turn, only when asked twice.
-    Close(u32),
-    Continue(u32),
+    Close(NittyId),
+    Continue(NittyId),
     Detach,
     /// The waiting subject cut stays in this session; a new prompt about to
     /// be split stays one chat.
-    Stay(Option<u32>),
+    Stay(Option<NittyId>),
     /// To the harness's own screen of the shown chat, or back; `now` cuts a
     /// running turn.
     Screen {
@@ -173,7 +174,7 @@ pub enum Action {
 /// What the input being typed is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Kind {
-    Move(u32),
+    Move(NittyId),
     Rename(Id),
     Search,
 }
@@ -202,16 +203,16 @@ pub struct Input {
 
 #[derive(Debug)]
 pub struct App {
-    pub cursor: Option<u32>,
+    pub cursor: Option<NittyId>,
     /// The nitty in the main area at the last reread.
-    last_shown: Option<u32>,
+    last_shown: Option<NittyId>,
     /// `n8s` started empty: no row is selected until one is chosen.
     empty: bool,
     /// It did just now: what the next reread finds shown is of before.
     fresh: bool,
     /// The newest chat known when the sidebar started, or whose topic the
     /// status line told since.
-    told: Option<u32>,
+    told: Option<NittyId>,
     pub input: Option<Input>,
     /// What the input finds, while it is a search.
     search: Search,
@@ -225,7 +226,7 @@ pub struct App {
     list_top: u16,
     /// The nitty that each line of the list as last drawn selects; none on a
     /// heading or a blank line.
-    lines: Vec<Option<u32>>,
+    lines: Vec<Option<NittyId>>,
     /// The map is on, and where its button was last drawn.
     pub map: bool,
     button: Rect,
@@ -237,13 +238,13 @@ pub struct App {
     /// falls.
     pub budget: (u64, u64),
     /// The chats outside a turn whose session has network traffic now.
-    pub moving: BTreeSet<u32>,
+    pub moving: BTreeSet<NittyId>,
     /// What each chat at work does now (`monitor.rs`).
-    pub readings: BTreeMap<u32, Reading>,
+    pub readings: BTreeMap<NittyId, Reading>,
     /// Which of `MOVING` is drawn; it only grows.
     pub frame: usize,
     /// The chats waiting for a lock (`n8s lock`), and the lock's name.
-    pub locks: Vec<(u32, String)>,
+    pub locks: Vec<(NittyId, String)>,
 }
 
 impl Default for App {
@@ -320,7 +321,7 @@ impl App {
     /// Says once where a new chat went.
     fn tell(&mut self, rows: &[Item]) {
         let Some(told) = self.told else {
-            self.told = Some(rows.iter().map(|r| r.id).max().unwrap_or(0));
+            self.told = Some(rows.iter().map(|r| r.id).max().unwrap_or(NittyId(0)));
             return;
         };
         if let Some(r) = rows.iter().find(|r| r.shown && r.parent.is_none() && r.id > told)
@@ -572,7 +573,7 @@ fn answers(c: char, shift: bool) -> bool {
 /// What the text typed after `m` asks for: `>42` goes under chat 42.
 /// Otherwise a chat goes to the topic named, empty for a new one; a reply
 /// has no topic of its own, and empty takes it to the top level.
-fn move_typed(id: u32, reply: bool, text: &str) -> Result<Action, String> {
+fn move_typed(id: NittyId, reply: bool, text: &str) -> Result<Action, String> {
     if let Some(under) = text.strip_prefix('>') {
         let parent = under
             .trim()
@@ -593,8 +594,8 @@ fn move_typed(id: u32, reply: bool, text: &str) -> Result<Action, String> {
     }
 }
 
-fn ids_of(ids: &[u32]) -> String {
-    ids.iter().map(u32::to_string).collect::<Vec<_>>().join(", ")
+fn ids_of(ids: &[NittyId]) -> String {
+    ids.iter().map(NittyId::to_string).collect::<Vec<_>>().join(", ")
 }
 
 /// The title of a nitty made from a typed message: its first line, cut.
@@ -721,8 +722,8 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
 }
 
 /// One line per chat waiting for a lock; the last one counts the rest.
-fn lock_lines(locks: &[(u32, String)], width: usize) -> Vec<Line<'static>> {
-    let line = |(k, (id, name)): (usize, &(u32, String))| {
+fn lock_lines(locks: &[(NittyId, String)], width: usize) -> Vec<Line<'static>> {
+    let line = |(k, (id, name)): (usize, &(NittyId, String))| {
         let text = if k + 1 == LOCK_LINES && locks.len() > LOCK_LINES {
             format!("{} more wait for a lock", locks.len() - k)
         } else {
@@ -921,7 +922,7 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
         0 => "NOTHING FOUND".to_string(),
         n => format!("{n} FOUND"),
     };
-    let mut all: Vec<(Option<u32>, Line)> = vec![(None, Line::from(count.bold()))];
+    let mut all: Vec<(Option<NittyId>, Line)> = vec![(None, Line::from(count.bold()))];
     // The chosen hit's lines; the first hit keeps the heading in view.
     let (mut top, mut end) = (0, 1);
     for (i, h) in app.search.hits.iter().enumerate() {
@@ -965,7 +966,7 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
 }
 
 /// Where a chat went, on one line of the sidebar.
-fn went(id: u32, topic: &str) -> String {
+fn went(id: NittyId, topic: &str) -> String {
     let mut short: String = topic.chars().take(20).collect();
     if short.len() < topic.len() {
         short.push('…');
@@ -1160,7 +1161,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     let mut rows = Vec::new();
     let mut loaded: Option<Instant> = None;
     let mut sent = (String::new(), String::new(), String::new());
-    let mut selected: Option<Option<u32>> = None;
+    let mut selected: Option<Option<NittyId>> = None;
     let mut sampler = Sampler::start();
     let mut watched: Vec<Watched> = Vec::new();
     let started = Instant::now();
@@ -1357,7 +1358,7 @@ mod tests {
 
     /// The list's ids.
     fn ids(rows: &[Item]) -> Vec<u32> {
-        listed(rows).into_iter().map(|k| rows[k].id).collect()
+        listed(rows).into_iter().map(|k| rows[k].id.0).collect()
     }
 
     fn screen(app: &mut App, rows: &[Item], height: u16) -> Vec<String> {
@@ -1374,11 +1375,14 @@ mod tests {
 
     #[test]
     fn after_an_empty_start_no_row_is_selected_until_one_is_chosen() {
-        let mut rows = vec![item(1, None, 1, State::Open, 10), item(2, None, 1, State::Open, 20)];
+        let mut rows = vec![
+            item(NittyId(1), None, 1, State::Open, 10),
+            item(NittyId(2), None, 1, State::Open, 20),
+        ];
         rows[0].shown = true;
         let mut app = App::default();
         app.settle(&rows);
-        assert_eq!(app.cursor, Some(1));
+        assert_eq!(app.cursor, Some(NittyId(1)));
         app.begin();
         // The last reread before the timeline changed, then the ones after.
         app.settle(&rows);
@@ -1388,20 +1392,20 @@ mod tests {
         assert_eq!(app.cursor, None);
         assert!(!screen(&mut app, &rows, 24).iter().any(|l| l.starts_with('›')));
         assert_eq!(app.key(key('x'), &rows, Instant::now()), Action::None);
-        assert_eq!(app.step(&rows, 1), Action::Preview(2), "the first row");
+        assert_eq!(app.step(&rows, 1), Action::Preview(NittyId(2)), "the first row");
         app.begin();
         app.settle(&rows);
         // Chosen on the right side.
         rows[0].shown = true;
         app.settle(&rows);
-        assert_eq!(app.cursor, Some(1));
+        assert_eq!(app.cursor, Some(NittyId(1)));
     }
 
     #[test]
     fn answers_go_to_the_timeline_from_here_too() {
-        let rows = vec![item(1, None, 1, State::Open, 10)];
+        let rows = vec![item(NittyId(1), None, 1, State::Open, 10)];
         let mut app = App {
-            cursor: Some(1),
+            cursor: Some(NittyId(1)),
             ..App::default()
         };
         let t = Instant::now();
@@ -1428,10 +1432,12 @@ mod tests {
     #[test]
     fn the_list_follows_the_users_writing_and_has_no_limit() {
         let rows: Vec<Item> = [(1, 10), (2, 99), (3, 20), (4, 50)]
-            .map(|(id, wrote)| item(id, None, 1, State::Open, wrote))
+            .map(|(id, wrote)| item(NittyId(id), None, 1, State::Open, wrote))
             .into();
         assert_eq!(ids(&rows), [2, 4, 3, 1]);
-        let many: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        let many: Vec<Item> = (1..=20)
+            .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
+            .collect();
         assert_eq!(ids(&many).len(), 20);
         assert!(ids(&[]).is_empty());
     }
@@ -1439,10 +1445,10 @@ mod tests {
     #[test]
     fn closed_conversations_have_their_own_section_below() {
         let mut rows: Vec<Item> = [(1, 90), (2, 10), (3, 20), (4, 30), (5, 80)]
-            .map(|(id, wrote)| item(id, None, 1, State::Open, wrote))
+            .map(|(id, wrote)| item(NittyId(id), None, 1, State::Open, wrote))
             .into();
         // 5 is a later chat of 2's.
-        rows[4].flow = 2;
+        rows[4].flow = NittyId(2);
         (rows[4].state, rows[2].state) = (State::Closed, State::Closed);
         assert_eq!(ids(&rows), [1, 5, 4, 3], "2 is open, so its conversation is");
         let s = screen(&mut App::default(), &rows, 24);
@@ -1469,7 +1475,7 @@ mod tests {
         let mut rows: Vec<Item> = (1..=20)
             .map(|i| {
                 item(
-                    i,
+                    NittyId(i),
                     None,
                     1,
                     if i <= 10 { State::Closed } else { State::Open },
@@ -1479,16 +1485,16 @@ mod tests {
             .collect();
         rows[0].wrote = 0;
         let mut app = App {
-            cursor: Some(1),
+            cursor: Some(NittyId(1)),
             ..App::default()
         };
         screen(&mut app, &rows, 11);
-        app.cursor = Some(10);
+        app.cursor = Some(NittyId(10));
         let s = screen(&mut app, &rows, 11);
         assert!(s[1].starts_with(" CLOSED CHATS") && s[3].starts_with("›  t10"), "{s:?}");
         assert_eq!(
             (app.click(1, &rows), app.click(3, &rows)),
-            (Action::None, Action::Show(10))
+            (Action::None, Action::Show(NittyId(10)))
         );
     }
 
@@ -1496,7 +1502,7 @@ mod tests {
     fn only_what_works_asks_or_did_not_start_is_recent() {
         // Apart, so that each is a row; the newest first.
         let mut rows: Vec<Item> = (1..=8)
-            .map(|i| item(i, None, 1, State::Open, 100 - u64::from(i)))
+            .map(|i| item(NittyId(i), None, 1, State::Open, 100 - u64::from(i)))
             .collect();
         let done = |r: &mut Item| (r.waiting, r.since) = (true, 1_000);
         done(&mut rows[0]);
@@ -1511,41 +1517,96 @@ mod tests {
         done(&mut rows[7]);
         rows[7].asks = true;
         let split = |rows: &[Item]| sections(rows).map(|s| s.into_iter().map(|k| rows[k].id).collect::<Vec<_>>());
-        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8], vec![1, 2, 3]]);
+        assert_eq!(
+            split(&rows),
+            [
+                vec![NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8)],
+                vec![NittyId(1), NittyId(2), NittyId(3)]
+            ]
+        );
         // The state the row shows decides: 1 works on in an older chat of 3's.
-        rows[2].flow = 1;
-        assert_eq!(split(&rows)[1], [1, 2]);
+        rows[2].flow = NittyId(1);
+        assert_eq!(split(&rows)[1], [NittyId(1), NittyId(2)]);
         rows[0].waiting = false;
-        assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
+        assert_eq!(
+            split(&rows),
+            [
+                vec![NittyId(1), NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8)],
+                vec![NittyId(2)]
+            ]
+        );
         // What finished and stays ends the list, the last to finish at the
         // bottom, whether its process still runs or not.
         (rows[0].waiting, rows[0].kept) = (true, Some(1_002));
         done(&mut rows[1]);
         rows[1].kept = Some(1_001);
-        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8, 2, 1], vec![]]);
+        assert_eq!(
+            split(&rows),
+            [
+                vec![
+                    NittyId(4),
+                    NittyId(5),
+                    NittyId(6),
+                    NittyId(7),
+                    NittyId(8),
+                    NittyId(2),
+                    NittyId(1)
+                ],
+                vec![]
+            ]
+        );
         rows[1].kept = Some(1_003);
-        assert_eq!(split(&rows)[0], [4, 5, 6, 7, 8, 1, 2]);
+        assert_eq!(
+            split(&rows)[0],
+            [
+                NittyId(4),
+                NittyId(5),
+                NittyId(6),
+                NittyId(7),
+                NittyId(8),
+                NittyId(1),
+                NittyId(2)
+            ]
+        );
         // Stopped in the middle of a turn, it goes down at once.
         rows[1].waiting = false;
-        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8, 1], vec![2]]);
+        assert_eq!(
+            split(&rows),
+            [
+                vec![NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8), NittyId(1)],
+                vec![NittyId(2)]
+            ]
+        );
         // A new line brings it to the top.
         (rows[0].waiting, rows[0].wrote) = (false, 200);
-        assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
+        assert_eq!(
+            split(&rows),
+            [
+                vec![NittyId(1), NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8)],
+                vec![NittyId(2)]
+            ]
+        );
         // Resumed, then its process ended: it waits for nothing.
         rows[4].run = Run::Ended;
-        assert_eq!(split(&rows), [vec![1, 4, 6, 7, 8], vec![2, 5]]);
+        assert_eq!(
+            split(&rows),
+            [
+                vec![NittyId(1), NittyId(4), NittyId(6), NittyId(7), NittyId(8)],
+                vec![NittyId(2), NittyId(5)]
+            ]
+        );
     }
 
     #[test]
     fn a_stopped_older_chat_does_not_speak_for_its_conversation() {
         // 1 still asks and 2 was resumed; both stopped. 3, the latest, closed.
         let mut rows = vec![
-            item(1, None, 1, State::Open, 10),
-            item(2, None, 1, State::Open, 20),
-            item(3, None, 1, State::Closed, 30),
+            item(NittyId(1), None, 1, State::Open, 10),
+            item(NittyId(2), None, 1, State::Open, 20),
+            item(NittyId(3), None, 1, State::Closed, 30),
         ];
         for r in &mut rows {
-            r.flow = 1;
+            r.flow = NittyId(1);
         }
         for r in &mut rows[..2] {
             (r.waiting, r.run) = (true, Run::Ended);
@@ -1557,10 +1618,12 @@ mod tests {
 
     #[test]
     fn a_click_on_either_line_selects_and_a_long_list_scrolls() {
-        let rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        let rows: Vec<Item> = (1..=20)
+            .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
+            .collect();
         // The title bar, then 10 lines of the list.
         let mut app = App {
-            cursor: Some(20),
+            cursor: Some(NittyId(20)),
             ..App::default()
         };
         let s = screen(&mut app, &rows, 11);
@@ -1579,9 +1642,13 @@ mod tests {
             (7, Some(19)),
             (8, None),
         ] {
-            assert_eq!(app.click(y, &rows), want.map_or(Action::None, Action::Show), "line {y}");
+            assert_eq!(
+                app.click(y, &rows),
+                want.map_or(Action::None, |id| Action::Show(NittyId(id))),
+                "line {y}"
+            );
         }
-        assert_eq!(app.cursor, Some(19));
+        assert_eq!(app.cursor, Some(NittyId(19)));
         // Down to the last one, both its lines in view all the way, and back.
         for (by, ends) in [(1, 1), (-1, 20)] {
             for _ in 0..25 {
@@ -1600,16 +1667,18 @@ mod tests {
                     (Action::Show(id), Some(id))
                 );
             }
-            assert_eq!(app.cursor, Some(ends));
+            assert_eq!(app.cursor, Some(NittyId(ends)));
         }
         assert!(screen(&mut app, &rows, 11)[1].starts_with(" RECENT CHATS"));
     }
 
     #[test]
     fn the_button_beside_the_first_heading_turns_the_map_on_and_off() {
-        let rows: Vec<Item> = (1..=20).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        let rows: Vec<Item> = (1..=20)
+            .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
+            .collect();
         let mut app = App {
-            cursor: Some(20),
+            cursor: Some(NittyId(20)),
             ..App::default()
         };
         assert!(screen(&mut app, &rows, 11)[1].ends_with(" map ○─ "));
@@ -1621,11 +1690,11 @@ mod tests {
             ),
             (Action::None, Action::Map, Action::Map)
         );
-        assert_eq!(app.click_at(25, 3, &rows), Action::Show(20));
+        assert_eq!(app.click_at(25, 3, &rows), Action::Show(NittyId(20)));
         app.map = true;
         assert!(screen(&mut app, &rows, 11)[1].ends_with(" map ─● "));
         // Scrolled away with its heading, it takes no click.
-        app.cursor = Some(1);
+        app.cursor = Some(NittyId(1));
         assert!(!screen(&mut app, &rows, 11).join("").contains("map"));
         assert_ne!(app.click_at(25, 1, &rows), Action::Map);
         // Without chats there is no heading to stand beside.
@@ -1636,7 +1705,9 @@ mod tests {
     fn the_foot_has_one_decimal_keeps_empty_days_and_opens_the_statistics() {
         use crate::harness::usage::{Sent, Usage};
         let now = crate::domain::clock::parse("2026-12-22T12:00:00Z").unwrap();
-        let mut rows: Vec<Item> = (1..=3).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        let mut rows: Vec<Item> = (1..=3)
+            .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
+            .collect();
         assert_eq!(foot(&rows, 30, now), None);
         for (r, (turns, back)) in rows.iter_mut().zip([(1, 0), (2, 0), (1, 3)]) {
             let sent = Sent {
@@ -1683,7 +1754,10 @@ mod tests {
             since: now - 250,
             shell: true,
         };
-        let mut rows = vec![item(1, None, 1, State::Open, 5), item(2, None, 1, State::Open, 9)];
+        let mut rows = vec![
+            item(NittyId(1), None, 1, State::Open, 5),
+            item(NittyId(2), None, 1, State::Open, 9),
+        ];
         rows[0].jobs = vec![job("Run the tests")];
         rows[0].has_return = true;
         assert_eq!(
@@ -1715,17 +1789,17 @@ mod tests {
         );
         // Of an earlier chat of a conversation: over a finished one, not
         // over its question.
-        rows[1].flow = 1;
+        rows[1].flow = NittyId(1);
         rows[1].waiting = true;
-        assert_eq!(speaks(&rows, &rows[1]).id, 1);
+        assert_eq!(speaks(&rows, &rows[1]).id, NittyId(1));
         rows[1].question = Some("which?".into());
-        assert_eq!(speaks(&rows, &rows[1]).id, 2);
+        assert_eq!(speaks(&rows, &rows[1]).id, NittyId(2));
     }
 
     #[test]
     fn the_second_line_says_the_state() {
         let now = 1_798_000_000;
-        let mut i = item(1, None, 1, State::Open, 0);
+        let mut i = item(NittyId(1), None, 1, State::Open, 0);
         i.since = now - 30;
         assert_eq!(i.says(now), "running");
         i.since = now - 200;
@@ -1750,7 +1824,7 @@ mod tests {
         i.state = State::Closed;
         assert_eq!(i.says(now), "closed");
         // Cut to the width.
-        i = item(1, None, 1, State::Open, 0);
+        i = item(NittyId(1), None, 1, State::Open, 0);
         (i.waiting, i.question) = (true, Some("which of the three views do you want first?".into()));
         let s = screen(&mut App::default(), &[i], 8);
         assert_eq!(
@@ -1763,13 +1837,13 @@ mod tests {
     fn a_conversation_is_one_recent_row_with_its_most_urgent_mark() {
         // 1, 2, 3 in a row, under different parents; 4 from a new prompt.
         let mut rows = vec![
-            item(1, None, 1, State::Open, 10),
-            item(2, Some(4), 2, State::Open, 20),
-            item(3, None, 1, State::Open, 30),
-            item(4, None, 1, State::Open, 25),
+            item(NittyId(1), None, 1, State::Open, 10),
+            item(NittyId(2), Some(NittyId(4)), 2, State::Open, 20),
+            item(NittyId(3), None, 1, State::Open, 30),
+            item(NittyId(4), None, 1, State::Open, 25),
         ];
         for r in &mut rows[..3] {
-            (r.flow, r.waiting) = (1, true);
+            (r.flow, r.waiting) = (NittyId(1), true);
         }
         rows[3].waiting = true;
         assert_eq!(ids(&rows), [3, 4]);
@@ -1799,7 +1873,7 @@ mod tests {
         // The cursor on an older chat of it is on its row.
         let s = screen(
             &mut App {
-                cursor: Some(1),
+                cursor: Some(NittyId(1)),
                 ..App::default()
             },
             &rows,
@@ -1810,14 +1884,14 @@ mod tests {
 
     #[test]
     fn chats_waiting_for_a_lock_have_a_line_each() {
-        let rows = vec![item(1, None, 1, State::Open, 0)];
+        let rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
         let mut app = App {
-            locks: vec![(1, "db".into())],
+            locks: vec![(NittyId(1), "db".into())],
             ..App::default()
         };
         let has = |s: &[String], t: &str| s.iter().any(|l| l.trim_end() == t);
         assert!(has(&screen(&mut app, &rows, 20), "1: waiting for lock db"));
-        app.locks = (1..=5).map(|i| (i, "db".into())).collect();
+        app.locks = (1..=5).map(|i| (NittyId(i), "db".into())).collect();
         let s = screen(&mut app, &rows, 20);
         assert!(
             has(&s, "2: waiting for lock db") && has(&s, "3 more wait for a lock"),
@@ -1830,13 +1904,13 @@ mod tests {
     #[test]
     fn traffic_turns_the_running_mark_and_only_colors_the_others() {
         let mut rows = vec![
-            item(1, None, 1, State::Open, 0),
-            item(2, None, 1, State::Open, 0),
-            item(3, None, 1, State::Open, 0),
+            item(NittyId(1), None, 1, State::Open, 0),
+            item(NittyId(2), None, 1, State::Open, 0),
+            item(NittyId(3), None, 1, State::Open, 0),
         ];
         (rows[1].waiting, rows[1].question) = (true, Some("which?".into()));
         let mut app = App {
-            moving: BTreeSet::from([1, 2]),
+            moving: BTreeSet::from([NittyId(1), NittyId(2)]),
             ..App::default()
         };
         let marks = |app: &mut App| -> Vec<String> {
@@ -1861,7 +1935,7 @@ mod tests {
 
     #[test]
     fn a_chat_at_work_says_what_moves_and_its_mark_rests_with_it() {
-        let mut rows = vec![item(1, None, 1, State::Open, 5)];
+        let mut rows = vec![item(NittyId(1), None, 1, State::Open, 5)];
         let mut app = App::default();
         // The two lines of the row, the first from its mark on.
         let row = |app: &mut App, rows: &[Item]| {
@@ -1877,7 +1951,7 @@ mod tests {
             receiving: true,
             ..Reading::default()
         };
-        app.readings.insert(1, streams.clone());
+        app.readings.insert(NittyId(1), streams.clone());
         assert_eq!(
             row(&mut app, &rows),
             (MOVING[0].into(), "model  ↑ 41 KB  ↓ 840 B/s".into())
@@ -1886,7 +1960,7 @@ mod tests {
             still: 14_000,
             ..Reading::default()
         };
-        app.readings.insert(1, quiet.clone());
+        app.readings.insert(NittyId(1), quiet.clone());
         assert_eq!(row(&mut app, &rows), ("●".into(), "model  quiet 14 s".into()));
         // A command: the time stays whole, and the mark follows its use.
         rows[0].calls = vec![Call {
@@ -1898,7 +1972,7 @@ mod tests {
         assert_eq!(mark, "●");
         assert!(says.contains("… · 1m 2") && says.ends_with(" · idle"), "{says}");
         app.readings.insert(
-            1,
+            NittyId(1),
             Reading {
                 cpu: 340,
                 ..quiet.clone()
@@ -1914,10 +1988,10 @@ mod tests {
             since: crate::domain::clock::seconds(),
             shell: true,
         }];
-        app.readings.insert(1, quiet);
+        app.readings.insert(NittyId(1), quiet);
         app.frame = TURN;
         assert_eq!(row(&mut app, &rows).0, "◐");
-        app.readings.get_mut(&1).unwrap().cpu = 3;
+        app.readings.get_mut(&NittyId(1)).unwrap().cpu = 3;
         assert_eq!(row(&mut app, &rows).0, "◓");
         // A question or an end keeps its words.
         rows[0].jobs.clear();
@@ -1927,7 +2001,7 @@ mod tests {
 
     #[test]
     fn a_blocked_chat_is_red_and_counted_on_top() {
-        let mut rows: Vec<Item> = (1..=3).map(|i| item(i, None, 1, State::Open, 0)).collect();
+        let mut rows: Vec<Item> = (1..=3).map(|i| item(NittyId(i), None, 1, State::Open, 0)).collect();
         let mut app = App::default();
         assert_eq!(screen(&mut app, &rows, 20)[0].trim_end(), "  proj");
         (rows[0].waiting, rows[0].asks) = (true, true);
@@ -1955,11 +2029,11 @@ mod tests {
         app.settle(&[]);
         assert!(app.input.is_none(), "the first prompt is written in the main area");
         assert_eq!(app.key(key('n'), &[], t), Action::Compose { other: false });
-        let mut rows = vec![item(1, None, 1, State::Open, 0)];
+        let mut rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
         rows[0].shown = true;
         rows[0].topic = Some((Id::Local(1), "rust".into()));
         app.settle(&rows);
-        assert_eq!((app.cursor, app.status.as_str()), (Some(1), "1 → # rust"));
+        assert_eq!((app.cursor, app.status.as_str()), (Some(NittyId(1)), "1 → # rust"));
         assert_eq!(
             app.key(key('N'), &rows, t),
             Action::None,
@@ -1971,18 +2045,21 @@ mod tests {
 
     #[test]
     fn m_moves_a_chat_and_t_renames_its_topic() {
-        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
+        let mut rows = vec![
+            item(NittyId(1), None, 1, State::Open, 0),
+            item(NittyId(2), Some(NittyId(1)), 2, State::Open, 0),
+        ];
         rows[0].topic = Some((Id::Local(3), "rust".into()));
         let t = Instant::now();
         let mut app = App {
-            cursor: Some(1),
+            cursor: Some(NittyId(1)),
             ..App::default()
         };
         app.key(key('m'), &rows, t);
         assert_eq!(
             app.key(enter(), &rows, t),
             Action::Move {
-                id: 1,
+                id: NittyId(1),
                 to: String::new()
             }
         );
@@ -2001,31 +2078,44 @@ mod tests {
                 title: "rusty".into()
             }
         );
-        app.cursor = Some(2);
+        app.cursor = Some(NittyId(2));
         app.key(key('m'), &rows, t);
-        assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
+        assert_eq!(
+            app.key(enter(), &rows, t),
+            Action::MoveUnder {
+                id: NittyId(2),
+                parent: None
+            }
+        );
         for (id, typed, want) in [
-            (2, ">1", Action::MoveUnder { id: 2, parent: Some(1) }),
+            (
+                2,
+                ">1",
+                Action::MoveUnder {
+                    id: NittyId(2),
+                    parent: Some(NittyId(1)),
+                },
+            ),
             (
                 1,
                 "> 42",
                 Action::MoveUnder {
-                    id: 1,
-                    parent: Some(42),
+                    id: NittyId(1),
+                    parent: Some(NittyId(42)),
                 },
             ),
             (
                 1,
                 "rust",
                 Action::Move {
-                    id: 1,
+                    id: NittyId(1),
                     to: "rust".into(),
                 },
             ),
             (2, "rust", Action::None),
             (1, ">x", Action::None),
         ] {
-            app.cursor = Some(id);
+            app.cursor = Some(NittyId(id));
             app.key(key('m'), &rows, t);
             app.paste(typed);
             assert_eq!(app.key(enter(), &rows, t), want, "{typed}");
@@ -2035,43 +2125,49 @@ mod tests {
 
     #[test]
     fn the_cursor_walks_the_list_and_follows_a_new_shown_nitty() {
-        let mut rows = vec![item(1, None, 1, State::Open, 1), item(2, Some(1), 2, State::Closed, 2)];
+        let mut rows = vec![
+            item(NittyId(1), None, 1, State::Open, 1),
+            item(NittyId(2), Some(NittyId(1)), 2, State::Closed, 2),
+        ];
         let t = Instant::now();
         let mut app = App::default();
         app.settle(&rows);
         // 1, then 2 among the closed ones.
-        assert_eq!(app.cursor, Some(1));
+        assert_eq!(app.cursor, Some(NittyId(1)));
         assert_eq!(app.key(key('k'), &rows, t), Action::None, "at the top");
-        assert_eq!(app.key(key('j'), &rows, t), Action::Preview(2));
+        assert_eq!(app.key(key('j'), &rows, t), Action::Preview(NittyId(2)));
         assert_eq!(app.key(key('j'), &rows, t), Action::None, "at the end");
         assert_eq!(app.key(key('c'), &rows, t), Action::None);
         rows[1].has_return = true;
-        assert_eq!(app.key(key('c'), &rows, t), Action::Continue(2));
-        assert_eq!(app.key(enter(), &rows, t), Action::Show(2));
+        assert_eq!(app.key(key('c'), &rows, t), Action::Continue(NittyId(2)));
+        assert_eq!(app.key(enter(), &rows, t), Action::Show(NittyId(2)));
 
-        rows.push(item(3, Some(1), 2, State::Open, 3));
+        rows.push(item(NittyId(3), Some(NittyId(1)), 2, State::Open, 3));
         rows[2].shown = true;
         app.settle(&rows);
-        assert_eq!(app.cursor, Some(3), "a cut's reply takes the cursor");
+        assert_eq!(app.cursor, Some(NittyId(3)), "a cut's reply takes the cursor");
         app.key(key('j'), &rows, t);
         app.settle(&rows);
-        assert_eq!(app.cursor, Some(1), "and it stays where the user moves it");
+        assert_eq!(app.cursor, Some(NittyId(1)), "and it stays where the user moves it");
     }
 
     #[test]
     fn alt_shift_keys_act_on_the_shown_nitty() {
-        let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
+        let mut rows = vec![
+            item(NittyId(1), None, 1, State::Open, 0),
+            item(NittyId(2), Some(NittyId(1)), 2, State::Open, 0),
+        ];
         rows[1].shown = true;
         let t = Instant::now();
         let mut app = App {
-            cursor: Some(1),
+            cursor: Some(NittyId(1)),
             ..App::default()
         };
 
         assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false });
         assert_eq!(app.key(alt('H'), &rows, t), Action::Compose { other: true });
         // Alt never types, nor leaves an input being typed.
-        app.cursor = Some(1);
+        app.cursor = Some(NittyId(1));
         app.key(key('m'), &rows, t);
         app.key(key('h'), &rows, t);
         for c in ['N', 'X', 'H'] {
@@ -2079,24 +2175,24 @@ mod tests {
         }
         assert_eq!(app.input.take().unwrap().text, "h");
 
-        app.cursor = Some(1);
-        assert_eq!(app.key(alt('X'), &rows, t), Action::Close(2));
-        app.cursor = Some(1);
-        assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
+        app.cursor = Some(NittyId(1));
+        assert_eq!(app.key(alt('X'), &rows, t), Action::Close(NittyId(2)));
+        app.cursor = Some(NittyId(1));
+        assert_eq!(app.key(key('x'), &rows, t), Action::Close(NittyId(1)));
 
         rows[1].state = State::Closed;
         rows[1].has_return = true;
-        app.cursor = Some(1);
-        assert_eq!(app.key(alt('C'), &rows, t), Action::Continue(2));
+        app.cursor = Some(NittyId(1));
+        assert_eq!(app.key(alt('C'), &rows, t), Action::Continue(NittyId(2)));
         assert_eq!(app.key(alt('Q'), &rows, t), Action::None);
     }
 
     #[test]
     fn the_meter_warns_then_marks_the_cut() {
         let mut rows = vec![
-            item(1, None, 1, State::Open, 3),
-            item(2, None, 1, State::Open, 2),
-            item(3, None, 1, State::Open, 1),
+            item(NittyId(1), None, 1, State::Open, 3),
+            item(NittyId(2), None, 1, State::Open, 2),
+            item(NittyId(3), None, 1, State::Open, 1),
         ];
         // By tokens, not by the percent: the last one has a 1M window.
         (rows[0].usage, rows[0].held) = (Some(30), 60_000);
@@ -2120,7 +2216,7 @@ mod tests {
         let rows: Vec<Item> = (1..=20)
             .map(|i| {
                 item(
-                    i,
+                    NittyId(i),
                     None,
                     1,
                     if i == 3 { State::Closed } else { State::Open },
@@ -2136,10 +2232,12 @@ mod tests {
                     ""
                 }
             };
-            (1..=20).map(|i| Doc::new(i, &format!("t{i}"), seed(i), "")).collect()
+            (1..=20)
+                .map(|i| Doc::new(NittyId(i), &format!("t{i}"), seed(i), ""))
+                .collect()
         };
         let mut app = App {
-            cursor: Some(12),
+            cursor: Some(NittyId(12)),
             focused: true,
             ..App::default()
         };
@@ -2173,7 +2271,7 @@ mod tests {
         app.settle(&rows);
         assert_eq!(app.key(code(KeyCode::Esc), &rows, t), Action::None);
         assert_eq!(screen(&mut app, &rows, 16), lists);
-        assert_eq!(app.cursor, Some(14));
+        assert_eq!(app.cursor, Some(NittyId(14)));
 
         // Enter shows the chosen chat, a closed one too;
         // with nothing found it does nothing.
@@ -2189,15 +2287,15 @@ mod tests {
         for _ in 0..8 {
             app.key(code(KeyCode::Down), &rows, t);
         }
-        assert_eq!(app.key(enter(), &rows, t), Action::Show(3));
-        assert_eq!((app.cursor, app.input.is_none()), (Some(3), true));
+        assert_eq!(app.key(enter(), &rows, t), Action::Show(NittyId(3)));
+        assert_eq!((app.cursor, app.input.is_none()), (Some(NittyId(3)), true));
 
         // A click on a hit, on either of its lines, shows it.
         app.start_search(docs());
         app.paste("jokes");
         screen(&mut app, &rows, 16);
         assert_eq!(app.click(1, &rows), Action::None);
-        assert_eq!(app.click(5, &rows), Action::Show(17));
+        assert_eq!(app.click(5, &rows), Action::Show(NittyId(17)));
         assert!(app.input.is_none());
     }
 
@@ -2211,14 +2309,14 @@ mod tests {
     #[test]
     fn renders_the_open_chats_then_the_closed_ones() {
         let mut rows = vec![
-            item(1, None, 1, State::Closed, 1),
-            item(2, Some(1), 2, State::Open, 3),
-            item(3, None, 1, State::Proposed, 2),
+            item(NittyId(1), None, 1, State::Closed, 1),
+            item(NittyId(2), Some(NittyId(1)), 2, State::Open, 3),
+            item(NittyId(3), None, 1, State::Proposed, 2),
         ];
         rows[0].topic = Some((Id::Local(1), "rust".into()));
         (rows[1].shown, rows[1].usage) = (true, Some(12));
         let mut app = App {
-            cursor: Some(2),
+            cursor: Some(NittyId(2)),
             focused: true,
             ..App::default()
         };

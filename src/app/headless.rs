@@ -15,6 +15,7 @@ use crate::app::home_pane::{HOME, home};
 use crate::app::launch::{self, Opened};
 use crate::app::tmux::{ID, Pane, ROLE, STATE, Workspace};
 use crate::domain::config::Layer;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::harness::drive::{self, INBOX, LIVE, Live, Request, driven};
 use crate::harness::driver;
@@ -63,7 +64,7 @@ pub(crate) fn wait(what: &str, mut ok: impl FnMut() -> Result<bool>) -> Result<(
 
 /// Starts or resumes the chat's harness headless, in a hidden pane, and
 /// gives it `message`. `run::open` calls it for a chat [`drives`] holds for.
-pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Opened, String)> {
+pub fn open(ctx: &Ctx, id: NittyId, cli: Layer, message: Option<&str>) -> Result<(Opened, String)> {
     // The input and the sidebar may both open a chat: one after the other.
     let one = fs::File::create(ctx.store.dir().join("open.lock"))?;
     one.lock()?;
@@ -157,7 +158,7 @@ pub fn line(ctx: &Ctx, n: &Nitty, text: &str) -> Result<bool> {
 }
 
 /// Gives a line to a chat n8s holds, starting its session if needed.
-pub fn send(ctx: &Ctx, id: u32, text: &str) -> Result<()> {
+pub fn send(ctx: &Ctx, id: NittyId, text: &str) -> Result<()> {
     if !line(ctx, &ctx.store.get(id)?, text)? {
         open(ctx, id, Layer::default(), Some(text))?;
     }

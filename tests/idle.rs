@@ -5,6 +5,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::app::run;
+use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::{State, WAITING};
 use nanonities::store::held::HANDOFF_WAIT;
 use std::fs;
@@ -39,7 +40,7 @@ fn setup(idle: &str) -> Option<Env> {
 }
 
 /// An open chat with its fake running, hidden, after it read `line`.
-fn chat(env: &Env, title: &str, line: &str) -> u32 {
+fn chat(env: &Env, title: &str, line: &str) -> NittyId {
     let n = env.ctx.store.create(None, title, "Go.").unwrap();
     let (_, pane) = run::open(&env.ctx, n.id, Default::default()).unwrap();
     wait_for("the fake", || !args(&env.ctx.store, n.id).is_empty());
@@ -48,11 +49,11 @@ fn chat(env: &Env, title: &str, line: &str) -> u32 {
     n.id
 }
 
-fn turn_ended(env: &Env, id: u32) {
+fn turn_ended(env: &Env, id: NittyId) {
     fs::write(env.ctx.store.get(id).unwrap().file(WAITING), "").unwrap();
 }
 
-fn live(env: &Env) -> Vec<u32> {
+fn live(env: &Env) -> Vec<NittyId> {
     env.ctx.tmux.live().unwrap().into_keys().collect()
 }
 

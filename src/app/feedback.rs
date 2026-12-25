@@ -4,6 +4,7 @@
 //! n8s sends exactly that after the user's yes. The agent never sends.
 
 use crate::app::ctx::{Ctx, enabled};
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::WAITING;
 use crate::store::Store;
 use anyhow::{Context, Result, bail, ensure};
@@ -53,7 +54,7 @@ pub fn command(line: &str) -> Option<&str> {
 }
 
 /// Takes the line if it is `/feedback`: the popup opens on its draft.
-pub fn taken(ctx: &Ctx, id: Option<u32>, line: &str) -> Result<bool> {
+pub fn taken(ctx: &Ctx, id: Option<NittyId>, line: &str) -> Result<bool> {
     let Some(text) = command(line) else { return Ok(false) };
     ensure!(ctx.tmux.attached(), "/feedback needs the workspace open in a terminal");
     let dir = folder(ctx, id)?;
@@ -66,13 +67,13 @@ pub fn taken(ctx: &Ctx, id: Option<u32>, line: &str) -> Result<bool> {
     Ok(true)
 }
 
-fn open(ctx: &Ctx, id: Option<u32>) -> Result<()> {
+fn open(ctx: &Ctx, id: Option<NittyId>) -> Result<()> {
     let mut argv = vec![ctx.exe.display().to_string(), "feedback".to_string()];
     argv.extend(id.map(|i| i.to_string()));
     ctx.tmux.popup(&argv, &ctx.pane_env(), &ctx.store.root)
 }
 
-pub(crate) fn folder(ctx: &Ctx, id: Option<u32>) -> Result<PathBuf> {
+pub(crate) fn folder(ctx: &Ctx, id: Option<NittyId>) -> Result<PathBuf> {
     Ok(match id {
         Some(id) => ctx.store.get(id)?.dir,
         None => ctx.store.dir(),
@@ -80,7 +81,7 @@ pub(crate) fn folder(ctx: &Ctx, id: Option<u32>) -> Result<PathBuf> {
 }
 
 /// The version, the OS and the harness: all that n8s adds.
-pub(crate) fn footer(ctx: &Ctx, id: Option<u32>) -> Result<String> {
+pub(crate) fn footer(ctx: &Ctx, id: Option<NittyId>) -> Result<String> {
     let harness = match id {
         Some(id) => ctx.store.get(id)?.harness(),
         None => None,
@@ -126,7 +127,7 @@ pub(crate) fn seen(dir: &Path) -> Result<()> {
 
 /// Opens the popup on the draft of an agent whose turn ended, if the user
 /// allows it and has not seen that draft. The chat it is from.
-pub fn offered(ctx: &Ctx) -> Result<Option<u32>> {
+pub fn offered(ctx: &Ctx) -> Result<Option<NittyId>> {
     if !enabled(ctx) || !ctx.tmux.attached() {
         return Ok(None);
     }
@@ -144,7 +145,7 @@ pub fn offered(ctx: &Ctx) -> Result<Option<u32>> {
     Ok(Some(id))
 }
 
-fn drafted(store: &Store) -> Result<Option<(u32, PathBuf)>> {
+fn drafted(store: &Store) -> Result<Option<(NittyId, PathBuf)>> {
     for n in store.all()? {
         if !n.file(DRAFT).is_file() || !n.file(WAITING).exists() {
             continue;

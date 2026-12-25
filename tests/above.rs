@@ -10,6 +10,7 @@ use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
 use nanonities::domain::harness::Harness;
+use nanonities::domain::nitty::NittyId;
 use nanonities::harness::thread;
 use nanonities::store::flow::Flows;
 use std::fs;
@@ -79,7 +80,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
 
         // The sidebar opens the new chat once the line has waited.
         shift::offer(store, n.id, "do the holiday trip as you said").unwrap();
-        let child = n.id + 1;
+        let child = NittyId(n.id.0 + 1);
         wait_for("the new chat", || {
             !shift::waiting(store, n.id) && store.get(child).is_ok() && !args(store, child).is_empty()
         });
@@ -104,12 +105,12 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
 
         // A third in a row: the nearest is listed first.
         shift::offer(store, c.id, "buy a new bicycle").unwrap();
-        let third = child + 1;
+        let third = NittyId(child.0 + 1);
         wait_for("the third chat", || {
             store.get(third).is_ok() && !args(store, third).is_empty()
         });
         let first = args(store, third).pop().unwrap();
-        let at = |id: u32| {
+        let at = |id: NittyId| {
             first
                 .find(&store.get(id).unwrap().file(CONVERSATION).display().to_string())
                 .unwrap_or_else(|| panic!("{id} in {first}"))

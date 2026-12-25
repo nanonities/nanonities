@@ -11,6 +11,7 @@ use crate::app::ctx::Ctx;
 use crate::app::launch;
 use crate::app::tmux::STATE;
 use crate::domain::config::Layer;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State};
 use crate::domain::prompt;
 use crate::harness::Spec;
@@ -22,7 +23,7 @@ use ratatui::crossterm::{execute, terminal};
 use std::io::{Write, stdout};
 use std::process::Command;
 
-pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result<()> {
+pub fn run(ctx: &Ctx, id: Option<NittyId>, other: bool, argv: Vec<String>) -> Result<()> {
     keep_on_signals();
     let Some(id) = id else {
         return crate::ui::compose::run(ctx, other);
@@ -201,9 +202,11 @@ mod tests {
             c.contains("chat 1\x1b[0m · proposed") && c.ends_with("Seed:\nDo the thing.\n"),
             "{c}"
         );
-        store.start(1, Session::on(Harness::Pi, "S".parse().unwrap())).unwrap();
+        store
+            .start(NittyId(1), Session::on(Harness::Pi, "S".parse().unwrap()))
+            .unwrap();
         std::fs::write(n.file(crate::domain::nitty::RETURN), "- Decided: x").unwrap();
-        let c = card(&store.close(1).unwrap());
+        let c = card(&store.close(NittyId(1)).unwrap());
         assert!(
             c.contains("chat 1\x1b[0m · closed · pi")
                 && c.contains("Prompt:\nDo the thing.")

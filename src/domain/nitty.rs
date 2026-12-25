@@ -66,6 +66,25 @@ impl State {
     }
 }
 
+/// A nitty's id, a sequence number for the whole project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct NittyId(pub u32);
+
+impl fmt::Display for NittyId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl FromStr for NittyId {
+    type Err = std::num::ParseIntError;
+
+    fn from_str(id: &str) -> Result<NittyId, Self::Err> {
+        id.parse().map(NittyId)
+    }
+}
+
 /// The id of one conversation of a harness; never empty.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
@@ -155,25 +174,25 @@ pub enum Lifecycle {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum WrongState {
     #[error("nitty {0} already has a session")]
-    Started(u32),
+    Started(NittyId),
     #[error("nitty {0} is not open")]
-    NotOpen(u32),
+    NotOpen(NittyId),
     #[error("nitty {0} is not closed")]
-    NotClosed(u32),
+    NotClosed(NittyId),
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Nitty {
-    pub id: u32,
+    pub id: NittyId,
     /// Ids from the top chat down to the parent; empty for a top chat.
-    pub ancestors: Vec<u32>,
+    pub ancestors: Vec<NittyId>,
     pub title: String,
     pub created: String,
     /// What the chat is for.
     pub kind: Kind,
     /// The chat its line was typed in, which is often not its parent; none
     /// for a new prompt. Read it with [`crate::store::flow::from`].
-    pub from: Option<u32>,
+    pub from: Option<NittyId>,
     pub lifecycle: Lifecycle,
     pub seed: String,
     /// The nitty's folder.
@@ -185,7 +204,7 @@ impl Nitty {
         self.ancestors.len() + 1
     }
 
-    pub fn parent(&self) -> Option<u32> {
+    pub fn parent(&self) -> Option<NittyId> {
         self.ancestors.last().copied()
     }
 

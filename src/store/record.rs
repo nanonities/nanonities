@@ -2,6 +2,7 @@
 
 use crate::domain::harness::Harness;
 use crate::domain::kind::Kind;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Lifecycle, Nitty, Proposal, Session, SessionId, State};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -39,7 +40,7 @@ struct Front {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     session: Option<SessionId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    from: Option<u32>,
+    from: Option<NittyId>,
     /// Earlier versions wrote it; it means nothing any more.
     #[serde(default, rename = "apart", skip_serializing)]
     _apart: bool,
@@ -60,7 +61,7 @@ pub(super) fn render(n: &Nitty) -> Result<String, toml::ser::Error> {
     Ok(format!("+++\n{front}+++\n\n{}\n", n.seed.trim()))
 }
 
-pub(super) fn parse(text: &str, id: u32, ancestors: Vec<u32>, dir: PathBuf) -> Result<Nitty, BadRecord> {
+pub(super) fn parse(text: &str, id: NittyId, ancestors: Vec<NittyId>, dir: PathBuf) -> Result<Nitty, BadRecord> {
     let rest = text.strip_prefix("+++\n").ok_or(BadRecord::NoFront)?;
     let (front, seed) = rest.split_once("\n+++\n").ok_or(BadRecord::NotClosed)?;
     let front: Front = toml::from_str(front)?;

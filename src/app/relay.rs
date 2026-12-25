@@ -13,6 +13,7 @@ use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::config::{Layer, Settings};
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{NITTY, Nitty, State, WAITING};
 use crate::harness::usage::Usage;
 use crate::store::Store;
@@ -85,7 +86,7 @@ fn request(handoff: &Path, context: u64) -> String {
 
 /// The answer to claude's `PostToolUse` hook, given its JSON: the request,
 /// once a turn, or nothing.
-pub fn after_tool(ctx: &Ctx, id: u32, raw: &str) -> Result<Option<String>> {
+pub fn after_tool(ctx: &Ctx, id: NittyId, raw: &str) -> Result<Option<String>> {
     let call: Value = serde_json::from_str(raw).context("reading the hook's JSON")?;
     // A subagent has a context of its own.
     if call["agent_id"].is_string() {
@@ -185,7 +186,7 @@ pub fn is_ready(n: &Nitty) -> bool {
         && !crate::harness::drive::has_jobs(n)
 }
 
-pub fn ready(store: &Store) -> Result<Vec<u32>> {
+pub fn ready(store: &Store) -> Result<Vec<NittyId>> {
     Ok(store.all()?.iter().filter(|n| is_ready(n)).map(|n| n.id).collect())
 }
 
@@ -223,7 +224,7 @@ fn seed(store: &Store, n: &Nitty, handoff: &str) -> Result<String> {
 /// Opens the child that goes on with the work: in the same conversation, on
 /// the same harness and model, of the same kind. It takes the main area only from its parent,
 /// which stays open.
-pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
+pub fn start(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let seed = seed(&ctx.store, &n, &fs::read_to_string(n.file(HANDOFF))?)?;
     let shown = run::is_shown(ctx, id)?;
@@ -398,7 +399,7 @@ mod tests {
             s.contains(&format!("Its worktree is {}: go on there", tree.display())),
             "{s}"
         );
-        let child = create::create_from(&store, Some(1), "a build", &s, Some(1)).unwrap();
+        let child = create::create_from(&store, Some(NittyId(1)), "a build", &s, Some(NittyId(1))).unwrap();
         assert_eq!(crate::domain::prompt::prompt_of(&child), "The tests.");
         // Not named, or not there: the one with the chat's id, if any.
         assert_eq!(worktree(&store, &n, "Worktree: /not/there"), None);

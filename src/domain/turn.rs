@@ -92,6 +92,7 @@ pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
 mod tests {
     use super::*;
     use crate::app::create;
+    use crate::domain::nitty::NittyId;
     use crate::store::Store;
 
     #[test]
@@ -122,7 +123,7 @@ mod tests {
             None,
             "u",
             "New subject, from nitty 1 \"t\".\nParent: /p\n\nthe line",
-            Some(1),
+            Some(NittyId(1)),
         )
         .unwrap();
         let first = create::first_message(&store, &on);

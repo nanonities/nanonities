@@ -11,6 +11,7 @@ use crate::app::launch::{Opened, prepare, window_name};
 use crate::app::target::{Target, set_target, target};
 use crate::app::tmux::{self, ID, ROLE, STATE, Workspace};
 use crate::domain::config::{self, Layer};
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::store::flow::Flows;
 use anyhow::{Result, bail};
@@ -56,7 +57,7 @@ pub fn start(ctx: &Ctx) -> Result<()> {
 
 /// Starts or resumes a nitty's session in its pane, or finds the running
 /// one. Returns the pane id. A session is never started twice.
-pub fn open(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
+pub fn open(ctx: &Ctx, id: NittyId, cli: Layer) -> Result<(Opened, String)> {
     workspace(ctx)?;
     let running = |p: &tmux::Pane| p.state == "running" && !p.dead;
     if !ctx.tmux.pane_of(id)?.is_some_and(|p| running(&p))
@@ -68,7 +69,7 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
 }
 
 /// The same, always with the harness's own screen.
-pub fn open_screen(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
+pub fn open_screen(ctx: &Ctx, id: NittyId, cli: Layer) -> Result<(Opened, String)> {
     let pane = ctx.tmux.pane_of(id)?;
     if let Some(p) = &pane
         && p.state == "running"
@@ -98,7 +99,7 @@ pub fn open_screen(ctx: &Ctx, id: u32, cli: Layer) -> Result<(Opened, String)> {
 /// Shows a nitty in the main area, and gives it the keyboard if `focus`. A
 /// nitty without a pane gets one with its card. Returns the pane id: the
 /// timeline's, when n8s holds the conversation itself.
-pub fn show(ctx: &Ctx, id: u32, focus: bool) -> Result<String> {
+pub fn show(ctx: &Ctx, id: NittyId, focus: bool) -> Result<String> {
     workspace(ctx)?;
     if crate::app::headless::takes(ctx, &ctx.store.get(id)?)? {
         return crate::app::home_pane::show(ctx, crate::app::target::Target::Chat(id), focus);
@@ -165,7 +166,7 @@ pub enum Closed {
 }
 
 /// Whether this chat has the main area.
-pub fn is_shown(ctx: &Ctx, id: u32) -> Result<bool> {
+pub fn is_shown(ctx: &Ctx, id: NittyId) -> Result<bool> {
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     Ok(ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main) || crate::app::home_pane::shown(ctx)? == Some(id))
 }
@@ -175,7 +176,7 @@ pub fn is_shown(ctx: &Ctx, id: u32) -> Result<bool> {
 /// `now` is set or it has written its return. A pane in the main area then
 /// shows the card with the return; a hidden pane is ended. Under the
 /// timeline, the chat folds ([`closed`]).
-pub fn close(ctx: &Ctx, id: u32, now: bool) -> Result<Closed> {
+pub fn close(ctx: &Ctx, id: NittyId, now: bool) -> Result<Closed> {
     if !now && busy(ctx, &ctx.store.get(id)?)? {
         return Ok(Closed::Busy);
     }
@@ -195,7 +196,7 @@ pub fn busy(ctx: &Ctx, n: &Nitty) -> Result<bool> {
 
 /// Closes one nitty as [`close`] does, whatever runs, and tells no one: its
 /// conversation may go on.
-pub fn end(ctx: &Ctx, id: u32) -> Result<()> {
+pub fn end(ctx: &Ctx, id: NittyId) -> Result<()> {
     let n = ctx.store.get(id)?;
     if n.state() != State::Open {
         bail!("nitty {id} is not open");
@@ -223,7 +224,7 @@ pub fn end(ctx: &Ctx, id: u32) -> Result<()> {
 /// A chat closed under the timeline. When none of its conversation is open
 /// any more, it folds, and an input that wrote to it becomes a new prompt. The target first: the pane reads them the other way
 /// round, and where the input writes is never folded.
-pub fn closed(ctx: &Ctx, id: u32) -> Result<()> {
+pub fn closed(ctx: &Ctx, id: NittyId) -> Result<()> {
     let all = ctx.store.all()?;
     let flows = Flows::new(&all);
     let over = !all.iter().any(|n| n.state() == State::Open && flows.together(n.id, id));

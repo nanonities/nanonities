@@ -8,6 +8,7 @@ mod environment;
 
 use nanonities::app::ctx::Ctx;
 use nanonities::app::tmux::{Socket, Tmux, session_name};
+use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::RETURN;
 use nanonities::store::Store;
 use std::fs;
@@ -100,18 +101,18 @@ pub fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
 }
 
 /// The arguments the fake harness of a nitty was last started with.
-pub fn args(store: &Store, id: u32) -> Vec<String> {
+pub fn args(store: &Store, id: NittyId) -> Vec<String> {
     fs::read_to_string(args_file(store, id))
         .map(|s| s.split_terminator('\0').map(String::from).collect())
         .unwrap_or_default()
 }
 
-pub fn args_file(store: &Store, id: u32) -> PathBuf {
+pub fn args_file(store: &Store, id: NittyId) -> PathBuf {
     store.get(id).unwrap().file(RETURN).with_extension("md.args")
 }
 
 /// The lines the fake harness of a nitty has read, `INT` for ctrl+c.
-pub fn lines(store: &Store, id: u32) -> Vec<String> {
+pub fn lines(store: &Store, id: NittyId) -> Vec<String> {
     let path = store.get(id).unwrap().file(RETURN).with_extension("md.lines");
     fs::read_to_string(path)
         .map(|s| s.lines().map(String::from).collect())

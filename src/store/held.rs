@@ -2,6 +2,7 @@
 //! `handoff-wait`, `handoff.md` and `relay`, in the nitty's folder. What is done
 //! with them: `shift.rs` and `relay.rs`.
 
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{ASKING, Nitty, WAITING};
 use crate::store::Store;
 use anyhow::Result;
@@ -57,7 +58,7 @@ pub const WAIT: Duration = Duration::from_secs(1);
 /// A line went through to nitty `id`'s session: the session is no longer
 /// waiting, and a line the user wrote moves the chat up in "Recent chats".
 /// The prompts n8s types itself and agents' messages do not.
-pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
+pub fn through(store: &Store, id: NittyId, line: &str) -> Result<()> {
     let n = store.get(id)?;
     for f in [WAITING, ASKING].map(|f| n.file(f)) {
         if f.exists() {

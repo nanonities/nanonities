@@ -9,6 +9,7 @@
 use crate::app::ctx::Ctx;
 use crate::domain::config::{AUTO, OFF};
 use crate::domain::harness::Harness;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::State;
 use crate::harness::drive::{self, Live, Request};
 use crate::store::config_file::{set_key, write_config};
@@ -72,7 +73,7 @@ pub fn toggle(ctx: &Ctx) -> Result<String> {
     Ok(says(on, &later))
 }
 
-fn says(on: bool, later: &[u32]) -> String {
+fn says(on: bool, later: &[NittyId]) -> String {
     let what = if on {
         "auto mode is on: git push, sudo and rm -r outside the project still ask"
     } else {
@@ -81,7 +82,7 @@ fn says(on: bool, later: &[u32]) -> String {
     match later {
         [] => what.into(),
         ids => {
-            let ids: Vec<String> = ids.iter().map(u32::to_string).collect();
+            let ids: Vec<String> = ids.iter().map(NittyId::to_string).collect();
             format!(
                 "{}; at its next start: {}",
                 what.split(':').next().unwrap_or(what),
@@ -158,6 +159,9 @@ mod tests {
             says(true, &[]),
             "auto mode is on: git push, sudo and rm -r outside the project still ask"
         );
-        assert_eq!(says(false, &[3, 7]), "auto mode is off; at its next start: 3, 7");
+        assert_eq!(
+            says(false, &[NittyId(3), NittyId(7)]),
+            "auto mode is off; at its next start: 3, 7"
+        );
     }
 }

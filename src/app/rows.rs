@@ -6,6 +6,7 @@ use crate::app::ctx::Ctx;
 use crate::app::monitor::{self, Parts, Reading};
 use crate::domain::activity::{Run, midturn, urgency};
 use crate::domain::harness::Harness;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::harness::driver::{Call, Job};
 use crate::harness::usage::Usage;
@@ -17,8 +18,8 @@ use std::time::Duration;
 /// One nitty as the sidebar sees it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Item {
-    pub id: u32,
-    pub parent: Option<u32>,
+    pub id: NittyId,
+    pub parent: Option<NittyId>,
     pub level: usize,
     pub title: String,
     pub state: State,
@@ -54,7 +55,7 @@ pub struct Item {
     /// The topic its top-level nitty is in: its id and title.
     pub topic: Option<(Id, String)>,
     /// Its conversation: the id of the first chat of it.
-    pub flow: u32,
+    pub flow: NittyId,
     /// When its conversation finished, in seconds since the epoch, while that
     /// keeps it in "Recent chats"; `finished.rs` fills it in.
     pub kept: Option<u64>,
@@ -157,7 +158,7 @@ pub(crate) fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
 /// top.
 pub(crate) fn heads(rows: &[Item]) -> Vec<usize> {
     let when = |k: usize| (rows[k].wrote, rows[k].id);
-    let mut heads: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut heads: BTreeMap<NittyId, usize> = BTreeMap::new();
     for (k, row) in rows.iter().enumerate() {
         let head = heads.entry(row.flow).or_insert(k);
         if when(k) > when(*head) {
@@ -198,7 +199,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
     let panes = ctx.tmux.panes()?;
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     let target = crate::app::home_pane::shown(ctx)?;
-    let by_id: BTreeMap<u32, _> = panes
+    let by_id: BTreeMap<NittyId, _> = panes
         .iter()
         .filter(|p| p.role == "nitty")
         .filter_map(|p| Some((p.nitty?, p)))
@@ -321,7 +322,7 @@ pub struct Row {
 pub(crate) mod tests {
     use super::*;
 
-    pub(crate) fn item(id: u32, parent: Option<u32>, level: usize, state: State, wrote: u64) -> Item {
+    pub(crate) fn item(id: NittyId, parent: Option<NittyId>, level: usize, state: State, wrote: u64) -> Item {
         Item {
             id,
             parent,
@@ -351,7 +352,7 @@ pub(crate) mod tests {
 
     #[test]
     fn marks() {
-        let mut i = item(1, None, 1, State::Open, 0);
+        let mut i = item(NittyId(1), None, 1, State::Open, 0);
         assert_eq!(i.mark(), "●");
         i.waiting = true;
         assert_eq!(i.mark(), "✓", "its turn ended without a question");

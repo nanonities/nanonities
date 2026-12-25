@@ -9,6 +9,7 @@
 
 use crate::app::rows::{Item, heads, speaks};
 use crate::domain::config::FinishedLimits;
+use crate::domain::nitty::NittyId;
 use crate::store::{Store, replace};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
@@ -52,7 +53,7 @@ pub struct Finished {
     /// The seconds in which the user was active in n8s.
     active: u64,
     /// By conversation.
-    chats: BTreeMap<u32, Kept>,
+    chats: BTreeMap<NittyId, Kept>,
     /// The last look, and the user's last key known then.
     #[serde(skip)]
     looked: Option<(u64, u64)>,
@@ -138,7 +139,7 @@ impl Finished {
     /// Takes in what finished since the last look, and forgets what no longer
     /// is.
     fn look(&mut self, rows: &[Item], start: u64) {
-        let done: BTreeMap<u32, u64> = heads(rows)
+        let done: BTreeMap<NittyId, u64> = heads(rows)
             .into_iter()
             .filter(|k| speaks(rows, &rows[*k]).finished())
             .map(|k| {
@@ -170,7 +171,7 @@ mod tests {
 
     const L: FinishedLimits = FinishedLimits { after: 3600, away: 300 };
 
-    fn done(id: u32, since: u64) -> Item {
+    fn done(id: NittyId, since: u64) -> Item {
         let mut i = item(id, None, 1, State::Open, since * 1000);
         (i.waiting, i.since) = (true, since);
         i
@@ -178,7 +179,7 @@ mod tests {
 
     /// The conversations that stay.
     fn kept(rows: &[Item]) -> Vec<u32> {
-        rows.iter().filter(|r| r.kept.is_some()).map(|r| r.id).collect()
+        rows.iter().filter(|r| r.kept.is_some()).map(|r| r.id.0).collect()
     }
 
     /// Looks every second for `secs`, with a key at each if `busy`.
@@ -195,7 +196,7 @@ mod tests {
 
     /// 1 was on screen when it finished, 2 was not; both are left now.
     fn two() -> (Finished, Vec<Item>, u64) {
-        let mut rows = vec![done(1, 1_000), done(2, 1_000)];
+        let mut rows = vec![done(NittyId(1), 1_000), done(NittyId(2), 1_000)];
         rows[0].shown = true;
         let mut f = Finished::default();
         f.step(&mut rows, Some(1_000), 7, L, 1_000);
@@ -268,7 +269,7 @@ mod tests {
 
     #[test]
     fn without_a_terminal_nothing_is_read() {
-        let mut rows = vec![done(1, 1_000)];
+        let mut rows = vec![done(NittyId(1), 1_000)];
         rows[0].shown = true;
         let mut f = Finished::default();
         f.step(&mut rows, None, 7, L, 1_000);
@@ -284,23 +285,23 @@ mod tests {
         assert_eq!(kept(&rows), [2]);
         rows[0].waiting = false;
         pass(&mut f, &mut rows, 7, &mut now, 1, true);
-        assert!(!f.chats.contains_key(&1));
+        assert!(!f.chats.contains_key(&NittyId(1)));
         (rows[0].waiting, rows[0].since) = (true, now);
         pass(&mut f, &mut rows, 7, &mut now, 1, true);
         assert_eq!(kept(&rows), [1, 2]);
 
         // 1 is an older chat of 2's, and finished after it.
-        rows[0].flow = 2;
+        rows[0].flow = NittyId(2);
         rows[0].wrote = 0;
         pass(&mut f, &mut rows, 7, &mut now, 1, true);
-        assert_eq!(f.chats[&2].ended, rows[0].since);
+        assert_eq!(f.chats[&NittyId(2)].ended, rows[0].since);
     }
 
     #[test]
     fn a_first_run_moves_all_and_a_later_one_goes_on() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
-        let mut rows = vec![done(1, 1_000), done(2, 1_000)];
+        let mut rows = vec![done(NittyId(1), 1_000), done(NittyId(2), 1_000)];
         let mut f = Finished::load(&store, &rows);
         f.tick(&store, &mut rows, Some(1_000), L, 1_000).unwrap();
         assert!(kept(&rows).is_empty());

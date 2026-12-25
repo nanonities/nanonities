@@ -376,6 +376,7 @@ fn diff(old: &[&str], new: &[&str]) -> Vec<Op> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::nitty::NittyId;
     use crate::domain::turn::MARK;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -476,7 +477,7 @@ mod tests {
         ch.list.push(crate::store::topics::Topic {
             id: crate::store::topics::Id::Local(2),
             title: None,
-            nitties: vec![1],
+            nitties: vec![NittyId(1)],
         });
         ch.save(&store).unwrap();
         assert_eq!(watched(&store, &b)[2], PathBuf::from("nanonities/topics/2/AGENTS.md"));

@@ -1,6 +1,7 @@
 //! The chat the prompt writes to, and the ones being started, in files the
 //! panes share.
 
+use crate::domain::nitty::NittyId;
 use crate::store::Store;
 use anyhow::Result;
 use std::collections::BTreeSet;
@@ -17,7 +18,7 @@ const START: &str = "start";
 /// Where the input's next line goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
-    Chat(u32),
+    Chat(NittyId),
     /// A new chat; on the other harness than the configured one if `other`.
     New {
         other: bool,
@@ -42,7 +43,7 @@ pub fn target(store: &Store) -> Option<Target> {
 pub struct Start {
     /// In milliseconds since the epoch, as [`Nitty::last_write`].
     pub at: u64,
-    pub chosen: BTreeSet<u32>,
+    pub chosen: BTreeSet<NittyId>,
 }
 
 /// None when n8s never started empty here: every conversation is shown.
@@ -93,7 +94,7 @@ mod tests {
         let store = Store::init(dir.path()).unwrap();
         assert_eq!(target(&store), None);
         for t in [
-            Target::Chat(7),
+            Target::Chat(NittyId(7)),
             Target::New { other: true },
             Target::New { other: false },
         ] {
@@ -106,19 +107,19 @@ mod tests {
     fn a_start_forgets_what_was_chosen_and_the_target_adds_to_it() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
-        set_target(&store, Target::Chat(7)).unwrap();
+        set_target(&store, Target::Chat(NittyId(7))).unwrap();
         assert_eq!(started(&store), None, "never started empty: nothing is hidden");
         begin(&store).unwrap();
         assert_eq!(target(&store), Some(Target::New { other: false }));
         let first = started(&store).unwrap();
         assert!(first.chosen.is_empty() && first.at > 0);
         for id in [7, 9, 7] {
-            set_target(&store, Target::Chat(id)).unwrap();
+            set_target(&store, Target::Chat(NittyId(id))).unwrap();
         }
         assert_eq!(
             started(&store),
             Some(Start {
-                chosen: [7, 9].into(),
+                chosen: [NittyId(7), NittyId(9)].into(),
                 ..first
             })
         );

@@ -8,6 +8,7 @@ use nanonities::app::shift;
 use nanonities::domain::classify::Verdict;
 use nanonities::domain::config::Layer;
 use nanonities::domain::harness::Harness;
+use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::{RETURN, State};
 use nanonities::store::Store;
 use nanonities::store::held;
@@ -33,7 +34,7 @@ enum Cmd {
         title: String,
         /// The parent's id.
         #[arg(long)]
-        under: Option<u32>,
+        under: Option<NittyId>,
         /// The seed; the title when left out.
         #[arg(long, default_value = "")]
         seed: String,
@@ -47,7 +48,7 @@ enum Cmd {
     },
     /// Start or resume a nitty's session, and show it in the workspace.
     Open {
-        id: u32,
+        id: NittyId,
         /// Do not show the workspace.
         #[arg(long)]
         detached: bool,
@@ -59,24 +60,24 @@ enum Cmd {
     /// Close a nitty and write its return from the transcript, unless its
     /// session wrote one.
     Close {
-        id: u32,
+        id: NittyId,
         /// Close even in the middle of a turn.
         #[arg(long)]
         now: bool,
     },
     /// Propose a new nitty seeded with a closed nitty's return.
     Continue {
-        id: u32,
+        id: NittyId,
         #[arg(long)]
         title: Option<String>,
     },
     /// Move a chat, with its replies, under another one; without a parent,
     /// to the top level, in the topic it was in. Sessions go on unchanged.
-    Move { id: u32, parent: Option<u32> },
+    Move { id: NittyId, parent: Option<NittyId> },
     /// Leave a note for a chat: its session gets it once, after the next
     /// line written there, also when that line reopens or resumes it.
     Note {
-        id: u32,
+        id: NittyId,
         #[arg(required = true)]
         text: Vec<String>,
     },
@@ -107,7 +108,7 @@ enum Cmd {
     /// calls it; the message is JSON on stdin. Prints `same`, `shift`,
     /// `budget`, or `split` and where the parts go.
     #[command(hide = true)]
-    Classify { id: u32 },
+    Classify { id: NittyId },
     /// Claude's UserPromptSubmit hook: the hook's JSON on stdin; prints a
     /// block on a new subject. The nitty is `N8S_NITTY`.
     #[command(hide = true)]
@@ -138,7 +139,7 @@ enum Cmd {
     /// pi's own screen calls it.
     #[command(hide = true)]
     Feedback {
-        id: Option<u32>,
+        id: Option<NittyId>,
         #[arg(long)]
         take: bool,
     },
@@ -151,7 +152,7 @@ enum Cmd {
     /// Runs a chat's harness headless: its command after `--`.
     #[command(hide = true)]
     Drive {
-        id: u32,
+        id: NittyId,
         #[arg(last = true)]
         argv: Vec<String>,
     },
@@ -160,12 +161,12 @@ enum Cmd {
     /// it. The pi hook calls it with the
     /// line on stdin; prints nothing when there is nothing to add.
     #[command(hide = true)]
-    Notice { id: u32 },
+    Notice { id: NittyId },
     /// Holds a withheld line for a second, then a child opens unless stayed.
     /// With --budget, the session is first asked for a handoff.
     #[command(hide = true)]
     Offer {
-        id: u32,
+        id: NittyId,
         #[arg(long)]
         budget: bool,
         /// Where the line's parts go, as `classify` printed it.
@@ -177,7 +178,7 @@ enum Cmd {
     /// --other.
     #[command(hide = true)]
     Pane {
-        id: Option<u32>,
+        id: Option<NittyId>,
         #[arg(long)]
         other: bool,
         #[arg(last = true)]
@@ -201,7 +202,7 @@ enum TopicCmd {
     /// Each topic: its id (a number, or a shared topic's name), its title, its top-level nitties.
     List,
     /// Moves a top-level nitty into another topic, or into a new one.
-    Move { nitty: u32, to: Option<Id> },
+    Move { nitty: NittyId, to: Option<Id> },
     /// Renames a topic; an empty title goes back to its first nitty's, or
     /// to a shared topic's name. The id stays.
     Rename { topic: Id, title: Vec<String> },
@@ -262,7 +263,7 @@ fn main() -> Result<()> {
             if hits.is_empty() {
                 eprintln!("nothing found");
             }
-            let states: std::collections::BTreeMap<u32, State> =
+            let states: std::collections::BTreeMap<NittyId, State> =
                 store.all()?.iter().map(|n| (n.id, n.state())).collect();
             for h in hits {
                 let state = states.get(&h.id).map_or("", |s| s.name());
@@ -499,7 +500,7 @@ fn main() -> Result<()> {
             match cmd {
                 TopicCmd::List => {
                     for c in &ch.list {
-                        let ids = c.nitties.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+                        let ids = c.nitties.iter().map(NittyId::to_string).collect::<Vec<_>>().join(" ");
                         println!(
                             "{}  # {}  [{ids}]",
                             c.id,

@@ -15,6 +15,7 @@
 //! move`). A local topic takes the title of its first nitty until renamed.
 
 use crate::domain::classify;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{AGENTS, Nitty};
 use crate::store::Store;
 use crate::store::embedding;
@@ -139,7 +140,7 @@ pub struct Topic {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Top-level nitty ids, in the order they joined.
-    pub nitties: Vec<u32>,
+    pub nitties: Vec<NittyId>,
 }
 
 /// Moves once the file from where it was kept before: beside the shared
@@ -253,7 +254,7 @@ impl Topics {
     }
 
     /// The topic a top-level nitty belongs to.
-    pub fn of(&self, nitty: u32) -> Option<&Topic> {
+    pub fn of(&self, nitty: NittyId) -> Option<&Topic> {
         self.list.iter().find(|c| c.nitties.contains(&nitty))
     }
 
@@ -294,7 +295,7 @@ impl Topics {
     /// stays there; a new one joins the topic holding its most similar
     /// nitty when that reaches `above`, else opens a topic. Gone nitties
     /// leave; an empty local topic goes. Whether anything changed.
-    pub fn assign(&mut self, tops: &[(u32, String)], above: f32, score: Score) -> bool {
+    pub fn assign(&mut self, tops: &[(NittyId, String)], above: f32, score: Score) -> bool {
         let before = self.clone();
         for c in &mut self.list {
             c.nitties.retain(|id| tops.iter().any(|(t, _)| t == id));
@@ -341,7 +342,7 @@ impl Topics {
 
     /// Moves a top-level nitty into topic `to`, or into a new topic.
     /// Returns the topic it is in now.
-    pub fn move_to(&mut self, nitty: u32, to: Option<Id>) -> Result<Id> {
+    pub fn move_to(&mut self, nitty: NittyId, to: Option<Id>) -> Result<Id> {
         if let Some(to) = &to
             && self.get(to).is_none()
         {
@@ -434,7 +435,7 @@ pub fn share(store: &Store, number: u32, name: &str) -> Result<Id> {
 /// The topics with every top-level nitty in one, saved when that
 /// changed. The model is loaded only when a new nitty has to be placed.
 pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
-    let tops_of = |all: &[Nitty]| -> Vec<(u32, String)> {
+    let tops_of = |all: &[Nitty]| -> Vec<(NittyId, String)> {
         let tops = all.iter().filter(|n| n.ancestors.is_empty());
         tops.map(|n| (n.id, classify::about(&n.title, &n.seed))).collect()
     };
@@ -477,7 +478,7 @@ mod tests {
         Some(texts.iter().map(|t| if w(t) == w(text) { 1.0 } else { 0.0 }).collect())
     }
 
-    fn tops(list: &[(u32, &str)]) -> Vec<(u32, String)> {
+    fn tops(list: &[(NittyId, &str)]) -> Vec<(NittyId, String)> {
         list.iter().map(|(id, t)| (*id, t.to_string())).collect()
     }
 
@@ -485,14 +486,17 @@ mod tests {
     fn a_new_nitty_joins_the_nearest_topic_or_opens_one() {
         let mut ch = Topics::default();
         let t = tops(&[
-            (1, "rust parser"),
-            (2, "cooking pasta"),
-            (3, "rust lexer"),
-            (4, "garden roses"),
+            (NittyId(1), "rust parser"),
+            (NittyId(2), "cooking pasta"),
+            (NittyId(3), "rust lexer"),
+            (NittyId(4), "garden roses"),
         ]);
         assert!(ch.assign(&t, 0.5, &first_word));
-        let groups: Vec<Vec<u32>> = ch.list.iter().map(|c| c.nitties.clone()).collect();
-        assert_eq!(groups, [vec![1, 3], vec![2], vec![4]]);
+        let groups: Vec<Vec<NittyId>> = ch.list.iter().map(|c| c.nitties.clone()).collect();
+        assert_eq!(
+            groups,
+            [vec![NittyId(1), NittyId(3)], vec![NittyId(2)], vec![NittyId(4)]]
+        );
         assert_eq!(
             ch.list.iter().map(|c| c.id.clone()).collect::<Vec<_>>(),
             [1, 2, 3].map(Id::Local)
@@ -503,33 +507,53 @@ mod tests {
     #[test]
     fn groups_stay_still() {
         let mut ch = Topics::default();
-        ch.assign(&tops(&[(1, "rust parser"), (2, "cooking pasta")]), 0.5, &first_word);
-        ch.move_to(2, Some(Id::Local(1))).unwrap();
+        ch.assign(
+            &tops(&[(NittyId(1), "rust parser"), (NittyId(2), "cooking pasta")]),
+            0.5,
+            &first_word,
+        );
+        ch.move_to(NittyId(2), Some(Id::Local(1))).unwrap();
         assert_eq!(ch.list.len(), 1, "the emptied topic goes");
         // A scorer that would now split them changes nothing already placed.
         let never = |_: &str, texts: &[String]| Some(vec![0.0; texts.len()]);
-        assert!(!ch.assign(&tops(&[(1, "rust parser"), (2, "cooking pasta")]), 0.5, &never));
-        assert_eq!(ch.of(2).unwrap().id, Id::Local(1));
+        assert!(!ch.assign(
+            &tops(&[(NittyId(1), "rust parser"), (NittyId(2), "cooking pasta")]),
+            0.5,
+            &never
+        ));
+        assert_eq!(ch.of(NittyId(2)).unwrap().id, Id::Local(1));
     }
 
     #[test]
     fn without_a_model_each_nitty_is_its_own_topic() {
         let mut ch = Topics::default();
         let none = |_: &str, _: &[String]| None;
-        ch.assign(&tops(&[(1, "rust parser"), (2, "rust lexer")]), 0.5, &none);
+        ch.assign(
+            &tops(&[(NittyId(1), "rust parser"), (NittyId(2), "rust lexer")]),
+            0.5,
+            &none,
+        );
         assert_eq!(ch.list.len(), 2);
     }
 
     #[test]
     fn a_gone_nitty_leaves_and_moves_and_renames_are_checked() {
         let mut ch = Topics::default();
-        ch.assign(&tops(&[(1, "rust a"), (2, "rust b"), (3, "pasta")]), 0.5, &first_word);
-        assert!(ch.assign(&tops(&[(1, "rust a"), (3, "pasta")]), 0.5, &first_word));
-        assert_eq!(ch.list[0].nitties, [1]);
-        assert!(ch.move_to(9, None).is_err());
-        assert!(ch.move_to(1, Some(Id::Local(9))).is_err());
-        let new = ch.move_to(1, None).unwrap();
-        assert_eq!(ch.of(1).unwrap().id, new);
+        ch.assign(
+            &tops(&[(NittyId(1), "rust a"), (NittyId(2), "rust b"), (NittyId(3), "pasta")]),
+            0.5,
+            &first_word,
+        );
+        assert!(ch.assign(
+            &tops(&[(NittyId(1), "rust a"), (NittyId(3), "pasta")]),
+            0.5,
+            &first_word
+        ));
+        assert_eq!(ch.list[0].nitties, [NittyId(1)]);
+        assert!(ch.move_to(NittyId(9), None).is_err());
+        assert!(ch.move_to(NittyId(1), Some(Id::Local(9))).is_err());
+        let new = ch.move_to(NittyId(1), None).unwrap();
+        assert_eq!(ch.of(NittyId(1)).unwrap().id, new);
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         ch.rename(&store, &new, "Parsers").unwrap();
@@ -551,7 +575,7 @@ mod tests {
         let all = store.all().unwrap();
         let mut ch = Topics::default();
         let none = |_: &str, _: &[String]| None;
-        let t: Vec<(u32, String)> = all
+        let t: Vec<(NittyId, String)> = all
             .iter()
             .filter(|n| n.ancestors.is_empty())
             .map(|n| (n.id, n.title.clone()))
@@ -579,7 +603,7 @@ mod tests {
         let store = Store::init(dir.path()).unwrap();
         fs::write(store.dir().join(OLD_FILE), "[[channel]]\nid = 3\nnitties = [1]\n").unwrap();
         let ch = Topics::load(&store).unwrap();
-        assert_eq!(ch.of(1).map(|c| c.id.clone()), Some(Id::Local(3)));
+        assert_eq!(ch.of(NittyId(1)).map(|c| c.id.clone()), Some(Id::Local(3)));
         assert!(!store.dir().join(OLD_FILE).exists());
         assert_eq!(Topics::load(&store).unwrap(), ch);
 
@@ -590,7 +614,7 @@ mod tests {
         fs::write(old.join(OLD_FILE), "[[channel]]\nid = 3\nnitties = [1]\n").unwrap();
         fs::write(old.join("3/AGENTS.md"), "kept").unwrap();
         assert_eq!(
-            Topics::load(&store).unwrap().of(1).map(|c| c.id.clone()),
+            Topics::load(&store).unwrap().of(NittyId(1)).map(|c| c.id.clone()),
             Some(Id::Local(3))
         );
         assert!(!old.exists());
@@ -712,13 +736,20 @@ mod tests {
         assert!(store.root.join(DIR).join("n8s/HISTORY.md").is_file() && !store.root.join(DIR).join("1").exists());
         let food = share(&store, 5, "food").unwrap();
         assert_eq!(file(&store, &food), "# Food\n");
-        let groups: Vec<(Id, Vec<u32>)> = Topics::load(&store)
+        let groups: Vec<(Id, Vec<NittyId>)> = Topics::load(&store)
             .unwrap()
             .list
             .into_iter()
             .map(|t| (t.id, t.nitties))
             .collect();
-        assert_eq!(groups, [(n8s, vec![1, 4]), (Id::Local(2), vec![2]), (food, vec![3])]);
+        assert_eq!(
+            groups,
+            [
+                (n8s, vec![NittyId(1), NittyId(4)]),
+                (Id::Local(2), vec![NittyId(2)]),
+                (food, vec![NittyId(3)])
+            ]
+        );
         for (number, name) in [(2, "n8s"), (2, "7"), (2, "a/b"), (9, "new")] {
             assert!(share(&store, number, name).is_err(), "{number} {name}");
         }
@@ -739,12 +770,15 @@ mod tests {
         assert_eq!(file(&store, &id), "# New title\n\ntext\n");
         let mut ch = Topics::load(&store).unwrap();
         assert_eq!(
-            (ch.of(1).unwrap().id.clone(), ch.of(1).unwrap().title.as_deref()),
+            (
+                ch.of(NittyId(1)).unwrap().id.clone(),
+                ch.of(NittyId(1)).unwrap().title.as_deref()
+            ),
             (id.clone(), Some("New title"))
         );
         ch.rename(&store, &id, "").unwrap();
         assert_eq!(file(&store, &id), "# n8s\n\ntext\n");
-        ch.move_to(1, Some(Id::Local(2))).unwrap();
+        ch.move_to(NittyId(1), Some(Id::Local(2))).unwrap();
         ch.save(&store).unwrap();
         assert!(
             Topics::load(&store).unwrap().get(&id).unwrap().nitties.is_empty(),

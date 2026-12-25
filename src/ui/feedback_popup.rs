@@ -5,6 +5,7 @@ use crate::app::ctx::{Ctx, enabled};
 use crate::app::feedback::{
     Account, DRAFT, Draft, HOST, KEY, OLD, Programs, QUIET, REPO, enable, finish, folder, footer, lock, read, seen,
 };
+use crate::domain::nitty::NittyId;
 use crate::domain::text::whole;
 use anyhow::{Context, Result, bail, ensure};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -274,7 +275,7 @@ fn edit(path: &Path) -> Result<()> {
 }
 
 /// What the popup runs, for the draft of a chat or of a new prompt.
-pub fn run(ctx: &Ctx, id: Option<u32>) -> Result<()> {
+pub fn run(ctx: &Ctx, id: Option<NittyId>) -> Result<()> {
     let Some(_held) = lock(&ctx.store)? else { return Ok(()) };
     let mut p = Popup::new(
         folder(ctx, id)?,

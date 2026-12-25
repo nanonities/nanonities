@@ -127,6 +127,7 @@ mod tests {
     use super::*;
     use crate::app::create;
     use crate::domain::nitty::NITTY;
+    use crate::domain::nitty::NittyId;
     use crate::store::flow::Flows;
     use std::fs;
 
@@ -140,19 +141,19 @@ mod tests {
     fn a_chat_an_older_n8s_marked_apart_is_in_the_same_conversation() {
         let (_d, store) = store();
         store.create(None, "one", "").unwrap();
-        let two = create::create_from(&store, None, "two", "two", Some(1)).unwrap();
+        let two = create::create_from(&store, None, "two", "two", Some(NittyId(1))).unwrap();
         let file = two.file(NITTY);
         let marked = fs::read_to_string(&file)
             .unwrap()
             .replace("from = 1", "from = 1\napart = true");
         assert!(marked.contains("apart"));
         fs::write(&file, marked).unwrap();
-        create::create_from(&store, None, "three", "three", Some(2)).unwrap();
+        create::create_from(&store, None, "three", "three", Some(NittyId(2))).unwrap();
         let f = Flows::new(&store.all().unwrap());
-        assert_eq!([1, 2, 3].map(|id| f.of(id)), [1, 1, 1]);
+        assert_eq!([1, 2, 3].map(|id| f.of(NittyId(id)).0), [1, 1, 1]);
         assert_eq!(
-            f.latest(1),
-            3,
+            f.latest(NittyId(1)),
+            NittyId(3),
             "the next line goes to the newest chat, not to the old question"
         );
         assert!(summary(&store, &two).contains("single conversation"));
@@ -163,9 +164,16 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "first", "word ".repeat(400).trim()).unwrap();
         for i in 2..=40 {
-            create::create_from(&store, None, &format!("chat {i}"), &"word ".repeat(400), Some(i - 1)).unwrap();
+            create::create_from(
+                &store,
+                None,
+                &format!("chat {i}"),
+                &"word ".repeat(400),
+                Some(NittyId(i - 1)),
+            )
+            .unwrap();
         }
-        let n = store.get(40).unwrap();
+        let n = store.get(NittyId(40)).unwrap();
         let s = summary(&store, &n);
         assert!(s.len() < SUMMARY_MAX + 1000 && !s.contains("\n\n"), "{}", s.len());
         assert!(
@@ -174,7 +182,7 @@ mod tests {
                 && !s.contains("- 1 \""),
             "{s}"
         );
-        let text = std::fs::read_to_string(store.get(2).unwrap().file(CONVERSATION)).unwrap();
+        let text = std::fs::read_to_string(store.get(NittyId(2)).unwrap().file(CONVERSATION)).unwrap();
         assert!(
             text.contains("It goes on from chat 1: ") && text.contains("nitties/1/conversation.md\n"),
             "{text}"

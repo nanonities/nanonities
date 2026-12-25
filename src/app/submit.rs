@@ -10,6 +10,7 @@ use crate::app::tmux::Pane;
 use crate::domain::classify::Verdict;
 use crate::domain::config::Layer;
 use crate::domain::entry::Entry;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::harness::drive::driven;
 use crate::harness::driver;
@@ -26,7 +27,7 @@ use std::time::Instant;
 const ASKED: &str = "close-asked";
 
 /// Whether this chat's close was asked for just before. It counts once.
-fn asked(store: &Store, id: u32) -> bool {
+fn asked(store: &Store, id: NittyId) -> bool {
     let path = store.dir().join(ASKED);
     let soon = fs::metadata(&path)
         .and_then(|m| m.modified())
@@ -40,7 +41,7 @@ fn asked(store: &Store, id: u32) -> bool {
 /// the left pane, Alt+Shift+x and the `✕`s. In the middle of a turn it asks to
 /// be called again, from wherever. A closed one only folds, and gives a new
 /// prompt. With `headless` off, each chat has its own screen and closes alone.
-pub fn ask_close(ctx: &Ctx, id: u32) -> Told {
+pub fn ask_close(ctx: &Ctx, id: NittyId) -> Told {
     let act = || -> Result<Told> {
         let all = ctx.store.all()?;
         let state = all
@@ -96,9 +97,9 @@ pub enum Sent {
     /// chat for each.
     Split,
     /// It opened this chat.
-    New(u32),
+    New(NittyId),
     /// The chat's harness has its own screen, with the line typed in it.
-    Screen(u32),
+    Screen(NittyId),
     /// It was `/feedback`: its popup opens.
     Feedback,
 }
@@ -172,7 +173,7 @@ pub enum Toggled {
 /// Alt+Shift+r: from the timeline to the harness's own screen of chat `id`,
 /// and back. The session ends in one and resumes in the other; one without a
 /// driver only goes out of view. A turn is cut only if `now`.
-pub fn toggle(ctx: &Ctx, id: Option<u32>, now: bool) -> Result<Toggled> {
+pub fn toggle(ctx: &Ctx, id: Option<NittyId>, now: bool) -> Result<Toggled> {
     let ws = run::workspace(ctx)?;
     if !ctx.launch_settings()?.headless {
         return Ok(Toggled::Off);
@@ -263,12 +264,12 @@ mod tests {
                 .set_modified(std::time::SystemTime::now() - ago)
                 .unwrap();
         };
-        assert!(!asked(&store, 7));
+        assert!(!asked(&store, NittyId(7)));
         ask(Duration::ZERO);
-        assert!(asked(&store, 7) && !asked(&store, 7));
+        assert!(asked(&store, NittyId(7)) && !asked(&store, NittyId(7)));
         ask(Duration::ZERO);
-        assert!(!asked(&store, 8));
+        assert!(!asked(&store, NittyId(8)));
         ask(CONFIRM);
-        assert!(!asked(&store, 7));
+        assert!(!asked(&store, NittyId(7)));
     }
 }

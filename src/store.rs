@@ -13,6 +13,7 @@ pub mod topics;
 
 use crate::domain::clock;
 use crate::domain::kind::{Kind, file};
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
 use anyhow::{Context, Result, bail};
 use std::fs;
@@ -85,7 +86,7 @@ impl Store {
         Ok(self.all()?.into_iter().map(doc).collect())
     }
 
-    pub fn get(&self, id: u32) -> Result<Nitty> {
+    pub fn get(&self, id: NittyId) -> Result<Nitty> {
         self.all()?
             .into_iter()
             .find(|n| n.id == id)
@@ -101,7 +102,7 @@ impl Store {
     }
 
     /// The user opened the chat, or writes in it: now.
-    pub fn opened(&self, id: u32) -> Result<()> {
+    pub fn opened(&self, id: NittyId) -> Result<()> {
         let n = self.get(id)?;
         fs::write(n.file(OPENED), clock::millis().to_string())
             .with_context(|| format!("writing in {}", n.dir.display()))
@@ -114,7 +115,7 @@ impl Store {
 
     /// A new nitty in state `proposed`: a top chat without a parent, else a
     /// child of `parent`, at any depth.
-    pub fn create(&self, parent: Option<u32>, title: &str, seed: &str) -> Result<Nitty> {
+    pub fn create(&self, parent: Option<NittyId>, title: &str, seed: &str) -> Result<Nitty> {
         self.create_kind(parent, title, seed, None, Kind::Talk)
     }
 
@@ -122,10 +123,10 @@ impl Store {
     /// `create.rs` writes down what was said in that one.
     pub fn create_kind(
         &self,
-        parent: Option<u32>,
+        parent: Option<NittyId>,
         title: &str,
         seed: &str,
-        from: Option<u32>,
+        from: Option<NittyId>,
         kind: Kind,
     ) -> Result<Nitty> {
         // Ids are unique across the whole tree, so creation is serialised.
@@ -139,7 +140,7 @@ impl Store {
                 (a, p.dir)
             }
         };
-        let id = self.all()?.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+        let id = NittyId(self.all()?.iter().map(|n| n.id.0).max().unwrap_or(0) + 1);
         let dir = base.join(id.to_string());
         fs::create_dir(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let seed = if seed.trim().is_empty() { title } else { seed };
@@ -163,7 +164,7 @@ impl Store {
     }
 
     /// A proposal gets its session: `proposed` becomes `open`.
-    pub fn start(&self, id: u32, session: Session) -> Result<Nitty> {
+    pub fn start(&self, id: NittyId, session: Session) -> Result<Nitty> {
         let event = format!("opened: {}, session {}", session.harness, session.id);
         let n = self.get(id)?.start(session)?;
         self.save(&n)?;
@@ -173,7 +174,7 @@ impl Store {
 
     /// Closes a nitty, with its return if there is one.
     /// The return is copied into the log; `return.md` stays while closed.
-    pub fn close(&self, id: u32) -> Result<Nitty> {
+    pub fn close(&self, id: NittyId) -> Result<Nitty> {
         let n = self.get(id)?.close()?;
         self.save(&n)?;
         match n.read_return()? {
@@ -186,7 +187,7 @@ impl Store {
     /// Writing in a closed nitty reopens it: the same session resumes. The
     /// last return is already in the log, so `return.md` is removed: while
     /// open, its presence means the session has written a new one.
-    pub fn reopen(&self, id: u32) -> Result<Nitty> {
+    pub fn reopen(&self, id: NittyId) -> Result<Nitty> {
         let n = self.get(id)?.reopen()?;
         self.save(&n)?;
         let ret = n.file(RETURN);
@@ -208,13 +209,13 @@ pub(crate) fn replace(path: &Path, text: &str) -> Result<()> {
 }
 
 /// Collects the nitties in `dir` and below; `ancestors` are the ids above it.
-fn walk(dir: &Path, ancestors: &[u32], out: &mut Vec<Nitty>) -> Result<()> {
+fn walk(dir: &Path, ancestors: &[NittyId], out: &mut Vec<Nitty>) -> Result<()> {
     if !dir.is_dir() {
         return Ok(());
     }
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
+        let Some(id) = entry.file_name().to_str().and_then(|s| s.parse::<NittyId>().ok()) else {
             continue;
         };
         // A link is where a moved chat was (`moves.rs`).
@@ -379,11 +380,11 @@ mod tests {
         fs::write(n.file(OPENED), "1000").unwrap();
         assert_eq!(n.last_open(""), ms(2000), "written in after it was opened");
         // A new process finds it.
-        store.opened(1).unwrap();
+        store.opened(NittyId(1)).unwrap();
         let n = Store {
             root: dir.path().to_path_buf(),
         }
-        .get(1)
+        .get(NittyId(1))
         .unwrap();
         assert!(n.last_open("") > ms(2000) && n.last_write() == 2000);
     }
@@ -392,9 +393,9 @@ mod tests {
     fn a_nitty_round_trips() {
         let (_d, store) = store();
         let n = store.create(None, "Root topic", "Start here.\n\nTwo lines.").unwrap();
-        assert_eq!((n.id, n.level(), n.state()), (1, 1, State::Proposed));
+        assert_eq!((n.id, n.level(), n.state()), (NittyId(1), 1, State::Proposed));
         assert!(n.dir.ends_with("nitties/1"));
-        assert_eq!(store.get(1).unwrap(), n);
+        assert_eq!(store.get(NittyId(1)).unwrap(), n);
         let log = fs::read_to_string(n.file(LOG)).unwrap();
         assert!(log.contains("created\n\nStart here."));
     }
@@ -404,35 +405,44 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "topic", "").unwrap();
         store.create(None, "other topic", "").unwrap();
-        let msg = store.create(Some(1), "message", "").unwrap();
-        let reply = store.create(Some(3), "reply", "").unwrap();
-        assert_eq!((msg.id, msg.level()), (3, 2));
-        assert_eq!((reply.id, reply.ancestors.clone()), (4, vec![1, 3]));
+        let msg = store.create(Some(NittyId(1)), "message", "").unwrap();
+        let reply = store.create(Some(NittyId(3)), "reply", "").unwrap();
+        assert_eq!((msg.id, msg.level()), (NittyId(3), 2));
+        assert_eq!(
+            (reply.id, reply.ancestors.clone()),
+            (NittyId(4), vec![NittyId(1), NittyId(3)])
+        );
         assert!(reply.dir.ends_with("nitties/1/3/4"));
         assert_eq!(reply.seed, "reply");
-        assert!(store.create(Some(9), "no parent", "").is_err());
-        let ids: Vec<u32> = store.all().unwrap().iter().map(|n| n.id).collect();
-        assert_eq!(ids, [1, 2, 3, 4]);
+        assert!(store.create(Some(NittyId(9)), "no parent", "").is_err());
+        let ids: Vec<NittyId> = store.all().unwrap().iter().map(|n| n.id).collect();
+        assert_eq!(ids, [NittyId(1), NittyId(2), NittyId(3), NittyId(4)]);
     }
 
     #[test]
     fn start_close_reopen() {
         let (_d, store) = store();
         store.create(None, "t", "").unwrap();
-        assert!(store.close(1).is_err());
-        let n = store.start(1, Session::on(Harness::Pi, "S".parse().unwrap())).unwrap();
+        assert!(store.close(NittyId(1)).is_err());
+        let n = store
+            .start(NittyId(1), Session::on(Harness::Pi, "S".parse().unwrap()))
+            .unwrap();
         assert_eq!((n.state(), n.session().unwrap().id.as_str()), (State::Open, "S"));
-        assert!(store.start(1, Session::on(Harness::Pi, "T".parse().unwrap())).is_err());
+        assert!(
+            store
+                .start(NittyId(1), Session::on(Harness::Pi, "T".parse().unwrap()))
+                .is_err()
+        );
 
         fs::write(n.file(RETURN), "- Decided: x\n").unwrap();
-        let n = store.close(1).unwrap();
+        let n = store.close(NittyId(1)).unwrap();
         assert_eq!(n.state(), State::Closed);
         assert_eq!(n.read_return().unwrap().as_deref(), Some("- Decided: x"));
 
-        let n = store.reopen(1).unwrap();
+        let n = store.reopen(NittyId(1)).unwrap();
         assert_eq!(n.state(), State::Open);
         assert_eq!(n.read_return().unwrap(), None);
-        store.close(1).unwrap();
+        store.close(NittyId(1)).unwrap();
         let log = fs::read_to_string(n.file(LOG)).unwrap();
         assert!(log.contains("closed\n\n- Decided: x"));
         assert!(log.contains("reopened"));

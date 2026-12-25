@@ -5,6 +5,7 @@ use crate::app::ctx::Ctx;
 use crate::domain::config::Layer;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::Lifecycle;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::Session;
 use crate::domain::nitty::{ASKING, Nitty, RESUMED, RETURN, State, WAITING};
 use crate::harness::hooks;
@@ -26,7 +27,7 @@ pub enum Opened {
 /// proposal starts, a closed nitty reopens. `message`, if any, is sent as
 /// the user's first message: after the header and the seed on start, alone
 /// on resume.
-pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Opened, Spec)> {
+pub fn prepare(ctx: &Ctx, id: NittyId, cli: Layer, message: Option<&str>) -> Result<(Opened, Spec)> {
     let n = ctx.store.get(id)?;
     let settings = ctx.settings(&n, cli)?;
     let h = settings.harness;

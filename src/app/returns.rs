@@ -126,6 +126,7 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::nitty::NittyId;
     use crate::store::Store;
 
     #[test]
@@ -162,8 +163,8 @@ mod tests {
         for _ in 0..2 {
             store.create(None, "t", "").unwrap();
         }
-        let old = store.get(2).unwrap().file(RETURN);
-        let n = crate::app::moves::to(&store, 2, Some(1)).unwrap();
+        let old = store.get(NittyId(2)).unwrap().file(RETURN);
+        let n = crate::app::moves::to(&store, NittyId(2), Some(NittyId(1))).unwrap();
         let t = serde_json::json!({"message":{"content":[{"type":"tool_use","id":"1","name":"Write","input":{"file_path":old}}]}}).to_string();
         assert!(files(&t, dir.path(), &n.dir).is_empty());
     }

@@ -5,6 +5,7 @@
 //! still waits for an answer.
 
 use crate::domain::nitty::Nitty;
+use crate::domain::nitty::NittyId;
 use std::collections::BTreeMap;
 
 /// How the seed of a chat that came out of another one starts; the id
@@ -17,7 +18,7 @@ const SEEDS: [&str; 3] = [
 
 /// The chat this one came from. A chat made before `from` was stored says it
 /// in its seed. Always an older one, so there are no circles.
-pub fn from(n: &Nitty) -> Option<u32> {
+pub fn from(n: &Nitty) -> Option<NittyId> {
     let told = || {
         let line = n.seed.lines().next()?;
         SEEDS.iter().find_map(|s| {
@@ -36,9 +37,9 @@ pub fn from(n: &Nitty) -> Option<u32> {
 /// next line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Flows {
-    first: BTreeMap<u32, u32>,
+    first: BTreeMap<NittyId, NittyId>,
     /// By conversation: the chat the user wrote in last.
-    latest: BTreeMap<u32, u32>,
+    latest: BTreeMap<NittyId, NittyId>,
 }
 
 impl Flows {
@@ -46,7 +47,7 @@ impl Flows {
         let mut all: Vec<&Nitty> = all.into_iter().collect();
         all.sort_by_key(|n| n.id);
         let mut out = Flows::default();
-        let mut wrote: BTreeMap<u32, u64> = BTreeMap::new();
+        let mut wrote: BTreeMap<NittyId, u64> = BTreeMap::new();
         for n in all {
             let first = from(n).and_then(|f| out.first.get(&f).copied()).unwrap_or(n.id);
             out.first.insert(n.id, first);
@@ -60,15 +61,15 @@ impl Flows {
     }
 
     /// The conversation of a chat: its first chat's id.
-    pub fn of(&self, id: u32) -> u32 {
+    pub fn of(&self, id: NittyId) -> NittyId {
         self.first.get(&id).copied().unwrap_or(id)
     }
 
-    pub fn latest(&self, id: u32) -> u32 {
+    pub fn latest(&self, id: NittyId) -> NittyId {
         self.latest.get(&self.of(id)).copied().unwrap_or(id)
     }
 
-    pub fn together(&self, a: u32, b: u32) -> bool {
+    pub fn together(&self, a: NittyId, b: NittyId) -> bool {
         self.of(a) == self.of(b)
     }
 }
@@ -114,11 +115,18 @@ mod tests {
             ("New subject, from nitty 99 \"x\".", None),
             ("about it\nNew subject, from nitty 1 \"x\".", None),
         ] {
-            assert_eq!(from(&store.create(None, "t", seed).unwrap()), want, "{seed}");
+            assert_eq!(
+                from(&store.create(None, "t", seed).unwrap()),
+                want.map(NittyId),
+                "{seed}"
+            );
         }
         let f = Flows::new(&store.all().unwrap());
-        assert_eq!((1..=7).map(|id| f.of(id)).collect::<Vec<_>>(), [1, 1, 1, 1, 1, 6, 7]);
-        assert_eq!((f.latest(1), f.latest(6)), (5, 6));
+        assert_eq!(
+            (1..=7).map(|id| f.of(NittyId(id)).0).collect::<Vec<_>>(),
+            [1, 1, 1, 1, 1, 6, 7]
+        );
+        assert_eq!((f.latest(NittyId(1)), f.latest(NittyId(6))), (NittyId(5), NittyId(6)));
     }
 
     #[test]
@@ -128,24 +136,24 @@ mod tests {
         store.create(None, "elsewhere", "").unwrap();
         let two = create::create_from(
             &store,
-            Some(2),
+            Some(NittyId(2)),
             "two",
             "New subject, from nitty 1 \"one\".\nParent: /p\n\ntwo",
-            Some(1),
+            Some(NittyId(1)),
         )
         .unwrap();
         let three = create::create_from(&store, None, "three", "three", Some(two.id)).unwrap();
         let f = Flows::new(&store.all().unwrap());
-        assert_eq!([1, 2, 3, 4].map(|id| f.of(id)), [1, 2, 1, 1]);
-        assert_eq!((f.latest(1), f.latest(2)), (three.id, 2));
+        assert_eq!([1, 2, 3, 4].map(|id| f.of(NittyId(id)).0), [1, 2, 1, 1]);
+        assert_eq!((f.latest(NittyId(1)), f.latest(NittyId(2))), (three.id, NittyId(2)));
         // Written in again, an older one takes the next line.
         std::thread::sleep(std::time::Duration::from_millis(2));
-        store.wrote(&store.get(1).unwrap()).unwrap();
-        assert_eq!(Flows::new(&store.all().unwrap()).latest(three.id), 1);
+        store.wrote(&store.get(NittyId(1)).unwrap()).unwrap();
+        assert_eq!(Flows::new(&store.all().unwrap()).latest(three.id), NittyId(1));
         // Stored, and read back.
-        assert_eq!(store.get(4).unwrap().from, Some(3));
+        assert_eq!(store.get(NittyId(4)).unwrap().from, Some(NittyId(3)));
         assert!(
-            !std::fs::read_to_string(store.get(1).unwrap().file(crate::domain::nitty::NITTY))
+            !std::fs::read_to_string(store.get(NittyId(1)).unwrap().file(crate::domain::nitty::NITTY))
                 .unwrap()
                 .contains("from")
         );

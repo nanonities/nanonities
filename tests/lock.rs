@@ -5,6 +5,7 @@ mod common;
 use common::wait_for;
 use nanonities::app::lock::waiting;
 use nanonities::app::run;
+use nanonities::domain::nitty::NittyId;
 use nanonities::store::Store;
 use std::fs;
 use std::os::unix::process::CommandExt;
@@ -12,7 +13,7 @@ use std::path::Path;
 use std::process::{Child, Command, Output, Stdio};
 
 /// `n8s lock db -- sh -c <script>`, in `cwd`, as chat `id` if given.
-fn lock(cwd: &Path, id: Option<u32>, script: &str) -> Command {
+fn lock(cwd: &Path, id: Option<NittyId>, script: &str) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_n8s"));
     c.args(["lock", "db", "--", "sh", "-c", script]).current_dir(cwd);
     if let Some(id) = id {
@@ -42,7 +43,7 @@ fn signal(child: &Child, sig: &str) {
 fn hold(cwd: &Path, dir: &Path) -> Child {
     let child = lock(
         cwd,
-        Some(1),
+        Some(NittyId(1)),
         &format!(
             "cd '{}'; : > held; while [ ! -e go ]; do sleep 0.02; done; echo 1 >> order",
             dir.display()
@@ -62,8 +63,10 @@ fn text(bytes: &[u8]) -> String {
 fn the_second_waits_and_says_so_once() {
     let (dir, store) = project();
     let mut first = hold(dir.path(), dir.path());
-    let second = lock(dir.path(), Some(2), "echo 2 >> order; echo out").spawn().unwrap();
-    wait_for("the mark", || waiting(&store) == [(2, "db".to_string())]);
+    let second = lock(dir.path(), Some(NittyId(2)), "echo 2 >> order; echo out")
+        .spawn()
+        .unwrap();
+    wait_for("the mark", || waiting(&store) == [(NittyId(2), "db".to_string())]);
     assert!(!dir.path().join("order").exists());
     fs::write(dir.path().join("go"), "").unwrap();
     assert!(first.wait().unwrap().success());
@@ -208,9 +211,9 @@ fn a_worktree_elsewhere_shares_the_lock() {
     let below = other.join("src");
     fs::create_dir(&below).unwrap();
     let mut first = hold(&main, tmp.path());
-    let mut second = lock(&below, Some(2), "exit 0").spawn().unwrap();
+    let mut second = lock(&below, Some(NittyId(2)), "exit 0").spawn().unwrap();
     wait_for("the mark in the main tree", || {
-        waiting(&store) == [(2, "db".to_string())]
+        waiting(&store) == [(NittyId(2), "db".to_string())]
     });
     fs::write(tmp.path().join("go"), "").unwrap();
     assert!(first.wait().unwrap().success() && second.wait().unwrap().success());

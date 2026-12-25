@@ -15,6 +15,7 @@
 
 use crate::domain::config;
 use crate::domain::entry::Entry;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, RESUMED, WAITING};
 use crate::harness::Harness;
 use crate::harness::approve::Approvals;
@@ -490,7 +491,7 @@ fn stop(child: &mut Child, busy: bool) {
 
 pub fn run(
     store: &Store,
-    id: u32,
+    id: NittyId,
     mut argv: Vec<String>,
     permission_mode: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<()> {

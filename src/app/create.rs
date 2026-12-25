@@ -2,6 +2,7 @@
 //! chat's session.
 
 use crate::domain::kind::Kind;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{AGENTS, Nitty, RETURN, State};
 use crate::store::Store;
 use anyhow::{Context, Result, bail};
@@ -9,17 +10,23 @@ use std::fs;
 
 /// A new talk, for a chat that came out of chat `from`: it goes on with
 /// that conversation, so what was said there is written down for it.
-pub fn create_from(store: &Store, parent: Option<u32>, title: &str, seed: &str, from: Option<u32>) -> Result<Nitty> {
+pub fn create_from(
+    store: &Store,
+    parent: Option<NittyId>,
+    title: &str,
+    seed: &str,
+    from: Option<NittyId>,
+) -> Result<Nitty> {
     create_kind(store, parent, title, seed, from, Kind::Talk)
 }
 
 /// The same, of a kind other than a talk.
 pub fn create_kind(
     store: &Store,
-    parent: Option<u32>,
+    parent: Option<NittyId>,
     title: &str,
     seed: &str,
-    from: Option<u32>,
+    from: Option<NittyId>,
     kind: Kind,
 ) -> Result<Nitty> {
     let n = store.create_kind(parent, title, seed, from, kind)?;
@@ -32,7 +39,7 @@ pub fn create_kind(
 
 /// Continue: a new nitty seeded with a closed nitty's return, as its
 /// child.
-pub fn continue_from(store: &Store, id: u32, title: Option<&str>) -> Result<Nitty> {
+pub fn continue_from(store: &Store, id: NittyId, title: Option<&str>) -> Result<Nitty> {
     let n = store.get(id)?;
     if n.state() != State::Closed {
         bail!("nitty {id} is not closed");
@@ -131,29 +138,35 @@ mod tests {
     fn continue_is_a_child_at_any_depth() {
         let (_d, store) = store();
         for (parent, title) in [(None, "a"), (Some(1), "b"), (Some(2), "c")] {
-            let n = store.create(parent, title, "").unwrap();
+            let n = store.create(parent.map(NittyId), title, "").unwrap();
             store
                 .start(n.id, Session::on(Harness::Pi, "S".parse().unwrap()))
                 .unwrap();
             fs::write(n.file(RETURN), format!("return of {title}")).unwrap();
             store.close(n.id).unwrap();
         }
-        let next = continue_from(&store, 1, None).unwrap();
-        assert_eq!((next.parent(), next.title.as_str()), (Some(1), "a (continued)"));
+        let next = continue_from(&store, NittyId(1), None).unwrap();
+        assert_eq!(
+            (next.parent(), next.title.as_str()),
+            (Some(NittyId(1)), "a (continued)")
+        );
         assert!(next.seed.ends_with("return of a"));
-        let next = continue_from(&store, 3, Some("c2")).unwrap();
-        assert_eq!((next.parent(), next.level()), (Some(3), 4));
+        let next = continue_from(&store, NittyId(3), Some("c2")).unwrap();
+        assert_eq!((next.parent(), next.level()), (Some(NittyId(3)), 4));
         let deeper = store.create(Some(next.id), "d", "").unwrap();
         let read = store.get(deeper.id).unwrap();
-        assert_eq!((read.level(), read.ancestors), (5, vec![1, 2, 3, next.id]));
+        assert_eq!(
+            (read.level(), read.ancestors),
+            (5, vec![NittyId(1), NittyId(2), NittyId(3), next.id])
+        );
     }
 
     #[test]
     fn the_first_message_points_to_the_summaries_above() {
         let (_d, store) = store();
         store.create(None, "topic", "").unwrap();
-        store.create(Some(1), "message", "").unwrap();
-        let reply = store.create(Some(2), "reply", "Do the thing.").unwrap();
+        store.create(Some(NittyId(1)), "message", "").unwrap();
+        let reply = store.create(Some(NittyId(2)), "reply", "Do the thing.").unwrap();
         fs::write(store.nitties_dir().join("1").join(AGENTS), "summary").unwrap();
         let m = first_message(&store, &reply);
         assert!(m.starts_with("[nanonities] nitty 3: reply\nReturn file: "));
@@ -170,7 +183,7 @@ mod tests {
         ch.list.push(crate::store::topics::Topic {
             id: crate::store::topics::Id::Local(7),
             title: None,
-            nitties: vec![1],
+            nitties: vec![NittyId(1)],
         });
         ch.save(&store).unwrap();
         let file = store.root.join("nanonities/topics/7/AGENTS.md");
@@ -200,7 +213,7 @@ mod tests {
         t.list.push(crate::store::topics::Topic {
             id: crate::store::topics::Id::Local(7),
             title: None,
-            nitties: vec![1, 2, 3],
+            nitties: vec![NittyId(1), NittyId(2), NittyId(3)],
         });
         t.save(&store).unwrap();
         let topic = store.root.join("nanonities/topics/7/AGENTS.md");

@@ -8,6 +8,7 @@ use crate::app::ctx::Ctx;
 use crate::app::returns::next;
 use crate::app::run;
 use crate::domain::config::Layer;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{RETURN, State, WAITING};
 use crate::store::Store;
 use anyhow::{Context, Result};
@@ -17,7 +18,7 @@ use std::fs;
 /// turn that has just ended. A return older than the user's last line is
 /// from before a change of mind, and a turn cut short never ends. The build
 /// closes the chat, so it waits for the jobs in the background.
-pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
+pub fn builds_ready(store: &Store) -> Result<Vec<NittyId>> {
     let mut out = Vec::new();
     for n in store.all()? {
         let ended = || fs::metadata(n.file(WAITING)).is_ok_and(|m| m.len() == 0);
@@ -42,7 +43,7 @@ pub fn builds_ready(store: &Store) -> Result<Vec<u32>> {
 /// model, as a task or the kind it names. The build takes the main area only from the chat it came from.
 /// Closed first: a build that fails to start is never tried twice, and the
 /// return stays to continue from.
-pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
+pub fn start_build(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let ret = n.read_return()?.unwrap_or_default();
     let (settled, task) = next(&ret).with_context(|| format!("nitty {id}: no `Next` in its return"))?;

@@ -11,6 +11,7 @@ pub mod thread;
 pub mod usage;
 
 use crate::domain::harness::Harness;
+use crate::domain::nitty::NittyId;
 use crate::domain::nitty::SessionId;
 use anyhow::{Result, bail};
 use std::path::Path;
@@ -47,7 +48,7 @@ pub struct Launch<'a> {
     /// of a kind ([`crate::domain::kind::instructions`]).
     pub protocol: &'a str,
     /// Given to the session as `N8S_NITTY`, for hooks.
-    pub nitty: u32,
+    pub nitty: NittyId,
     /// Given to the session as `N8S_RETURN`, for hooks.
     pub return_path: &'a Path,
     pub llm: Option<&'a str>,
@@ -121,7 +122,7 @@ mod tests {
             resume,
             name: "N",
             protocol: "P",
-            nitty: 7,
+            nitty: NittyId(7),
             return_path: Path::new("/r.md"),
             llm,
             permission_mode: None,

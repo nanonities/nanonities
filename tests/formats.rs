@@ -2,6 +2,7 @@
 //! and what is written back is byte for byte the same format.
 
 use nanonities::domain::nitty::Nitty;
+use nanonities::domain::nitty::NittyId;
 use nanonities::store::Store;
 use std::fs;
 use std::path::Path;
@@ -16,7 +17,7 @@ struct Seen {
     harness: Option<String>,
     llm: Option<String>,
     session: Option<String>,
-    from: Option<u32>,
+    from: Option<NittyId>,
     seed: String,
 }
 
@@ -34,15 +35,15 @@ fn seen(n: &Nitty) -> Seen {
     }
 }
 
-fn load(store: &Store, id: u32) -> Seen {
+fn load(store: &Store, id: NittyId) -> Seen {
     seen(&store.get(id).unwrap())
 }
 
-fn close(store: &Store, id: u32) {
+fn close(store: &Store, id: NittyId) {
     store.close(id).unwrap();
 }
 
-fn reopen(store: &Store, id: u32) {
+fn reopen(store: &Store, id: NittyId) {
     store.reopen(id).unwrap();
 }
 
@@ -138,7 +139,7 @@ fn samples() -> (tempfile::TempDir, Store) {
     (dir, store)
 }
 
-fn on_disk(store: &Store, id: u32) -> String {
+fn on_disk(store: &Store, id: NittyId) -> String {
     fs::read_to_string(store.get(id).unwrap().dir.join("nitty.md")).unwrap()
 }
 
@@ -167,7 +168,7 @@ fn files_of_every_state_load() {
             harness: some("claude"),
             llm: some("anthropic/claude-opus-5-6"),
             session: None,
-            from: Some(1),
+            from: Some(NittyId(1)),
             seed: "x".into(),
         },
         Seen {
@@ -189,7 +190,7 @@ fn files_of_every_state_load() {
             harness: some("claude"),
             llm: some("anthropic/claude-opus-5-6"),
             session: some("S"),
-            from: Some(2),
+            from: Some(NittyId(2)),
             seed: "the seed".into(),
         },
         Seen {
@@ -200,7 +201,7 @@ fn files_of_every_state_load() {
             harness: some("claude"),
             llm: None,
             session: some("S"),
-            from: Some(3),
+            from: Some(NittyId(3)),
             seed: "the seed".into(),
         },
     ];
@@ -211,22 +212,22 @@ fn files_of_every_state_load() {
 fn a_file_saved_again_is_the_same_file() {
     let (_dir, store) = samples();
     for (id, text) in [(1, PROPOSED), (2, PINNED), (3, OPEN), (4, CLOSED)] {
-        store.save(&store.get(id).unwrap()).unwrap();
-        assert_eq!(on_disk(&store, id), text);
+        store.save(&store.get(NittyId(id)).unwrap()).unwrap();
+        assert_eq!(on_disk(&store, NittyId(id)), text);
     }
 }
 
 #[test]
 fn closing_and_reopening_change_only_the_state() {
     let (_dir, store) = samples();
-    close(&store, 3);
+    close(&store, NittyId(3));
     assert_eq!(
-        on_disk(&store, 3),
+        on_disk(&store, NittyId(3)),
         OPEN.replace("state = \"open\"", "state = \"closed\"")
     );
-    reopen(&store, 4);
+    reopen(&store, NittyId(4));
     assert_eq!(
-        on_disk(&store, 4),
+        on_disk(&store, NittyId(4)),
         CLOSED.replace("state = \"closed\"", "state = \"open\"")
     );
 }
@@ -234,10 +235,10 @@ fn closing_and_reopening_change_only_the_state() {
 #[test]
 fn an_old_file_still_loads_after_it_was_written_again() {
     let (_dir, store) = samples();
-    let before = load(&store, 5);
-    reopen(&store, 5);
-    close(&store, 5);
-    assert_eq!(load(&store, 5), before);
+    let before = load(&store, NittyId(5));
+    reopen(&store, NittyId(5));
+    close(&store, NittyId(5));
+    assert_eq!(load(&store, NittyId(5)), before);
 }
 
 /// Only a hand edit makes one of these: it is refused, and the error says

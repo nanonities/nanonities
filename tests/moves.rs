@@ -7,6 +7,7 @@ use common::{Env, args, lines, wait_for};
 use nanonities::app::launch::Opened;
 use nanonities::app::run::{self, Closed};
 use nanonities::domain::config::Layer;
+use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::{LOG, RETURN, State, WAITING};
 use std::fs;
 use std::path::Path;
@@ -42,12 +43,12 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
     let store = &ctx.store;
     let t = &ctx.tmux;
     for (parent, title) in [(None, "one"), (Some(1), "two"), (Some(2), "three"), (None, "four")] {
-        store.create(parent, title, "").unwrap();
+        store.create(parent.map(NittyId), title, "").unwrap();
     }
     let mut panes = vec![String::new(); 4];
     for id in [2, 3] {
-        panes[id as usize] = run::open(ctx, id, Layer::default()).unwrap().1;
-        wait_for("the fake", || !args(store, id).is_empty());
+        panes[id as usize] = run::open(ctx, NittyId(id), Layer::default()).unwrap().1;
+        wait_for("the fake", || !args(store, NittyId(id)).is_empty());
     }
     let old = |id| {
         if id == 2 {
@@ -57,51 +58,59 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
         }
     };
     let old = |id| store.dir().join(old(id));
-    assert!(args(store, 3).last().unwrap().contains(&old(3).display().to_string()));
+    assert!(
+        args(store, NittyId(3))
+            .last()
+            .unwrap()
+            .contains(&old(3).display().to_string())
+    );
 
     // Moved twice while both run; neither session notices.
     assert_eq!(n8s(&env, &["move", "2", "4"]), (true, "2 is under 4\n".into()));
     assert_eq!(n8s(&env, &["move", "3"]), (true, "3 is a top-level chat\n".into()));
     assert!(!n8s(&env, &["move", "4", "2"]).0, "under its own reply");
     assert!(!n8s(&env, &["move", "9", "1"]).0);
-    assert_eq!(store.get(2).unwrap().ancestors, [4]);
-    assert_eq!(store.get(3).unwrap().ancestors, [0u32; 0]);
-    assert!(store.get(2).unwrap().dir.ends_with("nitties/4/2"));
-    assert_eq!(t.live().unwrap().keys().copied().collect::<Vec<_>>(), [2, 3]);
+    assert_eq!(store.get(NittyId(2)).unwrap().ancestors, [NittyId(4)]);
+    assert_eq!(store.get(NittyId(3)).unwrap().ancestors, [NittyId(0); 0]);
+    assert!(store.get(NittyId(2)).unwrap().dir.ends_with("nitties/4/2"));
+    assert_eq!(
+        t.live().unwrap().keys().copied().collect::<Vec<_>>(),
+        [NittyId(2), NittyId(3)]
+    );
 
     // The fake writes to its N8S_RETURN, under the old folder.
     for id in [2, 3] {
         t.type_line(&panes[id as usize], "write the return").unwrap();
         wait_for("the return at the new place", || {
-            store.get(id).unwrap().read_return().unwrap().is_some()
+            store.get(NittyId(id)).unwrap().read_return().unwrap().is_some()
         });
-        assert_eq!(lines(store, id), ["write the return"]);
+        assert_eq!(lines(store, NittyId(id)), ["write the return"]);
         stop(&env, &old(id));
-        let n = store.get(id).unwrap();
+        let n = store.get(NittyId(id)).unwrap();
         assert!(n.file(WAITING).is_file() && !n.file(RETURN).is_symlink());
-        assert_eq!(run::close(ctx, id, false).unwrap(), Closed::Done);
-        assert_eq!(store.get(id).unwrap().state(), State::Closed);
+        assert_eq!(run::close(ctx, NittyId(id), false).unwrap(), Closed::Done);
+        assert_eq!(store.get(NittyId(id)).unwrap().state(), State::Closed);
     }
-    let log = fs::read_to_string(store.get(2).unwrap().file(LOG)).unwrap();
+    let log = fs::read_to_string(store.get(NittyId(2)).unwrap().file(LOG)).unwrap();
     assert!(
         log.contains("moved: from under 1 to under 4") && log.contains("closed\n\n- Decided: fake 2"),
         "{log}"
     );
 
     // A resumed session gets the new path, and still reaches the old one.
-    assert_eq!(run::open(ctx, 2, Layer::default()).unwrap().0, Opened::Resumed);
-    let pane = t.pane_of(2).unwrap().unwrap().id;
+    assert_eq!(run::open(ctx, NittyId(2), Layer::default()).unwrap().0, Opened::Resumed);
+    let pane = t.pane_of(NittyId(2)).unwrap().unwrap().id;
     t.type_line(&pane, "write the return").unwrap();
     wait_for("the second return", || {
-        store.get(2).unwrap().read_return().unwrap().is_some()
+        store.get(NittyId(2)).unwrap().read_return().unwrap().is_some()
     });
     assert_eq!(
         fs::read(old(2)).unwrap(),
-        fs::read(store.get(2).unwrap().file(RETURN)).unwrap()
+        fs::read(store.get(NittyId(2)).unwrap().file(RETURN)).unwrap()
     );
 
     // The sidebar: m, then the chat to go under.
-    run::show(ctx, 3, false).unwrap();
+    run::show(ctx, NittyId(3), false).unwrap();
     let side = t.workspace().unwrap().unwrap().sidebar;
     wait_for("the cursor on 3", || {
         t.capture(&side)
@@ -112,8 +121,15 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
     t.keys(&side, &["m"]).unwrap();
     wait_for("the hint", || t.capture(&side).unwrap().contains(">42 under chat 42"));
     t.keys(&side, &[">", "2", "Enter"]).unwrap();
-    wait_for("3 under 2", || store.get(3).is_ok_and(|n| n.ancestors == [4, 2]));
+    wait_for("3 under 2", || {
+        store
+            .get(NittyId(3))
+            .is_ok_and(|n| n.ancestors == [NittyId(4), NittyId(2)])
+    });
     wait_for("the status", || t.capture(&side).unwrap().contains("3 → under 2"));
     fs::write(old(3), "late").unwrap();
-    assert_eq!(store.get(3).unwrap().read_return().unwrap().as_deref(), Some("late"));
+    assert_eq!(
+        store.get(NittyId(3)).unwrap().read_return().unwrap().as_deref(),
+        Some("late")
+    );
 }

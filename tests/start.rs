@@ -8,6 +8,7 @@ use nanonities::app::run;
 use nanonities::app::submit;
 use nanonities::app::target;
 use nanonities::app::tmux;
+use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::WAITING;
 use nanonities::harness::drive;
 use nanonities::store::Store;
@@ -106,7 +107,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
         env: &env,
         server: Server(env.dir.path().join("terminals.sock").display().to_string()),
     };
-    let waiting = |id: u32| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
+    let waiting = |id: NittyId| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
     let selected = || fs::read_to_string(selected::selected_path(store)).unwrap_or_default();
     const LAST: &str = "alt+shift+↑ last conversation";
 
@@ -117,14 +118,14 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     shows(&env, &["→ new chat · claude"], &[LAST]);
     t.type_line(&home, "First talk").unwrap();
     shows(&env, &["you said"], &[]);
-    wait_for("the turn's end", || waiting(1));
+    wait_for("the turn's end", || waiting(NittyId(1)));
     t.type_line(&home, "make a file").unwrap();
     shows(&env, &["! 1 wants to run a command"], &[]);
     run::compose(&env.ctx, false).unwrap();
     shows(&env, &["→ new chat"], &[]);
     t.type_line(&home, "Second talk").unwrap();
     shows(&env, &["→ Second talk", "1 · First talk"], &[]);
-    wait_for("the turn's end", || waiting(2));
+    wait_for("the turn's end", || waiting(NittyId(2)));
     wait_for("the left pane on 2", || selected() == "2");
     t.literal(&home, "half a line").unwrap();
     shows(&env, &["> half a line"], &[]);
@@ -174,7 +175,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     );
     assert!(t.panes().unwrap().iter().any(|p| p.id == home && p.active));
     assert!(
-        drive::driven(&store.get(1).unwrap()) && drive::driven(&store.get(2).unwrap()),
+        drive::driven(&store.get(NittyId(1)).unwrap()) && drive::driven(&store.get(NittyId(2)).unwrap()),
         "nothing was stopped"
     );
 
@@ -212,9 +213,9 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
 
     // Left in a harness's own screen: a start shows the timeline again, and
     // the first line is a new chat without a parent.
-    run::show(&env.ctx, 2, true).unwrap();
+    run::show(&env.ctx, NittyId(2), true).unwrap();
     shows(&env, &["→ Second talk"], &[]);
-    submit::toggle(&env.ctx, Some(2), false).unwrap();
+    submit::toggle(&env.ctx, Some(NittyId(2)), false).unwrap();
     shows(&env, &["fake screen"], &[]);
     terms.leave();
     terms.n8s();
@@ -223,7 +224,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     t.keys(&home, &["C-u"]).unwrap();
     t.type_line(&home, "Third talk").unwrap();
     shows(&env, &["→ Third talk", "3 · new chat"], &[LAST, "2 · ", "1 · "]);
-    let third = store.get(3).unwrap();
+    let third = store.get(NittyId(3)).unwrap();
     assert_eq!((third.parent(), nanonities::store::flow::from(&third)), (None, None));
 
     // `start = "last"`: as it was left.
@@ -238,6 +239,6 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
         target::target(&Store {
             root: store.root.clone()
         }),
-        Some(target::Target::Chat(3))
+        Some(target::Target::Chat(NittyId(3)))
     );
 }
