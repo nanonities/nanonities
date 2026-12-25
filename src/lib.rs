@@ -12,6 +12,7 @@ pub mod split;
 pub mod stats;
 pub mod thread;
 pub mod view;
+pub mod feedback;
 pub mod flow;
 pub mod harness;
 pub mod mode;

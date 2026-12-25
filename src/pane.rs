@@ -57,6 +57,14 @@ pub fn run(ctx: &Ctx, id: Option<u32>, other: bool, argv: Vec<String>) -> Result
         set_state(if n.meta.state == State::Open { "ended" } else { "card" });
         println!("\r\n\x1b[2m{}\x1b[0m", hint(n.meta.state));
         let line = prompt()?;
+        match crate::feedback::taken(ctx, Some(id), &line) {
+            Ok(false) => {}
+            Ok(true) => continue,
+            Err(e) => {
+                println!("\r\n{e:#}");
+                continue;
+            }
+        }
         match run::prepare(ctx, id, Layer::default(), Some(&line)) {
             Ok((_, spec)) => next = Some(spec),
             Err(e) => println!("\r\n{e:#}"),

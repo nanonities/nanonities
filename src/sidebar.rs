@@ -1278,6 +1278,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     loaded = None;
                 }
             }
+            match crate::feedback::offered(ctx) {
+                Ok(None) => {}
+                Ok(Some(id)) => app.status = format!("{id}: a draft of feedback about n8s."),
+                Err(e) => app.status = format!("feedback: {e:#}"),
+            }
             if let Ok(ready) = crate::closing::builds_ready(&ctx.store) {
                 for id in ready {
                     app.status = match crate::closing::start_build(ctx, id) {

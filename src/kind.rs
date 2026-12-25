@@ -25,11 +25,16 @@ pub(crate) fn is_talk(kind: &String) -> bool {
 
 /// The fixed text for the system prompt: the same for every chat of a kind,
 /// at its start and at each resume. What all kinds share comes first.
-pub fn instructions(kind: &str) -> &'static str {
-    if kind == TALK {
-        concat!(include_str!("protocol.md"), "\n", include_str!("protocol-talk.md"))
-    } else {
-        concat!(include_str!("protocol.md"), "\n", include_str!("protocol-task.md"))
+/// With `feedback`, the chat may offer to draft an issue about n8s.
+pub fn instructions(kind: &str, feedback: bool) -> &'static str {
+    macro_rules! text {
+        ($($file:literal),*) => { concat!(include_str!("protocol.md"), $("\n", include_str!($file)),*) };
+    }
+    match (kind == TALK, feedback) {
+        (true, false) => text!("protocol-talk.md"),
+        (true, true) => text!("protocol-talk.md", "protocol-feedback.md"),
+        (false, false) => text!("protocol-task.md"),
+        (false, true) => text!("protocol-task.md", "protocol-feedback.md"),
     }
 }
 
@@ -119,9 +124,13 @@ mod tests {
 
     #[test]
     fn a_kind_selects_the_instructions_and_the_files() {
-        let (talk, task) = (instructions(TALK), instructions(TASK));
+        let (talk, task) = (instructions(TALK, false), instructions(TASK, false));
         assert!(talk.contains("Shall I build it") && !task.contains("Shall I build it"));
-        assert_eq!(instructions("docs"), task);
+        assert_eq!(instructions("docs", false), task);
+        for (kind, off) in [(TALK, talk), (TASK, task)] {
+            assert!(!off.contains("feedback.md"));
+            assert_eq!(instructions(kind, true), format!("{off}\n{}", include_str!("protocol-feedback.md")));
+        }
         assert!(talk.starts_with(include_str!("protocol.md")) && task.starts_with(include_str!("protocol.md")));
         assert_eq!(files(TALK), [PathBuf::from("nanonities/kinds/talk.md")]);
         assert_eq!(files(TASK), [PathBuf::from("nanonities/kinds/task.md")]);

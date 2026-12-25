@@ -125,6 +125,15 @@ enum Cmd {
     /// back to it. The tool call is JSON on stdin; the nitty is `N8S_NITTY`.
     #[command(hide = true)]
     Edited,
+    /// The popup of `/feedback`, on the draft of a chat or of a new prompt.
+    /// With --take, takes the text on stdin as the draft and opens the popup;
+    /// pi's own screen calls it.
+    #[command(hide = true)]
+    Feedback {
+        id: Option<u32>,
+        #[arg(long)]
+        take: bool,
+    },
     /// Every chat in one scroll, above the main area.
     #[command(hide = true)]
     Timeline,
@@ -379,6 +388,15 @@ fn main() -> Result<()> {
             })();
             if let Err(e) = done {
                 eprintln!("n8s: {e:#}");
+            }
+        }
+        Cmd::Feedback { id, take } => {
+            let ctx = Ctx::new(Store::find(&cwd)?)?;
+            if take {
+                let text = std::io::read_to_string(std::io::stdin())?;
+                nanonities::feedback::taken(&ctx, id, &format!("/feedback {text}"))?;
+            } else {
+                nanonities::feedback::run(&ctx, id)?;
             }
         }
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,

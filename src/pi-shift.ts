@@ -59,6 +59,21 @@ export default function (pi) {
     }
   });
 
+  // Runs before the `input` event, so the line is never judged or sent.
+  pi.registerCommand("feedback", {
+    description: "Suggest an improvement to n8s: shown to you before it is sent",
+    handler: async (args, ctx) => {
+      try {
+        const { spawnSync } = await import("node:child_process");
+        const { dirname } = await import("node:path");
+        const ran = spawnSync(exe, ["feedback", id, "--take"], { input: args ?? "", encoding: "utf8", cwd: dirname(ret) });
+        if (ran.status !== 0) ctx.ui.notify(String(ran.stderr || ran.error || "n8s feedback failed").trim(), "error");
+      } catch (e) {
+        ctx.ui.notify(String(e), "error");
+      }
+    },
+  });
+
   // The session's own edit of a file: n8s does not note it back to it.
   pi.on("tool_result", async (event, ctx) => {
     if (event.isError || (event.toolName !== "edit" && event.toolName !== "write")) return;

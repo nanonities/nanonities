@@ -192,6 +192,11 @@ pub fn draw(f: &mut Frame, ed: &Editor) {
 /// subjects: then the sidebar opens their chats a second later.
 fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
     let text = ed.text();
+    if crate::feedback::taken(ctx, None, &text)? {
+        let _ = fs::remove_file(draft_path(&ctx.store));
+        ed.take();
+        return Ok(());
+    }
     let mut kept = false;
     let sent = crate::shift::new_prompt(ctx, &text, ed.chosen(), || {
         // Sending it again would make a second chat.

@@ -278,7 +278,7 @@ fn a_long_turn_is_handed_over_by_itself() {
     // Resumed, it gets the instructions it started with.
     let (opened, spec) = run::prepare(&env.ctx, 1, Layer::default(), None).unwrap();
     assert_eq!(opened, run::Opened::Resumed);
-    assert!(spec.argv.iter().any(|a| a == nanonities::kind::instructions("docs")));
+    assert!(spec.argv.iter().any(|a| a == nanonities::kind::instructions("docs", false)));
 }
 
 /// Claude's transcript of nitty 1, over the budget or not: a question of the

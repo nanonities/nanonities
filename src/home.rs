@@ -186,12 +186,14 @@ pub struct Home {
 
 /// `text` with nothing hidden: a control or an invisible character, which a
 /// terminal would leave out, gets a sign. Line breaks stay.
-fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
+pub(crate) fn visible(text: &str) -> impl Iterator<Item = char> + '_ {
     text.trim_end().chars().flat_map(|c| {
         let (c, times) = match c {
             '\t' => (' ', 4),
             '\n' => (c, 1),
             '\0'..='\x1f' => (char::from_u32(0x2400 + c as u32).unwrap_or('�'), 1),
+            // Among them the tag characters, which can carry a whole text.
+            '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{fe00}'..='\u{fe0e}' | '\u{e0000}'..='\u{e0fff}' => ('�', 1),
             '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}' => ('�', 1),
             c if c.is_control() => ('�', 1),
             c => (c, 1),
@@ -228,7 +230,7 @@ fn one_line(text: &str, width: usize, note: &str) -> String {
 
 /// `text` in lines of at most `width` columns, broken after a space where
 /// there is one. Nothing is left out.
-fn whole(text: &str, width: usize) -> Vec<String> {
+pub(crate) fn whole(text: &str, width: usize) -> Vec<String> {
     let width = width.max(2);
     let (mut out, mut line, mut used) = (Vec::new(), String::new(), 0);
     for c in visible(text) {
@@ -786,7 +788,8 @@ impl Home {
             }
             _ => {
                 if self.editor.key(k) == Action::Send {
-                    if self.typing().is_some() {
+                    // `/feedback` answers no question.
+                    if self.typing().is_some() && crate::feedback::command(&self.editor.text()).is_none() {
                         // Not taken: what was typed is not lost.
                         if self.current(now).is_none() {
                             return Act::None;
@@ -1253,7 +1256,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             loaded = None;
             home.cut = matches!(sent, Ok(Sent::Cut)).then(Instant::now);
             home.status = match sent {
-                Ok(Sent::Here | Sent::New(_) | Sent::Cut) => String::new(),
+                Ok(Sent::Here | Sent::New(_) | Sent::Cut | Sent::Feedback) => String::new(),
                 Ok(Sent::Split) => "several subjects: each opens a chat; alt+shift+s keeps one chat".into(),
                 Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; alt+shift+s keeps it here".into(),
                 Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),
