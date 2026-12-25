@@ -974,13 +974,6 @@ fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
 }
 
 #[test]
-fn titles_are_the_first_line_cut() {
-    assert_eq!(title_of("\n  Fix the build  \nmore"), "Fix the build");
-    let long = "a".repeat(80);
-    assert_eq!(title_of(&long).chars().count(), 60);
-}
-
-#[test]
 fn renders_the_open_chats_then_the_closed_ones() {
     let mut rows = vec![
         item(NittyId(1), None, 1, State::Closed, 1),

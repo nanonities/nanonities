@@ -277,20 +277,6 @@ impl App {
     }
 }
 
-/// The title of a nitty made from a typed message: its first line, cut.
-pub fn title_of(text: &str) -> String {
-    let line = text
-        .lines()
-        .map(str::trim)
-        .find(|l| !l.is_empty())
-        .unwrap_or("untitled");
-    if line.chars().count() <= 60 {
-        return line.to_string();
-    }
-    let cut: String = line.chars().take(59).collect();
-    format!("{}…", cut.trim_end())
-}
-
 /// Where a chat went, on one line of the sidebar.
 fn went(id: NittyId, topic: &str) -> String {
     let mut short: String = topic.chars().take(20).collect();

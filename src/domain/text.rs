@@ -98,6 +98,8 @@ pub fn wrap(text: &str, width: usize) -> Vec<String> {
     out
 }
 
+/// The title of a chat made from a typed message: its first line that is not
+/// blank, at most 60 characters.
 pub fn title_of(text: &str) -> String {
     let line = text
         .lines()
@@ -140,5 +142,11 @@ mod tests {
         assert_eq!(wrap("one two three", 7), ["one two", "three"]);
         assert_eq!(wrap("abcdefgh\nx", 3), ["abc", "def", "gh", "x"]);
         assert_eq!(wrap("", 3), [""]);
+    }
+
+    #[test]
+    fn titles_are_the_first_line_cut() {
+        assert_eq!(title_of("\n  Fix the build  \nmore"), "Fix the build");
+        assert_eq!(title_of(&"a".repeat(80)).chars().count(), 60);
     }
 }
