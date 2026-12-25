@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 description = "A tree of short LLM agent sessions: one subject per session, a return to continue from"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/humanetes-com/nanonities"
+repository = "https://github.com/nanonities/nanonities"
 readme = "README.md"
 
 [[bin]]
