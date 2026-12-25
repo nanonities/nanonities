@@ -8,6 +8,7 @@ use nanonities::app::run;
 use nanonities::app::submit;
 use nanonities::app::target;
 use nanonities::app::tmux;
+use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::WAITING;
 use nanonities::harness::drive;
 use nanonities::store::Store;
@@ -108,7 +109,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     };
     let waiting = |id: u32| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
     let selected = || fs::read_to_string(selected::selected_path(store)).unwrap_or_default();
-    const LAST: &str = "alt+shift+↑ last conversation";
+    const LAST: &str = "alt+↑ last conversation";
 
     // The first run has no conversation to offer.
     terms.n8s();
@@ -179,7 +180,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     );
 
     // The last conversation comes in; a second terminal changes nothing.
-    t.keys(&home, &["M-S-Up"]).unwrap();
+    t.sign(&home, Verb::Up, 0).unwrap();
     shows(&env, &["→ Second talk", "2 · new chat"], &[LAST, "1 · "]);
     terms.n8s();
     assert_eq!(terms.clients(), 2);

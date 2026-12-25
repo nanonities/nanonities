@@ -83,6 +83,8 @@ mod tests {
         let n = store.create(None, "t", "").unwrap();
         store.start(n.id, "S", "claude", None).unwrap();
         let ready = || builds_ready(&store).unwrap() == [n.id];
+        // The clock of files is some milliseconds behind.
+        std::thread::sleep(std::time::Duration::from_millis(20));
         fs::write(n.file(RETURN), "- Decided: x\n\n## Next\n\nBuild x").unwrap();
         assert!(!ready(), "the turn is running");
         fs::write(n.file(WAITING), crate::domain::nitty::RESUMED).unwrap();

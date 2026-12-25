@@ -6,6 +6,7 @@ mod common;
 
 use common::{args, lines, wait_for};
 use nanonities::app::{headless, run};
+use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::WAITING;
 use nanonities::harness::drive;
 use std::fs;
@@ -62,7 +63,7 @@ fn alt_m_switches_the_project_and_its_running_chats() {
 
     // In its own screen it cannot be told.
     wait_for("the turn's end", || waiting(1));
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     wait_for("its own screen", || {
         !drive::driven(&store.get(1).unwrap()) && !args(store, 1).contains(&"-p".into())
     });

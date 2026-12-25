@@ -109,7 +109,7 @@ fn a_move_loses_nothing_of_a_live_chat_and_its_live_reply() {
             .lines()
             .any(|l| l.starts_with('›') && l.contains("three"))
     });
-    t.keys(&side, &["m"]).unwrap();
+    t.keys(&side, &["M-t"]).unwrap();
     wait_for("the hint", || t.capture(&side).unwrap().contains(">42 under chat 42"));
     t.keys(&side, &[">", "2", "Enter"]).unwrap();
     wait_for("3 under 2", || store.get(3).is_ok_and(|n| n.ancestors == [4, 2]));

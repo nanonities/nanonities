@@ -11,6 +11,7 @@ use nanonities::app::launch;
 use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
+use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::store::held;
 use std::fs;
@@ -111,7 +112,7 @@ fn a_claude_nitty_cuts_a_new_subject() {
         t.capture(&ws.sidebar).unwrap().contains("Claude topic")
     });
     shift::offer(store, 1, "plan the holiday trip").unwrap();
-    t.keys(&ws.sidebar, &["M-S"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
     wait_for("the pass marker", || pass.exists());
     wait_for("an Enter in the pane", || lines(store, 1) == [""]);
     assert!(!shift::waiting(store, 1));
@@ -662,7 +663,7 @@ fn a_split_line_opens_its_new_parts() {
 
     let pass = store.get(1).unwrap().file(held::PASS);
     shift::offer_split(store, 1, line, &plan).unwrap();
-    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    ctx.tmux.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
     wait_for("an Enter in the pane", || lines(store, 1) == [""]);
     assert!(pass.exists() && !shift::waiting(store, 1) && store.get(2).is_err());
 
@@ -785,7 +786,7 @@ fn a_new_prompt_opens_a_chat_per_subject() {
         shift::new_prompt(ctx, "another", None, || {}).is_err(),
         "one waits at a time"
     );
-    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    ctx.tmux.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
     wait_for("the one chat", || !(store.get(1).is_err() || args(store, 1).is_empty()));
     assert_eq!(store.get(1).unwrap().seed, text);
     wait_for("it is shown", || main(1));

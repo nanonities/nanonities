@@ -12,6 +12,7 @@ use nanonities::app::shift;
 use nanonities::app::submit;
 use nanonities::app::target;
 use nanonities::domain::entry;
+use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::{State, WAITING};
 use nanonities::harness::approve;
 use nanonities::harness::drive;
@@ -157,11 +158,11 @@ fn chats_run_headless_under_one_input() {
     // Its own screen and back: one process at a time, the same session.
     let session = store.get(1).unwrap().meta.session.unwrap();
     wait_for("the turn's end", || waiting(1));
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     sees(&env, &format!("fake screen of {session}"));
     assert!(!drive::driven(&store.get(1).unwrap()));
     assert!(args(store, 1).contains(&"--resume".into()) && !args(store, 1).contains(&"-p".into()));
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     wait_for("the timeline back", || main_pane(&env) == home);
     t.type_line(&home, "back again").unwrap();
     sees(&env, "you said back again");
@@ -236,17 +237,17 @@ fn chats_run_headless_under_one_input() {
         .output()
         .unwrap();
     let keys = String::from_utf8(keys.stdout).unwrap();
-    assert!(keys.contains("home") && keys.contains("{bottom-right}"), "{keys}");
-    t.keys(&home, &["M-S-Up"]).unwrap();
+    assert!(keys.contains("home") && keys.contains("{bottom-left}"), "{keys}");
+    t.sign(&home, Verb::Up, 0).unwrap();
     sees(&env, "→ plan the trip");
     sees(&env, "you said one more");
     assert!(line("› Second talk").is_none(), "one open at a time: {}", screen(&env));
     wait_for("the left pane on 2", || selected() == "2");
-    t.keys(&home, &["M-S-Down"]).unwrap();
+    t.sign(&home, Verb::Down, 0).unwrap();
     sees(&env, "→ Second talk");
     sees(&env, "› Second talk");
     wait_for("the left pane on 3", || selected() == "3");
-    t.keys(&home, &["M-S-Up"]).unwrap();
+    t.sign(&home, Verb::Up, 0).unwrap();
     sees(&env, "→ plan the trip");
 
     // Over budget: the handoff is asked for, and the line opens a chat.
@@ -338,7 +339,7 @@ fn chats_run_headless_under_one_input() {
             .unwrap();
     };
     // While a turn runs, a second time, even on the other side.
-    t.keys(&ws.sidebar, &["M-X"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Close, 0).unwrap();
     sees(&env, "5: a turn is running: again to cut it and close");
     assert_eq!(store.get(5).unwrap().meta.state, State::Open);
     // The box's own ✕, on its upper edge.
@@ -362,7 +363,7 @@ fn chats_run_headless_under_one_input() {
     // What another Alt+Shift key came to is told here too.
     run::show(ctx, 3, true).unwrap();
     wait_for("the left pane on 3", || selected() == "3");
-    t.keys(&ws.sidebar, &["M-C"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Continue, 0).unwrap();
     sees(&env, "3 is not closed");
     run::show(ctx, 5, true).unwrap();
     sees(&env, "closed, writing reopens it");
