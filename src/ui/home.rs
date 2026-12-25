@@ -2032,6 +2032,7 @@ mod tests {
     use crate::domain::turn;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::crossterm::event::KeyModifiers;
 
     fn home(live: Live) -> (Home, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
