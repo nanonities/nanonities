@@ -3,9 +3,10 @@
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::domain::config::Layer;
+use crate::domain::harness::Harness;
 use crate::domain::nitty::{ASKING, Nitty, RESUMED, RETURN, State, WAITING};
 use crate::harness::hooks;
-use crate::harness::{self, Harness, Launch, Spec};
+use crate::harness::{self, Launch, Spec};
 use anyhow::Result;
 use std::fs;
 
@@ -26,11 +27,11 @@ pub enum Opened {
 pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Opened, Spec)> {
     let n = ctx.store.get(id)?;
     let settings = ctx.settings(&n, cli)?;
-    let h = Harness::parse(&settings.harness)?;
+    let h = settings.harness;
     let program = settings
         .command
         .clone()
-        .unwrap_or_else(|| h.default_command().to_string());
+        .unwrap_or_else(|| crate::harness::default_command(h).to_string());
     let message = message.map(str::trim).filter(|m| !m.is_empty());
     let (resume, session, first) = match n.meta.state {
         State::Proposed => {
@@ -103,7 +104,7 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
         State::Proposed => {
             let n = ctx
                 .store
-                .start(id, &session, &settings.harness, settings.llm.as_deref())?;
+                .start(id, &session, settings.harness, settings.llm.as_deref())?;
             crate::store::notice::snapshot(&ctx.store, &n)?;
             Opened::Started
         }

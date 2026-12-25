@@ -147,8 +147,11 @@ fn may_end(ctx: &Ctx, id: u32) -> Result<Option<u32>> {
         let live = Live::load(&n);
         return Ok((is_free(&live) && drive::requests(&n.dir, live.read).0.is_empty()).then_some(harness));
     }
-    let name = n.meta.harness.as_deref().unwrap_or_default();
-    Ok(input_empty(name, &ctx.tmux.capture_styled(&pane.id)?).then_some(harness))
+    let screen = ctx.tmux.capture_styled(&pane.id)?;
+    Ok(n.meta
+        .harness
+        .is_some_and(|h| input_empty(h, &screen))
+        .then_some(harness))
 }
 
 /// Whether a driven chat has nothing left to do or to ask.

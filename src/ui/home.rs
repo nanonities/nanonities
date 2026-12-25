@@ -34,6 +34,7 @@ use crate::app::target::{self, Target};
 use crate::domain::activity::Doing;
 use crate::domain::config;
 use crate::domain::entry::Entry;
+use crate::domain::harness::Harness;
 use crate::domain::nitty::{ASKING, Nitty, State, WAITING};
 use crate::domain::text::{columns, visible, whole, wide, wrap};
 use crate::domain::turn::{Turn, clean};
@@ -1007,7 +1008,7 @@ impl Home {
 
     /// `→ title · claude 12% · running, esc interrupts`. No id: a conversation
     /// is shown under its first chat's, and the line goes to its latest.
-    fn title(&self, harnesses: (&str, &str)) -> String {
+    fn title(&self, harnesses: (Harness, Harness)) -> String {
         let (default, second) = harnesses;
         let k = match self.aim() {
             Target::New { other } => return format!(" → new chat · {} ", if other { second } else { default }),
@@ -1024,7 +1025,7 @@ impl Home {
         }
         let n = &k.nitty;
         let title: String = n.meta.title.chars().take(40).collect();
-        let harness = n.meta.harness.as_deref().unwrap_or(default);
+        let harness = n.meta.harness.unwrap_or(default);
         let used = self.usage.get(&n.id).map(|p| format!(" {p}%")).unwrap_or_default();
         let state = match n.meta.state {
             State::Proposed => " · ↵ starts it",
@@ -1352,7 +1353,7 @@ impl Home {
         Some(progress(&word, &note.join(" · "), frame(&live.calls, &[])))
     }
 
-    fn draw(&mut self, f: &mut Frame, harnesses: (&str, &str)) {
+    fn draw(&mut self, f: &mut Frame, harnesses: (Harness, Harness)) {
         self.tall = Map::fits(f.area());
         // The chat that was chosen, which may be further up than the one the
         // next line goes to.
@@ -1554,11 +1555,11 @@ pub fn run(ctx: &Ctx) -> Result<()> {
 }
 
 fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> {
-    let default = ctx.default_harness().unwrap_or_else(|_| "pi".into());
-    let second = if default == "claude" { "pi" } else { "claude" };
+    let default = ctx.default_harness().unwrap_or_default();
+    let second = default.other();
     let draft = ctx.store.dir().join(compose::DRAFT);
     let mut home = Home {
-        editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), &default, false),
+        editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), default, false),
         ..Home::default()
     };
     home.app.follow = true;
@@ -1629,7 +1630,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             };
         }
         home.follow_map(&ctx.store);
-        terminal.draw(|f| home.draw(f, (&default, second)))?;
+        terminal.draw(|f| home.draw(f, (default, second)))?;
         let before = home.editor.text();
         let mut wait = TICK;
         while event::poll(wait)? {
@@ -1722,11 +1723,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         store.create(None, "Parsers", "about parsers").unwrap();
-        let n = store.start(1, "S", "claude", None).unwrap();
+        let n = store.start(1, "S", Harness::Claude, None).unwrap();
         let base = Rc::new(turn::turns(&n, Vec::new()));
         let doing = if live.busy { Doing::Running } else { Doing::Waiting };
         let mut h = Home {
-            editor: Editor::new("", "claude", false),
+            editor: Editor::new("", Harness::Claude, false),
             ..Home::default()
         };
         h.app.follow = true;
@@ -1755,7 +1756,7 @@ mod tests {
 
     fn screen(h: &mut Home) -> String {
         let mut term = Terminal::new(TestBackend::new(70, 24)).unwrap();
-        term.draw(|f| h.draw(f, ("claude", "pi"))).unwrap();
+        term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
         let b = term.backend().buffer();
         (0..24)
             .map(|y| {
@@ -2204,7 +2205,7 @@ mod tests {
             store
                 .create(None, &format!("Chat {id}"), &format!("prompt {id}"))
                 .unwrap();
-            let n = store.start(id, "S", "claude", None).unwrap();
+            let n = store.start(id, "S", Harness::Claude, None).unwrap();
             let base = Rc::new(vec![Turn {
                 at: format!("9{id}"),
                 prompt: format!("prompt {id}"),
@@ -2796,7 +2797,7 @@ mod tests {
         );
         let tall = |h: &mut Home| -> Vec<String> {
             let mut term = Terminal::new(TestBackend::new(70, 40)).unwrap();
-            term.draw(|f| h.draw(f, ("claude", "pi"))).unwrap();
+            term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
             let b = term.backend().buffer();
             (0..40)
                 .map(|y| {
@@ -2854,7 +2855,7 @@ mod tests {
     #[test]
     fn a_first_start_offers_no_last_conversation() {
         let mut h = Home {
-            editor: Editor::new("", "claude", false),
+            editor: Editor::new("", Harness::Claude, false),
             ..Home::default()
         };
         h.app.accordion = true;

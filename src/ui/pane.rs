@@ -187,6 +187,7 @@ fn keep_on_signals() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
     use crate::store::Store;
 
     #[test]
@@ -199,7 +200,7 @@ mod tests {
             c.contains("chat 1\x1b[0m · proposed") && c.ends_with("Seed:\nDo the thing.\n"),
             "{c}"
         );
-        store.start(1, "S", "pi", None).unwrap();
+        store.start(1, "S", Harness::Pi, None).unwrap();
         std::fs::write(n.file(crate::domain::nitty::RETURN), "- Decided: x").unwrap();
         let c = card(&store.close(1).unwrap());
         assert!(

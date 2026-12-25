@@ -18,7 +18,7 @@ pub fn nitty_line(r: &Row, now: u64) -> String {
     let model = r.usage.as_ref().and_then(|u| u.model.clone()).or_else(|| r.llm.clone());
     match (&r.harness, model) {
         (Some(h), Some(m)) => parts.push(format!("{h} {m}")),
-        (Some(h), None) => parts.push(h.clone()),
+        (Some(h), None) => parts.push(h.to_string()),
         _ => {}
     }
     if let Some(u) = &r.usage {
@@ -113,6 +113,7 @@ pub fn per_day(rows: &[Row], days: usize) -> Vec<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
 
     fn usage(context: u64, turns: u32, peak: u64, day: (&str, u64)) -> Usage {
         Usage {
@@ -134,7 +135,7 @@ mod tests {
         let r = Row {
             live: true,
             open: true,
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             llm: None,
             usage: Some(usage(53_003, 12, 60_000, ("2026-12-22", 1_200_000))),
             memory: 0,
@@ -148,7 +149,7 @@ mod tests {
         let t = clock::parse("2026-12-22T10:20:00Z").unwrap();
         assert!(nitty_line(&r, t).ends_with("idle 5m"));
         let pi = Row {
-            harness: Some("pi".into()),
+            harness: Some(Harness::Pi),
             usage: Some(Usage {
                 context: 40,
                 window: 100,

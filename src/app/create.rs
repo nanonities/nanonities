@@ -116,6 +116,7 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
     use crate::domain::nitty::without_header;
 
     fn store() -> (tempfile::TempDir, Store) {
@@ -129,7 +130,7 @@ mod tests {
         let (_d, store) = store();
         for (parent, title) in [(None, "a"), (Some(1), "b"), (Some(2), "c")] {
             let n = store.create(parent, title, "").unwrap();
-            store.start(n.id, "S", "pi", None).unwrap();
+            store.start(n.id, "S", Harness::Pi, None).unwrap();
             fs::write(n.file(RETURN), format!("return of {title}")).unwrap();
             store.close(n.id).unwrap();
         }

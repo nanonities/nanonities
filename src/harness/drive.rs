@@ -496,7 +496,7 @@ pub fn run(
 ) -> Result<()> {
     let n = store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
-    let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
+    let harness = n.meta.harness.with_context(|| format!("chat {id} has no harness"))?;
     let mut s = Session::new(
         driver(harness).with_context(|| format!("no headless driver for chat {id}"))?,
         Approvals::new(store),

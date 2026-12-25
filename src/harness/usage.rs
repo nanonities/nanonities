@@ -6,6 +6,7 @@
 //! message is counted once. The context is `input + cache_creation +
 //! cache_read` of the last message.
 
+use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
 use crate::harness::thread::claude_transcript;
 use std::collections::HashMap;
@@ -154,10 +155,10 @@ pub fn pi(text: &str) -> Option<Usage> {
 /// A nitty's numbers, if its harness writes them where n8s can read.
 /// A transcript is read again only when its size or time changed.
 pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
-    if n.meta.harness.as_deref() == Some("pi") {
+    if n.meta.harness == Some(Harness::Pi) {
         return pi(&std::fs::read_to_string(n.file(crate::harness::usage::USAGE)).ok()?);
     }
-    if n.meta.harness.as_deref() != Some("claude") {
+    if n.meta.harness != Some(Harness::Claude) {
         return None;
     }
     let root = root.canonicalize().ok()?;

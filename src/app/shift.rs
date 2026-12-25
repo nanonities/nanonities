@@ -23,6 +23,7 @@ use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::classify::{self, Verdict};
 use crate::domain::config::ShiftCfg;
+use crate::domain::harness::Harness;
 use crate::domain::nitty::{AGENTS, NITTY, Nitty, without_header};
 use crate::domain::split::{self, Plan};
 use crate::domain::text::{self, title_of};
@@ -405,7 +406,7 @@ pub fn commit_handoff(ctx: &Ctx, id: u32) -> Result<u32> {
     let child = create::create_kind(&ctx.store, Some(n.id), &n.meta.title, &seed, Some(n.id), &n.meta.kind)?;
     fs::remove_file(n.file(HANDOFF_WAIT))?;
     let layer = crate::domain::config::Layer {
-        harness: n.meta.harness.clone(),
+        harness: n.meta.harness,
         llm: n.meta.llm.clone(),
         ..crate::domain::config::Layer::default()
     };
@@ -467,7 +468,7 @@ pub fn stay(ctx: &Ctx, id: u32) -> Result<bool> {
 
 /// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::domain::nitty::Nitty) -> bool {
-    n.meta.harness.as_deref() == Some("claude") && !crate::harness::drive::driven(n)
+    n.meta.harness == Some(Harness::Claude) && !crate::harness::drive::driven(n)
 }
 
 /// Gives n8s's own words, or a line that waited, to the running session.
@@ -575,7 +576,7 @@ fn running(ctx: &Ctx, n: &Nitty) -> Result<Option<String>> {
 /// Starts a new subject's session, on the harness of the nitty it came from.
 pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: u32) -> Result<()> {
     let layer = crate::domain::config::Layer {
-        harness: n.meta.harness.clone(),
+        harness: n.meta.harness,
         llm: n.meta.llm.clone(),
         ..crate::domain::config::Layer::default()
     };
@@ -611,14 +612,14 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
 /// subjects, lets it wait as a cut does and returns none. `kept` runs once
 /// the store has the text, before the chat is shown: that may end the pane
 /// this runs in.
-pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<Option<u32>> {
+pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<Harness>, kept: impl FnOnce()) -> Result<Option<u32>> {
     anyhow::ensure!(
         !new_waits(&ctx.store),
         "the prompt before this one still waits for its chats"
     );
     // Without the model it is one chat.
     if let Ok(Some(plan)) = new_plan(ctx, text) {
-        offer_new(&ctx.store, text, harness.as_deref(), &plan)?;
+        offer_new(&ctx.store, text, harness, &plan)?;
         kept();
         return Ok(None);
     }
@@ -626,8 +627,8 @@ pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnO
 }
 
 /// Holds a new prompt for [`WAIT`], then opens a chat for each of its subjects.
-pub fn offer_new(store: &Store, text: &str, harness: Option<&str>, plan: &Plan) -> Result<()> {
-    let held = format!("{} {} {plan}\n{text}", now_ms(), harness.unwrap_or("-"));
+pub fn offer_new(store: &Store, text: &str, harness: Option<Harness>, plan: &Plan) -> Result<()> {
+    let held = format!("{} {} {plan}\n{text}", now_ms(), harness.map_or("-", Harness::name));
     crate::store::replace(&store.dir().join(NEW_SPLIT), &held)
 }
 
@@ -638,7 +639,7 @@ pub fn new_waits(store: &Store) -> bool {
 
 struct Held {
     at: u128,
-    harness: Option<String>,
+    harness: Option<Harness>,
     plan: Result<Plan>,
     text: String,
 }
@@ -652,7 +653,7 @@ fn held_new(store: &Store) -> Result<Option<Held>> {
     let (head, text) = all.split_once('\n').context("the waiting prompt has no text")?;
     let mut head = head.splitn(3, ' ');
     let at = head.next().and_then(|t| t.parse().ok()).unwrap_or(0);
-    let harness = head.next().filter(|h| *h != "-").map(String::from);
+    let harness = head.next().and_then(|h| h.parse().ok());
     Ok(Some(Held {
         at,
         harness,
@@ -661,7 +662,7 @@ fn held_new(store: &Store) -> Result<Option<Held>> {
     }))
 }
 
-fn open_new(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnOnce()) -> Result<u32> {
+fn open_new(ctx: &Ctx, text: &str, harness: Option<Harness>, kept: impl FnOnce()) -> Result<u32> {
     let n = ctx.store.create(None, &title_of(text), text)?;
     // From here the chat holds the text.
     kept();
@@ -713,7 +714,7 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<u32>>> {
             ctx,
             id,
             crate::domain::config::Layer {
-                harness: h.harness.clone(),
+                harness: h.harness,
                 ..crate::domain::config::Layer::default()
             },
         )?;

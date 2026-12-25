@@ -7,6 +7,7 @@ use nanonities::app::run::{self, Closed};
 use nanonities::app::shift;
 use nanonities::domain::classify::Verdict;
 use nanonities::domain::config::Layer;
+use nanonities::domain::harness::Harness;
 use nanonities::domain::nitty::{RETURN, State};
 use nanonities::store::Store;
 use nanonities::store::held;
@@ -51,7 +52,7 @@ enum Cmd {
         #[arg(long)]
         detached: bool,
         #[arg(long)]
-        harness: Option<String>,
+        harness: Option<Harness>,
         #[arg(long)]
         llm: Option<String>,
     },

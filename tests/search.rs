@@ -5,6 +5,7 @@ mod common;
 
 use common::wait_for;
 use nanonities::app::run;
+use nanonities::domain::harness::Harness;
 use nanonities::domain::nitty::RETURN;
 use std::process::Command;
 
@@ -16,7 +17,7 @@ fn search_finds_closed_chats_and_proposals_and_shows_them_in_place() {
     let t = &ctx.tmux;
     store.create(None, "Pancakes", "How to flip them").unwrap();
     let closed = store.create(None, "Cooking", "A recipe").unwrap();
-    store.start(closed.id, "S", "pi", None).unwrap();
+    store.start(closed.id, "S", Harness::Pi, None).unwrap();
     std::fs::write(closed.file(RETURN), "- Decided: more\n  Pancakes, less butter\n").unwrap();
     store.close(closed.id).unwrap();
     store.create(Some(1), "Reply", "Which pan for pancakes").unwrap();

@@ -10,43 +10,28 @@ pub mod hooks;
 pub mod thread;
 pub mod usage;
 
+use crate::domain::harness::Harness;
 use anyhow::{Result, bail};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Harness {
-    Pi,
-    Claude,
+/// The program that runs a harness when the configuration names none.
+pub fn default_command(harness: Harness) -> &'static str {
+    match harness {
+        Harness::Pi => "pi",
+        Harness::Claude => "claude",
+    }
 }
 
-impl Harness {
-    pub fn parse(name: &str) -> Result<Harness> {
-        match name {
-            "pi" => Ok(Harness::Pi),
-            "claude" => Ok(Harness::Claude),
-            "grok" | "cursor" => bail!("no adapter for harness `{name}` yet"),
-            _ => bail!("unknown harness `{name}`; known: pi, claude"),
-        }
-    }
-
-    pub fn default_command(self) -> &'static str {
-        match self {
-            Harness::Pi => "pi",
-            Harness::Claude => "claude",
-        }
-    }
-
-    /// The model as the harness takes it, or an error for an impossible pair.
-    /// pi takes any `provider/id`; claude takes Anthropic models only.
-    pub fn model(self, llm: &str) -> Result<String> {
-        match self {
-            Harness::Pi => Ok(llm.to_string()),
-            Harness::Claude => match llm.split_once('/') {
-                None => Ok(llm.to_string()),
-                Some(("anthropic", id)) => Ok(id.to_string()),
-                Some((provider, _)) => bail!("claude runs Anthropic models only, not `{provider}`"),
-            },
-        }
+/// The model as the harness takes it, or an error for an impossible pair.
+/// pi takes any `provider/id`; claude takes Anthropic models only.
+fn model(harness: Harness, llm: &str) -> Result<&str> {
+    match harness {
+        Harness::Pi => Ok(llm),
+        Harness::Claude => match llm.split_once('/') {
+            None => Ok(llm),
+            Some(("anthropic", id)) => Ok(id),
+            Some((provider, _)) => bail!("claude runs Anthropic models only, not `{provider}`"),
+        },
     }
 }
 
@@ -104,7 +89,7 @@ pub fn command(harness: Harness, l: &Launch) -> Result<Spec> {
     }
     add(&["--append-system-prompt", l.protocol]);
     if let Some(llm) = l.llm {
-        add(&["--model", &harness.model(llm)?]);
+        add(&["--model", model(harness, llm)?]);
     }
     if let (Harness::Claude, Some(mode)) = (harness, l.permission_mode) {
         add(&["--permission-mode", mode]);
@@ -259,6 +244,6 @@ mod tests {
     #[test]
     fn an_impossible_pair_is_refused() {
         assert!(command(Harness::Claude, &launch(false, Some("openai/gpt-5"))).is_err());
-        assert!(Harness::parse("grok").is_err());
+        assert!("grok".parse::<Harness>().is_err());
     }
 }

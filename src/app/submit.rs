@@ -115,10 +115,9 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
     let id = match t {
         Target::Chat(id) => id,
         Target::New { other } => {
-            let harness = match (other, ctx.default_harness()?.as_str()) {
-                (false, _) => None,
-                (true, "claude") => Some("pi".to_string()),
-                (true, _) => Some("claude".to_string()),
+            let harness = match other {
+                true => Some(ctx.default_harness()?.other()),
+                false => None,
             };
             return Ok(shift::new_prompt(ctx, text, harness, || {})?.map_or(Sent::Split, Sent::New));
         }

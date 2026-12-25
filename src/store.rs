@@ -11,6 +11,7 @@ pub mod selected;
 pub mod topics;
 
 use crate::domain::clock;
+use crate::domain::harness::Harness;
 use crate::domain::kind::{TALK, TASK, file, is_plain};
 use crate::domain::nitty::{DIR, LOG, Meta, NITTY, Nitty, OPENED, RETURN, State, WROTE};
 use anyhow::{Context, Result, bail};
@@ -168,14 +169,14 @@ impl Store {
     }
 
     /// A proposal gets its session: `proposed` becomes `open`.
-    pub fn start(&self, id: u32, session: &str, harness: &str, llm: Option<&str>) -> Result<Nitty> {
+    pub fn start(&self, id: u32, session: &str, harness: Harness, llm: Option<&str>) -> Result<Nitty> {
         let mut n = self.get(id)?;
         if n.meta.state != State::Proposed {
             bail!("nitty {id} already has a session");
         }
         n.meta.state = State::Open;
         n.meta.session = Some(session.to_string());
-        n.meta.harness = Some(harness.to_string());
+        n.meta.harness = Some(harness);
         n.meta.llm = llm.map(str::to_string);
         self.save(&n)?;
         log(&n, &format!("opened: {harness}, session {session}"), None)?;
@@ -456,9 +457,9 @@ mod tests {
         let (_d, store) = store();
         store.create(None, "t", "").unwrap();
         assert!(store.close(1).is_err());
-        let n = store.start(1, "S", "pi", None).unwrap();
+        let n = store.start(1, "S", Harness::Pi, None).unwrap();
         assert_eq!((n.meta.state, n.meta.session.as_deref()), (State::Open, Some("S")));
-        assert!(store.start(1, "T", "pi", None).is_err());
+        assert!(store.start(1, "T", Harness::Pi, None).is_err());
 
         fs::write(n.file(RETURN), "- Decided: x\n").unwrap();
         let n = store.close(1).unwrap();
@@ -486,7 +487,7 @@ mod tests {
         );
         assert_eq!(store.get(n.id).unwrap().meta.kind, "talk");
         let n = store.create_kind(None, "t", "", None, "docs").unwrap();
-        store.start(n.id, "S", "pi", None).unwrap();
+        store.start(n.id, "S", Harness::Pi, None).unwrap();
         assert_eq!(store.get(n.id).unwrap().meta.kind, "docs");
     }
 

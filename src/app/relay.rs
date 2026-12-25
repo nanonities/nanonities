@@ -234,7 +234,7 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
         ctx,
         child.id,
         Layer {
-            harness: n.meta.harness.clone(),
+            harness: n.meta.harness,
             llm: n.meta.llm.clone(),
             ..Layer::default()
         },
@@ -248,6 +248,7 @@ pub fn start(ctx: &Ctx, id: u32) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
 
     const L: Limits = Limits {
         ask: 120_000,
@@ -295,7 +296,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "a build", "build it").unwrap();
-        let n = store.start(n.id, "S", "claude", None).unwrap();
+        let n = store.start(n.id, "S", Harness::Claude, None).unwrap();
         (dir, store, n)
     }
 

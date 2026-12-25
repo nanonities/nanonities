@@ -5,6 +5,7 @@
 use crate::app::ctx::Ctx;
 use crate::app::monitor::{self, Parts, Reading};
 use crate::domain::activity::Run;
+use crate::domain::harness::Harness;
 use crate::domain::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::harness::driver::{Call, Job};
 use crate::harness::usage::Usage;
@@ -249,7 +250,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                     live: run == Run::Running,
                     open: n.meta.state == State::Open,
                     waiting: false,
-                    harness: n.meta.harness.clone(),
+                    harness: n.meta.harness,
                     llm: n.meta.llm.clone(),
                     usage,
                     memory: 0,
@@ -271,7 +272,7 @@ pub struct Row {
     /// Live, and its last reply asks the user something: its row has the
     /// mark `◆`.
     pub waiting: bool,
-    pub harness: Option<String>,
+    pub harness: Option<Harness>,
     pub llm: Option<String>,
     pub usage: Option<Usage>,
     /// Its processes' memory in kB, while live; 0 when not known.

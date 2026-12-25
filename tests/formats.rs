@@ -26,7 +26,7 @@ fn seen(n: &Nitty) -> Seen {
         state: n.meta.state.name(),
         created: n.meta.created.clone(),
         kind: n.meta.kind.clone(),
-        harness: n.meta.harness.clone(),
+        harness: n.meta.harness.map(|h| h.to_string()),
         llm: n.meta.llm.clone(),
         session: n.meta.session.clone(),
         from: n.meta.from,

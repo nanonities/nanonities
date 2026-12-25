@@ -12,6 +12,7 @@
 //!   this one (`conversation.rs`);
 //! - `log.md`: only appended to: the seed, the events, every return.
 
+use crate::domain::harness::Harness;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -77,7 +78,7 @@ pub struct Meta {
     pub kind: String,
     /// Pinned when the session starts: a session belongs to one harness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub harness: Option<String>,
+    pub harness: Option<Harness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub llm: Option<String>,
     /// The session id, set when the nitty is first opened.

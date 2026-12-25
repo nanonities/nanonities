@@ -16,7 +16,6 @@ use crate::app::launch::{self, Opened};
 use crate::app::tmux::{ID, Pane, ROLE, STATE, Workspace};
 use crate::domain::config::Layer;
 use crate::domain::nitty::{Nitty, State, WAITING};
-use crate::harness::Harness;
 use crate::harness::drive::{self, INBOX, LIVE, Live, Request, driven};
 use crate::harness::driver;
 use crate::harness::thread;
@@ -48,7 +47,7 @@ pub fn drives(ctx: &Ctx, n: &Nitty, cli: &Layer) -> Result<bool> {
     if !ctx.launch_settings()?.headless {
         return Ok(false);
     }
-    Ok(drive::driver(Harness::parse(&ctx.settings(n, cli.clone())?.harness)?).is_some())
+    Ok(drive::driver(ctx.settings(n, cli.clone())?.harness).is_some())
 }
 
 pub(crate) fn wait(what: &str, mut ok: impl FnMut() -> Result<bool>) -> Result<()> {
@@ -80,7 +79,7 @@ pub fn open(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<(Op
     let known = thread::path_of(&ctx.store.root, &n).is_some_and(|p| p.is_file());
     let (opened, mut spec) = launch::prepare(ctx, id, cli, message.filter(|_| alone.is_none()))?;
     let n = ctx.store.get(id)?;
-    let harness = Harness::parse(n.meta.harness.as_deref().unwrap_or_default())?;
+    let harness = n.meta.harness.context("no harness")?;
     let driver = drive::driver(harness).context("no headless driver")?;
     let first = spec
         .argv

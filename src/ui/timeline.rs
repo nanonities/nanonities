@@ -22,6 +22,7 @@ use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::activity::{Doing, midturn, urgency};
 use crate::domain::entry::Entry;
+use crate::domain::harness::Harness;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::domain::text::{cut, wrap};
 use crate::domain::turn::{ASKED, Turn, turns};
@@ -862,7 +863,7 @@ impl Reader {
             return turns.clone();
         }
         let text = path.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        let claude = n.meta.harness.as_deref() == Some("claude");
+        let claude = n.meta.harness == Some(Harness::Claude);
         let entries = if self.commands && claude {
             thread::claude_entries(&text, true)
         } else {

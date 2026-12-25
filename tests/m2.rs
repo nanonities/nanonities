@@ -5,6 +5,7 @@ mod common;
 
 use common::{Env, args, wait_for};
 use nanonities::app::run;
+use nanonities::domain::harness::Harness;
 use nanonities::domain::nitty::{RETURN, State};
 use std::process::Command;
 
@@ -386,7 +387,7 @@ fn the_sidebar_drives_the_workspace() {
     wait_for("nitty 5 on claude", || {
         store
             .get(5)
-            .map(|n| n.meta.harness.as_deref() == Some("claude"))
+            .map(|n| n.meta.harness == Some(Harness::Claude))
             .unwrap_or(false)
     });
     assert_eq!(store.get(5).unwrap().parent(), None);
@@ -402,8 +403,8 @@ fn the_sidebar_drives_the_workspace() {
     assert_eq!(state(&env, 5), State::Closed);
     let build = store.get(6).unwrap();
     assert_eq!(
-        (build.parent(), build.meta.title.as_str(), build.meta.harness.as_deref()),
-        (Some(5), "Build the thing", Some("claude"))
+        (build.parent(), build.meta.title.as_str(), build.meta.harness),
+        (Some(5), "Build the thing", Some(Harness::Claude))
     );
     assert_eq!(
         (store.get(5).unwrap().meta.kind.as_str(), build.meta.kind.as_str()),

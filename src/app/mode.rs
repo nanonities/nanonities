@@ -8,6 +8,7 @@
 
 use crate::app::ctx::Ctx;
 use crate::domain::config::{AUTO, OFF};
+use crate::domain::harness::Harness;
 use crate::domain::nitty::State;
 use crate::harness::drive::{self, Live, Request};
 use crate::store::config_file::{set_key, write_config};
@@ -53,7 +54,7 @@ pub fn toggle(ctx: &Ctx) -> Result<String> {
     let panes = ctx.tmux.panes().unwrap_or_default();
     for n in ctx.store.all()? {
         // pi has no permission mode.
-        if n.meta.state != State::Open || n.meta.harness.as_deref() != Some("claude") {
+        if n.meta.state != State::Open || n.meta.harness != Some(Harness::Claude) {
             continue;
         }
         if drive::driven(&n) {

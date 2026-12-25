@@ -61,7 +61,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
         ctx,
         child.id,
         Layer {
-            harness: n.meta.harness.clone(),
+            harness: n.meta.harness,
             llm: n.meta.llm.clone(),
             ..Layer::default()
         },
@@ -75,13 +75,14 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::harness::Harness;
 
     #[test]
     fn a_build_is_ready_only_when_its_own_turn_ended() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         let n = store.create(None, "t", "").unwrap();
-        store.start(n.id, "S", "claude", None).unwrap();
+        store.start(n.id, "S", Harness::Claude, None).unwrap();
         let ready = || builds_ready(&store).unwrap() == [n.id];
         fs::write(n.file(RETURN), "- Decided: x\n\n## Next\n\nBuild x").unwrap();
         assert!(!ready(), "the turn is running");

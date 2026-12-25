@@ -8,6 +8,7 @@ use nanonities::app::create;
 use nanonities::app::launch::Opened;
 use nanonities::app::run::{self, Closed};
 use nanonities::domain::config::Layer;
+use nanonities::domain::harness::Harness;
 use nanonities::domain::nitty::{RETURN, State};
 use std::fs;
 
@@ -85,7 +86,7 @@ fn three_in_parallel_close_continue_reopen() {
 
     // A harness cannot change under a started session.
     let claude = Layer {
-        harness: Some("claude".into()),
+        harness: Some(Harness::Claude),
         ..Layer::default()
     };
     ctx.tmux.kill(&ctx.tmux.pane_of(3).unwrap().unwrap().id).unwrap();

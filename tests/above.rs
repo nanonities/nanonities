@@ -9,6 +9,7 @@ use nanonities::app::conversation::CONVERSATION;
 use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
+use nanonities::domain::harness::Harness;
 use nanonities::harness::thread;
 use nanonities::store::flow::Flows;
 use std::fs;
@@ -27,7 +28,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
     run::workspace(ctx).unwrap();
     let root = store.root.canonicalize().unwrap();
 
-    for harness in ["claude", "pi"] {
+    for harness in [Harness::Claude, Harness::Pi] {
         let n = store
             .create(None, &format!("Parsers on {harness}"), "about parsers")
             .unwrap();
@@ -35,7 +36,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
             ctx,
             n.id,
             Layer {
-                harness: Some(harness.into()),
+                harness: Some(harness),
                 ..Layer::default()
             },
         )
@@ -45,7 +46,7 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
         let session = n.meta.session.clone().unwrap();
 
         // The transcript the harness would write.
-        let (path, lines) = if harness == "claude" {
+        let (path, lines) = if harness == Harness::Claude {
             let path = nanonities::harness::thread::claude_transcript(&root, &session).unwrap();
             let lines = [
                 serde_json::json!({"type":"user","message":{"role":"user","content":"which parser"}}),

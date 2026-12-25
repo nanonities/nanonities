@@ -11,6 +11,7 @@ use nanonities::app::launch;
 use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
+use nanonities::domain::harness::Harness;
 use nanonities::domain::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::store::held;
 use std::fs;
@@ -63,7 +64,7 @@ fn a_claude_nitty_cuts_a_new_subject() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
@@ -127,7 +128,7 @@ fn a_claude_nitty_cuts_a_new_subject() {
     // Placement follows meaning: a trip is nothing like parsers, so it
     // opens at the top; without the model it stays under the old nitty.
     assert!(matches!(child.parent(), None | Some(1)), "{:?}", child.parent());
-    assert_eq!(child.meta.harness.as_deref(), Some("claude"));
+    assert_eq!(child.meta.harness, Some(Harness::Claude));
     assert!(child.seed.ends_with("plan the holiday trip"), "{}", child.seed);
     wait_for("ctrl+c in the old pane", || {
         lines(store, 1).last().map(String::as_str) == Some("INT")
@@ -264,7 +265,7 @@ fn a_claude_nitty_over_budget_hands_off() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
@@ -360,7 +361,7 @@ fn a_long_turn_is_handed_over_by_itself() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
@@ -432,7 +433,7 @@ fn a_long_turn_is_handed_over_by_itself() {
 fn transcript_of_1(env: &Env, reply: &str, tokens: u64) -> std::path::PathBuf {
     let store = &env.ctx.store;
     if store.get(1).unwrap().meta.session.is_none() {
-        store.start(1, "S", "claude", None).unwrap();
+        store.start(1, "S", Harness::Claude, None).unwrap();
     }
     let path = nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
     let path = env
@@ -607,7 +608,7 @@ fn own_edits_are_left_out_and_queued_notes_are_added() {
 
     // Resumed: with no message everything stays for the next line; the
     // notes stay queued for the hook, the notice goes in the message.
-    store.start(n.id, "S", "claude", None).unwrap();
+    store.start(n.id, "S", Harness::Claude, None).unwrap();
     store.close(n.id).unwrap();
     fs::write(&agents, "changed while closed\n").unwrap();
     n8s(&["note", "1", "while closed"], n.id, "");
@@ -647,7 +648,7 @@ fn a_split_line_opens_its_new_parts() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )
@@ -677,7 +678,7 @@ fn a_split_line_opens_its_new_parts() {
         });
         let child = store.get(id).unwrap();
         assert_eq!(child.meta.title, title);
-        assert_eq!(child.meta.harness.as_deref(), Some("claude"));
+        assert_eq!(child.meta.harness, Some(Harness::Claude));
         assert_eq!(nanonities::domain::split::own(&child.seed).as_deref(), Some(part));
         assert!(child.seed.contains("1. make the parser faster"), "{}", child.seed);
     }
@@ -791,7 +792,7 @@ fn a_new_prompt_opens_a_chat_per_subject() {
     wait_for("it is shown", || main(1));
     assert!(!shift::new_waits(store) && store.get(2).is_err());
 
-    shift::offer_new(store, text, Some("claude"), &plan).unwrap();
+    shift::offer_new(store, text, Some(Harness::Claude), &plan).unwrap();
     let parts = [
         (
             2,
@@ -806,7 +807,7 @@ fn a_new_prompt_opens_a_chat_per_subject() {
         });
         let n = store.get(id).unwrap();
         assert_eq!((n.meta.title.as_str(), n.parent()), (title, None));
-        assert_eq!(n.meta.harness.as_deref(), Some("claude"));
+        assert_eq!(n.meta.harness, Some(Harness::Claude));
         assert_eq!(nanonities::domain::split::own(&n.seed).as_deref(), Some(part));
         assert!(nanonities::domain::prompt::prompt_of(&n).starts_with("Today:"));
     }
@@ -845,7 +846,7 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
         ctx,
         n.id,
         Layer {
-            harness: Some("claude".into()),
+            harness: Some(Harness::Claude),
             ..Layer::default()
         },
     )

@@ -3,6 +3,7 @@
 //! line each.
 
 use crate::domain::entry::{Entry, fold, from_agent, tag};
+use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -160,10 +161,9 @@ pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
 pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
     let root = root.canonicalize().ok()?;
     let session = n.meta.session.as_deref()?;
-    match n.meta.harness.as_deref()? {
-        "claude" => crate::harness::thread::claude_transcript(&root, session),
-        "pi" => pi_transcript(&root, session),
-        _ => None,
+    match n.meta.harness? {
+        Harness::Claude => crate::harness::thread::claude_transcript(&root, session),
+        Harness::Pi => pi_transcript(&root, session),
     }
 }
 
@@ -208,7 +208,7 @@ pub fn last_reply(n: &Nitty, transcript: &str) -> Option<String> {
 
 /// The entries of a nitty's transcript, each with its time.
 pub fn timed(n: &Nitty, transcript: &str) -> Vec<(String, Entry)> {
-    if n.meta.harness.as_deref() == Some("pi") {
+    if n.meta.harness == Some(Harness::Pi) {
         pi_timed(transcript)
     } else {
         claude_timed(transcript)
