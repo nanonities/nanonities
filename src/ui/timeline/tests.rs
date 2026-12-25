@@ -1,3 +1,4 @@
+use super::input::Ask;
 use super::layout::{Kind, Steps, body, folded, steps};
 use super::*;
 use crate::app::create;
@@ -11,6 +12,7 @@ use crate::store::Store;
 use crate::store::flow::Flows;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::text::Line;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -653,4 +655,30 @@ fn the_answer_being_read_stays_in_place_when_the_steps_hide() {
     a.chats.get_mut(&NittyId(1)).unwrap().doing = Doing::Finished;
     a.layout(40);
     assert_eq!(a.rows[a.top].line().to_string(), "l9");
+}
+
+#[test]
+fn a_key_scrolls_or_asks_for_the_main_area() {
+    let mut a = app(vec![(NittyId(1), vec![turn(1, "p", &"line\n".repeat(50))])], &[]);
+    a.follow = true;
+    Terminal::new(TestBackend::new(40, 10))
+        .unwrap()
+        .draw(|f| a.draw(f))
+        .unwrap();
+    let end = a.top;
+    let mut key = |code, m| (a.key(KeyEvent::new(code, m)), a.top, a.follow);
+    let none = KeyModifiers::NONE;
+    assert_eq!(key(KeyCode::Up, none), (Ask::None, end - 1, false));
+    assert_eq!(key(KeyCode::Home, none), (Ask::None, 0, false));
+    assert_eq!(key(KeyCode::Down, none), (Ask::None, 1, false));
+    // What is typed is for the main area, but no shortcut is.
+    assert_eq!(key(KeyCode::Char('é'), none).0, Ask::Type('é'));
+    assert_eq!(key(KeyCode::Char('c'), KeyModifiers::CONTROL).0, Ask::None);
+    assert_eq!(key(KeyCode::Char('m'), KeyModifiers::ALT).0, Ask::None);
+    assert_eq!(key(KeyCode::Enter, none).0, Ask::Main);
+    assert_eq!(key(KeyCode::Esc, none), (Ask::Main, 1, false));
+    assert!(key(KeyCode::End, none).2);
+    let mut release = KeyEvent::new(KeyCode::Enter, none);
+    release.kind = KeyEventKind::Release;
+    assert_eq!(a.key(release), Ask::None);
 }

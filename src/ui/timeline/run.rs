@@ -1,14 +1,14 @@
 //! The loop of the pane.
 
 use super::App;
-use super::input::{key, to_main};
+use super::input::Ask;
 use super::reader::Reader;
 use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::nitty::NittyId;
 use crate::store::selected::selected_path;
 use anyhow::Result;
-use ratatui::crossterm::event::{self, Event, KeyEventKind, MouseButton, MouseEventKind};
+use ratatui::crossterm::event::{self, Event, MouseButton, MouseEventKind};
 use ratatui::crossterm::execute;
 use std::time::{Duration, Instant};
 
@@ -65,7 +65,11 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             wait = Duration::ZERO;
             // tmux may refuse, for a pane that just went away.
             match event::read()? {
-                Event::Key(k) if k.kind != KeyEventKind::Release => drop(key(ctx, &mut app, k)),
+                Event::Key(k) => match app.key(k) {
+                    Ask::None => {}
+                    Ask::Main => drop(to_main(ctx, |_| Ok(()))),
+                    Ask::Type(c) => drop(to_main(ctx, |main| ctx.tmux.literal(main, &c.to_string()))),
+                },
                 Event::Paste(s) => drop(to_main(ctx, |main| ctx.tmux.paste(main, &s))),
                 Event::Mouse(m) => match m.kind {
                     MouseEventKind::ScrollUp => app.scroll(-(WHEEL as isize)),
@@ -89,4 +93,13 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
     }
+}
+
+/// Gives the keyboard to the main area, then `then` with its pane.
+fn to_main(ctx: &Ctx, then: impl Fn(&str) -> Result<()>) -> Result<()> {
+    if let Some(ws) = ctx.tmux.workspace()? {
+        ctx.tmux.select(&ws.main)?;
+        then(&ws.main)?;
+    }
+    Ok(())
 }

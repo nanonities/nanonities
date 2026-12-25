@@ -2,10 +2,18 @@
 
 use super::layout::Kind;
 use super::{App, CROSS_WIDTH};
-use crate::app::ctx::Ctx;
 use crate::domain::nitty::NittyId;
-use anyhow::Result;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+/// What a key asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ask {
+    None,
+    /// The keyboard goes to the main area.
+    Main,
+    /// The same, and this is typed there.
+    Type(char),
+}
 
 impl App {
     /// The chat whose heading's `✕` is there.
@@ -115,32 +123,24 @@ impl App {
         self.top = top.min(self.end());
         self.follow = self.top == self.end();
     }
-}
 
-/// What a key does here: scrolls, or goes to the main area.
-pub(super) fn key(ctx: &Ctx, app: &mut App, k: KeyEvent) -> Result<()> {
-    let page = app.height.saturating_sub(2) as isize;
-    match k.code {
-        KeyCode::Up => app.scroll(-1),
-        KeyCode::Down => app.scroll(1),
-        KeyCode::PageUp => app.scroll(-page),
-        KeyCode::PageDown => app.scroll(page),
-        KeyCode::Home => app.scroll(isize::MIN + 1),
-        KeyCode::End => app.follow = true,
-        KeyCode::Esc | KeyCode::Enter => to_main(ctx, |_| Ok(()))?,
-        KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
-            to_main(ctx, |main| ctx.tmux.literal(main, &c.to_string()))?;
+    /// Scrolls, or goes to the main area.
+    pub(super) fn key(&mut self, k: KeyEvent) -> Ask {
+        let page = self.height.saturating_sub(2) as isize;
+        match k.code {
+            _ if k.kind == KeyEventKind::Release => {}
+            KeyCode::Up => self.scroll(-1),
+            KeyCode::Down => self.scroll(1),
+            KeyCode::PageUp => self.scroll(-page),
+            KeyCode::PageDown => self.scroll(page),
+            KeyCode::Home => self.scroll(isize::MIN + 1),
+            KeyCode::End => self.follow = true,
+            KeyCode::Esc | KeyCode::Enter => return Ask::Main,
+            KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+                return Ask::Type(c);
+            }
+            _ => {}
         }
-        _ => {}
+        Ask::None
     }
-    Ok(())
-}
-
-/// Gives the keyboard to the main area, then `then` with its pane.
-pub(super) fn to_main(ctx: &Ctx, then: impl Fn(&str) -> Result<()>) -> Result<()> {
-    if let Some(ws) = ctx.tmux.workspace()? {
-        ctx.tmux.select(&ws.main)?;
-        then(&ws.main)?;
-    }
-    Ok(())
 }
