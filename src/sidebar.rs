@@ -13,7 +13,6 @@
 use crate::activity::{Parts, Reading, Sampler, Watched};
 use crate::drive::{Call, Job};
 use crate::headless::{self, CONFIRM, Told};
-use crate::map::wide;
 use crate::nitty::{ASKING, Nitty, RETURN, State, WAITING};
 use crate::prompt;
 use crate::run::{self, Ctx};
@@ -1569,6 +1568,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::map::wide;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;

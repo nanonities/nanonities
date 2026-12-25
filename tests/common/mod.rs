@@ -173,6 +173,12 @@ while IFS= read -r line; do
       case "$line" in *'"behavior":"allow"'*) reply "made it" ;; *) reply "did not" ;; esac ;;
     "Hand this nitty off:"*) echo "handoff of $N8S_NITTY" > "${N8S_RETURN%return.md}handoff.md"; reply "handed off" ;;
     "fill the context") tokens=190000; reply "full" ;;
+    *"run the tests")
+      say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"T1","name":"Bash","input":{"command":"cargo test","description":"cargo test"}}]}}'
+      timeout 5 sh -c 'while :; do :; done'
+      sleep 7
+      say '{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"T1","type":"tool_result","content":"ok"}]}}'
+      reply "all green" ;;
     "yes, build") printf -- '- Decided: x\n\n## Next\n\nBuild the thing\n' > "$N8S_RETURN"; reply "it builds" ;;
     *) reply "you said $text" ;;
   esac
