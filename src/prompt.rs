@@ -1,7 +1,8 @@
 //! A chat's prompt: what the user wrote to start it, and how it wraps.
 //! Also the file where the sidebar writes the selected chat's id.
 
-use crate::nitty::{Nitty, Store};
+use crate::nitty::Nitty;
+use crate::store::Store;
 use anyhow::Result;
 use std::fs;
 use std::path::PathBuf;

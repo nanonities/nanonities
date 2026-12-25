@@ -15,9 +15,10 @@ pub use crate::drive::driven;
 use crate::drive::{self, INBOX, LIVE, Live, Request};
 use crate::flow::Flows;
 use crate::harness::Harness;
-use crate::nitty::{Nitty, State, Store, WAITING};
+use crate::nitty::{Nitty, State, WAITING};
 use crate::run::{self, Ctx, Opened};
 use crate::shift;
+use crate::store::Store;
 use crate::thread::{self, Entry};
 use crate::tmux::{BUILD, ID, Pane, ROLE, STATE, Workspace, build_of};
 use anyhow::{Context, Result, bail};
@@ -96,7 +97,7 @@ pub fn begin(store: &Store) -> Result<()> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis());
-    crate::nitty::replace(&store.dir().join(START), &format!("{now}\n"))
+    crate::store::replace(&store.dir().join(START), &format!("{now}\n"))
 }
 
 pub fn set_target(store: &Store, t: Target) -> Result<()> {

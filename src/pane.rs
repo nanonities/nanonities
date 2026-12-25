@@ -186,7 +186,7 @@ fn keep_on_signals() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nitty::Store;
+    use crate::store::Store;
 
     #[test]
     fn a_card_shows_the_seed_or_the_return() {

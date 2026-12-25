@@ -8,8 +8,9 @@
 
 use crate::config::Layer;
 use crate::create;
-use crate::nitty::{Nitty, RETURN, State, Store, WAITING};
+use crate::nitty::{Nitty, RETURN, State, WAITING};
 use crate::run::{self, Ctx};
+use crate::store::Store;
 use crate::text::section;
 use crate::thread;
 use anyhow::{Context, Result};
@@ -61,7 +62,7 @@ pub fn start_build(ctx: &Ctx, id: u32) -> Result<u32> {
     let n = ctx.store.get(id)?;
     let ret = n.read_return()?.unwrap_or_default();
     let (settled, task) = next(&ret).with_context(|| format!("nitty {id}: no `Next` in its return"))?;
-    let (kind, task) = crate::kind::of_task(&ctx.store.root, task);
+    let (kind, task) = crate::store::of_task(&ctx.store.root, task);
     let seed = format!(
         "The user said yes to building what nitty {id} \"{}\" settled. Its return:\n\n{settled}\n\n{}\n\n{task}",
         n.meta.title,

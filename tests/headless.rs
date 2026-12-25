@@ -5,8 +5,13 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
+use nanonities::approve;
+use nanonities::drive;
+use nanonities::headless;
 use nanonities::nitty::{State, WAITING};
-use nanonities::{approve, drive, headless, run, shift, thread};
+use nanonities::run;
+use nanonities::shift;
+use nanonities::thread;
 use std::fs;
 
 fn main_pane(env: &Env) -> String {
@@ -402,7 +407,7 @@ fn chats_run_headless_under_one_input() {
     headless::send(ctx, asking, "make a file").unwrap();
     wait_for("the question", || headless::asks(&store.get(asking).unwrap()));
     run::show(ctx, 3, true).unwrap();
-    let limits = nanonities::idle::Limits {
+    let limits = nanonities::config::IdleLimits {
         after: 60.0,
         cap: 0,
         quiet: 0.0,
@@ -599,7 +604,7 @@ fn chats_run_headless_under_one_input() {
     // The switch off again: the workspace as it was.
     fs::write(&config, text.replace("headless = true", "headless = false")).unwrap();
     let ctx = nanonities::run::Ctx::with(
-        nanonities::nitty::Store {
+        nanonities::store::Store {
             root: store.root.clone(),
         },
         nanonities::tmux::Tmux {

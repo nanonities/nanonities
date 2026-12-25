@@ -6,10 +6,12 @@
 //! session, it shows a card with a prompt (see `pane.rs`).
 
 use crate::config::{self, CONFIG_ENV, Layer, Settings};
+use crate::config_file;
 use crate::create;
 use crate::harness::{self, Harness, Launch, Spec};
-use crate::nitty::{ASKING, Nitty, RESUMED, RETURN, State, Store, WAITING};
+use crate::nitty::{ASKING, Nitty, RESUMED, RETURN, State, WAITING};
 use crate::shift;
+use crate::store::Store;
 use crate::tmux::{self, ID, ROLE, STATE, Tmux, Workspace};
 use anyhow::{Result, bail};
 use std::fs;
@@ -38,7 +40,7 @@ impl Ctx {
             .to_str()
             .and_then(|e| e.strip_suffix(" (deleted)"))
             .map_or(exe.clone(), PathBuf::from);
-        Ctx::with(store, tmux, config::global_path(), exe)
+        Ctx::with(store, tmux, config_file::global_path(), exe)
     }
 
     pub fn with(store: Store, tmux: Tmux, global_path: Option<PathBuf>, exe: PathBuf) -> Result<Ctx> {

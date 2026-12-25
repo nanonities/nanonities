@@ -4,8 +4,12 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
+use nanonities::drive;
+use nanonities::headless;
 use nanonities::nitty::{State, WAITING};
-use nanonities::{drive, headless, run, shift, thread};
+use nanonities::run;
+use nanonities::shift;
+use nanonities::thread;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -130,7 +134,7 @@ fn pi_chats_run_headless_too() {
     )
     .unwrap();
     let ctx = run::Ctx::with(
-        nanonities::nitty::Store {
+        nanonities::store::Store {
             root: env.ctx.store.root.clone(),
         },
         nanonities::tmux::Tmux {
@@ -279,7 +283,7 @@ fn pi_chats_run_headless_too() {
 
     // Left idle, its process ends; the next line resumes it.
     assert!(!file(1, shift::PASS).exists());
-    let limits = nanonities::idle::Limits {
+    let limits = nanonities::config::IdleLimits {
         after: 60.0,
         cap: 0,
         quiet: 0.0,

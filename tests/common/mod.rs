@@ -6,8 +6,9 @@
 
 mod environment;
 
-use nanonities::nitty::{RETURN, Store};
+use nanonities::nitty::RETURN;
 use nanonities::run::Ctx;
+use nanonities::store::Store;
 use nanonities::tmux::{Socket, Tmux, session_name};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

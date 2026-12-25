@@ -11,9 +11,10 @@
 
 use crate::config::{Layer, Settings};
 use crate::create;
-use crate::nitty::{NITTY, Nitty, State, Store, WAITING};
+use crate::nitty::{NITTY, Nitty, State, WAITING};
 use crate::run::{self, Ctx};
 use crate::shift::{HANDOFF, HANDOFF_WAIT, SHIFT};
+use crate::store::Store;
 use crate::usage::Usage;
 use anyhow::{Context, Result};
 use serde_json::{Value, json};

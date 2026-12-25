@@ -3,11 +3,13 @@ use clap::{Parser, Subcommand};
 use nanonities::classify::Verdict;
 use nanonities::config::Layer;
 use nanonities::create;
-use nanonities::nitty::{RETURN, State, Store};
+use nanonities::nitty::{RETURN, State};
+use nanonities::pane;
 use nanonities::run::{self, Closed, Ctx, Opened};
 use nanonities::shift;
+use nanonities::sidebar;
+use nanonities::store::Store;
 use nanonities::topics::Id;
-use nanonities::{pane, sidebar};
 
 /// A tree of short LLM agent sessions: one subject per session. Alone, opens
 /// the project's workspace, and creates `.nanonities/` on first run.

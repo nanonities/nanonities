@@ -38,7 +38,7 @@ pub fn instructions(kind: &str, feedback: bool) -> &'static str {
     }
 }
 
-fn file(kind: &str) -> PathBuf {
+pub(crate) fn file(kind: &str) -> PathBuf {
     Path::new(DIR).join(format!("{kind}.md"))
 }
 
@@ -52,38 +52,8 @@ pub fn files(kind: &str) -> Vec<PathBuf> {
 }
 
 /// Only plain names: a kind becomes a path.
-fn is_plain(name: &str) -> bool {
+pub(crate) fn is_plain(name: &str) -> bool {
     !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-}
-
-/// The kind a line `Kind: <name>` of a task asks for, and the task without
-/// that line. Without one, or when the project has no such kind, `task`.
-pub fn of_task(root: &Path, task: &str) -> (String, String) {
-    let mut asked = None;
-    let mut fenced = false;
-    let mut rest = Vec::new();
-    for line in task.lines() {
-        fenced ^= line.trim_start().starts_with("```");
-        if asked.is_none() && !fenced {
-            asked = named(line);
-            if asked.is_some() {
-                continue;
-            }
-        }
-        rest.push(line);
-    }
-    let known = |k: &&str| *k == TALK || root.join(file(k)).is_file();
-    (
-        asked.filter(known).unwrap_or(TASK).to_string(),
-        rest.join("\n").trim().to_string(),
-    )
-}
-
-/// The name in a line `Kind: <name>`, which may be marked up.
-fn named(line: &str) -> Option<&str> {
-    let line = line.trim_start_matches(['-', '*', '`', ' ']);
-    let name = line.strip_prefix("Kind:")?.trim_matches(['*', '`', ' ', '.']);
-    is_plain(name).then_some(name)
 }
 
 /// A Markdown file's headings, each with its line number.
@@ -103,30 +73,6 @@ pub fn headings(text: &str) -> Vec<(usize, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
-
-    #[test]
-    fn a_task_names_its_kind_or_is_a_task() {
-        let dir = tempfile::tempdir().unwrap();
-        let kinds = dir.path().join(DIR);
-        fs::create_dir_all(&kinds).unwrap();
-        fs::write(kinds.join("docs.md"), "x").unwrap();
-        fs::write(dir.path().join("nanonities/out.md"), "x").unwrap();
-        let of = |t: &str| of_task(dir.path(), t);
-        let is = |k: &str, t: &str| (k.to_string(), t.to_string());
-        assert_eq!(of("Build x\n\nAll."), is(TASK, "Build x\n\nAll."));
-        assert_eq!(of("Build x\nKind: docs\n\nAll."), is("docs", "Build x\n\nAll."));
-        assert_eq!(of("- **Kind:** `docs`\nBuild x"), is("docs", "Build x"));
-        assert_eq!(of("Build x\nKind: talk"), is(TALK, "Build x"));
-        assert_eq!(of("Build x\nKind: other"), is(TASK, "Build x"), "no such file");
-        // Not a plain name: no kind, and the line is part of the task.
-        assert_eq!(of("Build x\nKind: ../out"), is(TASK, "Build x\nKind: ../out"));
-        assert_eq!(of("Build x\nKind: docs or so"), is(TASK, "Build x\nKind: docs or so"));
-        assert_eq!(
-            of("Build x\n```\nKind: docs\n```"),
-            is(TASK, "Build x\n```\nKind: docs\n```")
-        );
-    }
 
     #[test]
     fn a_kind_selects_the_instructions_and_the_files() {

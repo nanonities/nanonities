@@ -9,7 +9,8 @@ use common::{Env, args, lines, wait_for};
 use nanonities::config::Layer;
 use nanonities::create;
 use nanonities::nitty::{ASKING, RETURN, WAITING, WROTE};
-use nanonities::{run, shift};
+use nanonities::run;
+use nanonities::shift;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -477,7 +478,7 @@ fn over_budget_a_doubtful_line_is_a_new_subject() {
         .unwrap();
     let doubtful = "how do I recover a deleted file in git";
     let context = "Rust parser error recovery\nhow does the parser recover from a missing semicolon";
-    let score = nanonities::classify::score(doubtful, context).unwrap();
+    let score = nanonities::embedding::score(doubtful, context).unwrap();
     assert!(score > 0.37 && score < 0.53, "{score}");
     let reply = "It skips to the next statement.\n\nShould I remove the old worktrees and commit the channel file?";
     let under = transcript_of_1(&env, reply, 1000);

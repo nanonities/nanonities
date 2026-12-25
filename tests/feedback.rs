@@ -4,9 +4,12 @@
 mod common;
 
 use common::{Server, setup, wait_for};
+use nanonities::feedback;
+use nanonities::headless;
+use nanonities::kind;
 use nanonities::nitty::WAITING;
 use nanonities::run::{self, Ctx};
-use nanonities::{feedback, headless, kind, tmux};
+use nanonities::tmux;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
@@ -154,7 +157,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     assert_eq!(feedback::offered(&env.ctx).unwrap(), None);
     run::close(&env.ctx, id, true).unwrap();
     let ctx = Ctx::with(
-        nanonities::nitty::Store {
+        nanonities::store::Store {
             root: store.root.clone(),
         },
         tmux::Tmux {

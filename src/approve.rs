@@ -12,7 +12,7 @@
 //!   doubt is a yes, also for what is not understood.
 
 use crate::drive::Ask;
-use crate::nitty::Store;
+use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

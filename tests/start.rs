@@ -4,8 +4,12 @@
 mod common;
 
 use common::{Env, Server, wait_for};
-use nanonities::nitty::{Store, WAITING};
-use nanonities::{headless, prompt, run, tmux};
+use nanonities::headless;
+use nanonities::nitty::WAITING;
+use nanonities::prompt;
+use nanonities::run;
+use nanonities::store::Store;
+use nanonities::tmux;
 use std::fs;
 use std::process::Command;
 

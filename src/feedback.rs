@@ -4,8 +4,9 @@
 //! n8s sends exactly that after the user's yes. The agent never sends.
 
 use crate::config::Layer;
-use crate::nitty::{Store, WAITING};
+use crate::nitty::WAITING;
 use crate::run::Ctx;
+use crate::store::Store;
 use crate::text::whole;
 use anyhow::{Context, Result, bail, ensure};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -58,9 +59,9 @@ fn enable(path: &Path) -> Result<()> {
     } else {
         String::new()
     };
-    let new = crate::mode::set_key(&text, KEY, "true", |l| l.contributions = Some(true))
+    let new = crate::config_file::set_key(&text, KEY, "true", |l| l.contributions = Some(true))
         .with_context(|| format!("in {}", path.display()))?;
-    crate::mode::write_config(path, &new)
+    crate::config_file::write_config(path, &new)
 }
 
 /// What follows `/feedback`, if the line is that command.

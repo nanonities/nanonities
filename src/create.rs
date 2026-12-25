@@ -1,7 +1,8 @@
 //! A new chat that comes out of another one, and the first message of a
 //! chat's session.
 
-use crate::nitty::*;
+use crate::nitty::{AGENTS, Nitty, RETURN, State};
+use crate::store::Store;
 use anyhow::{Context, Result, bail};
 use std::fs;
 
@@ -115,6 +116,7 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nitty::without_header;
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();

@@ -25,14 +25,16 @@
 
 use crate::approve;
 use crate::compose::{self, Action, Editor};
+use crate::config;
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
 use crate::flow::Flows;
 use crate::headless::{self, CONFIRM, Sent, Target, Told};
 use crate::map::{self, Map};
 use crate::mode;
-use crate::nitty::{ASKING, Nitty, State, Store, WAITING};
+use crate::nitty::{ASKING, Nitty, State, WAITING};
 use crate::run::{self, Ctx};
 use crate::shift::WAIT;
+use crate::store::Store;
 use crate::text::{columns, visible, whole, wrap};
 use crate::thread::Entry;
 use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
@@ -1436,7 +1438,7 @@ impl Home {
         let mode = mode::name(self.mode.as_deref());
         let mode = Line::from(vec![
             Span::raw(" "),
-            if mode == mode::AUTO {
+            if mode == config::AUTO {
                 mode.to_string().yellow()
             } else {
                 mode.to_string().cyan()

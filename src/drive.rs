@@ -14,8 +14,8 @@
 //! a lasting approval covers it (`approve.rs`).
 
 use crate::approve::Approvals;
+use crate::config;
 use crate::harness::Harness;
-use crate::mode;
 use crate::nitty::{Nitty, RESUMED, WAITING};
 use crate::run::Ctx;
 use crate::thread::Entry;
@@ -528,7 +528,7 @@ impl Session {
                 return self.sweep();
             }
             // Never out of n8s's sight: without the hook, pushes would run unasked.
-            Request::Mode(m) if self.live.gated || m == mode::OFF => return self.driver.mode(&m),
+            Request::Mode(m) if self.live.gated || m == config::OFF => return self.driver.mode(&m),
             Request::Mode(_) | Request::Interrupt | Request::Stop => {}
         }
         Vec::new()
@@ -648,7 +648,7 @@ pub fn run(ctx: &Ctx, id: u32, mut argv: Vec<String>) -> Result<()> {
         let mode = ctx
             .launch_settings()?
             .permission_mode
-            .filter(|m| s.live.gated || m != mode::AUTO);
+            .filter(|m| s.live.gated || m != config::AUTO);
         crate::drive_claude::set_mode(&mut argv, mode.as_deref());
     }
     println!("chat {id} runs headless: its conversation is in the timeline.");
@@ -744,7 +744,7 @@ fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nitty::Store;
+    use crate::store::Store;
 
     /// Says what it is told, one event per line: `ready`, `said x`, `end`.
     #[derive(Default)]
@@ -903,13 +903,13 @@ mod tests {
     fn only_a_gated_session_goes_into_auto_mode() {
         let mut s = session();
         let mode = |m: &str| Request::Mode(m.into());
-        assert!(s.request(mode(mode::AUTO)).is_empty());
-        assert_eq!(s.request(mode(mode::OFF)), ["MODE default"], "off is always safe");
+        assert!(s.request(mode(config::AUTO)).is_empty());
+        assert_eq!(s.request(mode(config::OFF)), ["MODE default"], "off is always safe");
         s.live.gated = true;
-        assert_eq!(s.request(mode(mode::AUTO)), ["MODE auto"]);
+        assert_eq!(s.request(mode(config::AUTO)), ["MODE auto"]);
         s.read("began");
         assert_eq!(
-            s.request(mode(mode::OFF)),
+            s.request(mode(config::OFF)),
             ["MODE default"],
             "in the middle of a turn too"
         );

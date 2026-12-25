@@ -7,7 +7,7 @@
 //! The harness gets a SIGTERM, on which claude and pi restore the terminal
 //! and exit. One that ignores it is left alone.
 
-use crate::config::IdleCfg;
+use crate::config::IdleLimits;
 use crate::drive::{self, Live, Request, driven};
 use crate::nitty::{State, WAITING};
 use crate::run::Ctx;
@@ -22,24 +22,6 @@ use std::time::{Duration, Instant};
 const EVERY: Duration = Duration::from_secs(2);
 /// Reading a process's memory takes 1 to 2 ms.
 const MEMORY_EVERY: Duration = Duration::from_secs(10);
-
-/// `[idle]` with its defaults applied, in seconds.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Limits {
-    pub after: f64,
-    pub cap: usize,
-    pub quiet: f64,
-}
-
-impl From<&IdleCfg> for Limits {
-    fn from(c: &IdleCfg) -> Limits {
-        Limits {
-            after: c.after.unwrap_or(IdleCfg::AFTER) * 60.0,
-            cap: c.cap.unwrap_or(IdleCfg::CAP),
-            quiet: c.quiet.unwrap_or(IdleCfg::QUIET) * 60.0,
-        }
-    }
-}
 
 /// What the sidebar remembers between two looks.
 #[derive(Default)]
@@ -59,7 +41,7 @@ impl Idle {
         ctx: &Ctx,
         rows: &[Item],
         moving: &BTreeSet<u32>,
-        limits: Limits,
+        limits: IdleLimits,
         now: u64,
     ) -> Result<Vec<u32>> {
         let live: Vec<&Item> = rows.iter().filter(|r| r.run == Run::Running).collect();
@@ -123,7 +105,7 @@ impl Idle {
 }
 
 /// Whether a chat idle for `secs` ends, with `live` processes left.
-fn due(secs: u64, live: usize, l: Limits) -> bool {
+fn due(secs: u64, live: usize, l: IdleLimits) -> bool {
     let secs = secs as f64;
     (l.after > 0.0 && secs >= l.after) || (l.cap > 0 && live > l.cap && secs >= l.quiet)
 }
@@ -340,7 +322,7 @@ fn pss(pid: u32) -> u64 {
 mod tests {
     use super::*;
 
-    const L: Limits = Limits {
+    const L: IdleLimits = IdleLimits {
         after: 3600.0,
         cap: 2,
         quiet: 300.0,
@@ -365,7 +347,7 @@ mod tests {
             !due(
                 9999,
                 9,
-                Limits {
+                IdleLimits {
                     after: 0.0,
                     cap: 0,
                     ..L
@@ -373,8 +355,8 @@ mod tests {
             ),
             "0 turns each off"
         );
-        assert!(!due(9999, 1, Limits { after: 0.0, ..L }));
-        assert!(!due(400, 9, Limits { cap: 0, ..L }));
+        assert!(!due(9999, 1, IdleLimits { after: 0.0, ..L }));
+        assert!(!due(400, 9, IdleLimits { cap: 0, ..L }));
     }
 
     #[test]

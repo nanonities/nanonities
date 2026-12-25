@@ -21,7 +21,8 @@
 //! a shell command, which no hook describes, or by a subagent, which the
 //! session itself has not seen.
 
-use crate::nitty::{AGENTS, Nitty, Store};
+use crate::nitty::{AGENTS, Nitty};
+use crate::store::{Store, lock};
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
@@ -79,15 +80,6 @@ fn load(n: &Nitty) -> Option<Seen> {
 fn store_seen(n: &Nitty, seen: &Seen) -> Result<()> {
     let path = n.file(SEEN);
     fs::write(&path, serde_json::to_string(seen)?).with_context(|| format!("writing {}", path.display()))
-}
-
-/// Held while the seen text or the queued notes are read and changed: hooks
-/// of the same session may run at the same time.
-pub(crate) fn lock(n: &Nitty) -> Result<fs::File> {
-    let path = n.file("seen.lock");
-    let f = fs::File::create(&path).with_context(|| format!("writing {}", path.display()))?;
-    f.lock()?;
-    Ok(f)
 }
 
 /// Records what the session sees now: at its start, when the files are

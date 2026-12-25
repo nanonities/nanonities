@@ -20,10 +20,11 @@
 
 use crate::flow::Flows;
 use crate::harness::{CLOSING_PREFIX, HANDOFF_PREFIX};
-use crate::nitty::{Nitty, State, Store, WAITING, without_header};
+use crate::nitty::{Nitty, State, WAITING, without_header};
 use crate::prompt::{prompt_of, selected_path};
 use crate::run::{self, Ctx};
 use crate::sidebar::{midturn, urgency};
+use crate::store::Store;
 use crate::text::{cut, wrap};
 use crate::thread::{self, Entry};
 use crate::topics::Topics;

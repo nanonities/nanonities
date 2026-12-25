@@ -4,7 +4,7 @@
 //! message passes the same hook, so a closed chat gets its notes then.
 
 use crate::nitty::Nitty;
-use crate::notice;
+use crate::store;
 use anyhow::{Context, Result};
 use std::fs;
 use std::io::Write;
@@ -18,7 +18,7 @@ pub const MARK: &str = "[n8s note]";
 pub fn queue(n: &Nitty, text: &str) -> Result<()> {
     let text = text.trim();
     anyhow::ensure!(!text.is_empty(), "the note is empty");
-    let _lock = notice::lock(n)?;
+    let _lock = store::lock(n)?;
     let path = n.file(NOTES);
     let mut f = fs::OpenOptions::new()
         .create(true)
@@ -37,7 +37,7 @@ pub fn take(n: &Nitty) -> Result<Option<String>> {
     if !path.exists() {
         return Ok(None);
     }
-    let _lock = notice::lock(n)?;
+    let _lock = store::lock(n)?;
     let text = match fs::read_to_string(&path) {
         Ok(t) => t,
         // Another line took them.
@@ -56,7 +56,8 @@ pub fn take(n: &Nitty) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nitty::Store;
+    use crate::notice;
+    use crate::store::Store;
 
     #[test]
     fn notes_keep_their_order_and_are_given_once() {

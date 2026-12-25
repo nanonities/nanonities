@@ -8,7 +8,8 @@
 //! with the paths of their conversations, written as Markdown when it is
 //! created. No model is called.
 
-use crate::nitty::{Nitty, Store, replace};
+use crate::nitty::Nitty;
+use crate::store::{Store, replace};
 use crate::text::cut;
 use crate::thread::{self, Entry};
 use crate::timeline::{Turn, turns};

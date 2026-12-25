@@ -7,7 +7,8 @@
 //! session, tool calls folded to one line. Esc or `←` folds it back. One
 //! thread is open at a time. Nothing is sent to any session yet.
 
-use crate::nitty::{Nitty, State, Store};
+use crate::nitty::{Nitty, State};
+use crate::store::Store;
 use crate::thread::{self, Entry};
 use crate::topics::Topics;
 use anyhow::Result;

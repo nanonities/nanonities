@@ -6,17 +6,14 @@
 //! into it only when it was started with the hook that still has `git push`,
 //! `sudo` and `rm -r` outside the project asked (`drive::Live::gated`).
 
-use crate::config::Layer;
+use crate::config::{AUTO, OFF};
+use crate::config_file::{set_key, write_config};
 use crate::drive::{self, Live, Request};
 use crate::nitty::State;
 use crate::run::Ctx;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use std::fs;
-use std::path::Path;
 
-pub const AUTO: &str = "auto";
-/// Written, not left out: it also wins over a global `auto`.
-pub const OFF: &str = "default";
 const KEY: &str = "permission_mode";
 
 /// The mode in one word. Unset is taken as claude's usual default.
@@ -34,60 +31,6 @@ pub fn edit(text: &str, mode: &str) -> Result<String> {
     })
 }
 
-/// The configuration `text` with `key` at `new`, as TOML writes it; `change`
-/// does the same to the parsed one. Nothing else in the text changes, its
-/// comments included; what cannot be changed that way is an error.
-pub(crate) fn set_key(text: &str, key: &str, new: &str, change: impl FnOnce(&mut Layer)) -> Result<String> {
-    let mut lines: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
-    let trimmed = |l: &String| l.trim_start().to_string();
-    // The key belongs to no table: it stands before the first one.
-    let top = lines
-        .iter()
-        .position(|l| trimmed(l).starts_with('['))
-        .unwrap_or(lines.len());
-    let value = |l: &str| {
-        Some(
-            l.trim_start()
-                .strip_prefix(key)?
-                .trim_start()
-                .strip_prefix('=')?
-                .trim_start()
-                .to_string(),
-        )
-    };
-    if let Some((line, old)) = lines[..top].iter_mut().find_map(|l| value(l).map(|v| (l, v))) {
-        let end = match old.chars().next().filter(|c| matches!(c, '"' | '\'')) {
-            Some(quote) => {
-                old[1..]
-                    .find(quote)
-                    .with_context(|| format!("{key} is not on one line"))?
-                    + 2
-            }
-            None => old.find(|c: char| c.is_whitespace() || c == '#').unwrap_or(old.len()),
-        };
-        let before = line.len() - old.len();
-        line.replace_range(before..before + end, new);
-    } else {
-        // After the last key, so that a comment above a table stays with it.
-        let at = lines[..top]
-            .iter()
-            .rposition(|l| !trimmed(l).is_empty() && !trimmed(l).starts_with('#'))
-            .map_or(top, |i| i + 1);
-        if let Some(l) = at.checked_sub(1).map(|i| &mut lines[i]).filter(|l| !l.ends_with('\n')) {
-            l.push('\n');
-        }
-        lines.insert(at, format!("{key} = {new}\n"));
-    }
-    let out = lines.concat();
-    let mut want: Layer = toml::from_str(text)?;
-    change(&mut want);
-    ensure!(
-        toml::from_str::<Layer>(&out).is_ok_and(|l| l == want),
-        "{key} could not be changed in the configuration; edit it by hand"
-    );
-    Ok(out)
-}
-
 fn save(ctx: &Ctx, mode: &str) -> Result<()> {
     let path = ctx.store.config_path();
     let text = if path.exists() {
@@ -97,18 +40,6 @@ fn save(ctx: &Ctx, mode: &str) -> Result<()> {
     };
     let new = edit(&text, mode).with_context(|| format!("in {}", path.display()))?;
     write_config(&path, &new)
-}
-
-/// Whole or not at all: other processes read it at any time.
-pub(crate) fn write_config(path: &Path, text: &str) -> Result<()> {
-    // Followed, or a link would be replaced by a file.
-    let path = path.canonicalize().unwrap_or(path.to_path_buf());
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let tmp = path.with_extension("toml.new");
-    fs::write(&tmp, text)?;
-    fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
 }
 
 /// Turns auto mode on, or off when it is on, and tells the running chats.
@@ -162,7 +93,7 @@ fn says(on: bool, later: &[u32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::resolve;
+    use crate::config::{Layer, resolve};
 
     #[test]
     fn only_the_value_changes_and_comments_stay() {

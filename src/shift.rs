@@ -21,10 +21,12 @@
 use crate::classify::{self, Verdict};
 use crate::config::ShiftCfg;
 use crate::create;
-use crate::nitty::{AGENTS, ASKING, NITTY, Nitty, Store, WAITING, without_header};
+use crate::embedding;
+use crate::nitty::{AGENTS, ASKING, NITTY, Nitty, WAITING, without_header};
 use crate::notice;
 use crate::run::{self, Ctx};
 use crate::split::{self, Plan};
+use crate::store::Store;
 use crate::text::{self, title_of};
 use anyhow::{Context, Result};
 use std::fs;
@@ -153,7 +155,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
     let score = if answer || text::words(message) < cfg.min_words() || context.trim().is_empty() {
         None
     } else {
-        classify::score(message, &context).ok()
+        embedding::score(message, &context).ok()
     };
     let over = over_budget(ctx, &n, settings.budget_cut);
     let mut v = if answer {
@@ -162,7 +164,7 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
         classify::verdict(message, &context, score, over, &cfg)
     };
     if v == Verdict::Shift
-        && classify::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
+        && embedding::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
     {
         v = Verdict::Same;
     }
@@ -200,10 +202,10 @@ fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Resu
     for t in &texts {
         stays.push(
             classify::is_closing(t)
-                || classify::score(t, context)? >= below.min(cfg.same_above())
-                || classify::reply_score(t, reply, cfg.min_words())? >= cfg.answer_above(),
+                || embedding::score(t, context)? >= below.min(cfg.same_above())
+                || embedding::reply_score(t, reply, cfg.min_words())? >= cfg.answer_above(),
         );
-        alike.push(classify::scores(t, &texts)?);
+        alike.push(embedding::scores(t, &texts)?);
     }
     Ok(Some(split::plan(&stays, |i, j| alike[i][j] >= below)))
 }
@@ -722,7 +724,7 @@ fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
         .collect();
     let alike = texts
         .iter()
-        .map(|t| classify::scores(t, &texts))
+        .map(|t| embedding::scores(t, &texts))
         .collect::<Result<Vec<_>>>()?;
     let plan = split::plan(&vec![false; texts.len()], |i, j| alike[i][j] >= s.split_below);
     Ok((plan.new.len() > 1).then_some(plan))
@@ -749,7 +751,7 @@ pub fn new_prompt(ctx: &Ctx, text: &str, harness: Option<String>, kept: impl FnO
 /// Holds a new prompt for [`WAIT`], then opens a chat for each of its subjects.
 pub fn offer_new(store: &Store, text: &str, harness: Option<&str>, plan: &Plan) -> Result<()> {
     let held = format!("{} {} {plan}\n{text}", now_ms(), harness.unwrap_or("-"));
-    crate::nitty::replace(&store.dir().join(NEW_SPLIT), &held)
+    crate::store::replace(&store.dir().join(NEW_SPLIT), &held)
 }
 
 /// Whether a new prompt waits to be split.
@@ -873,7 +875,7 @@ pub fn placement(ctx: &Ctx, n: &crate::nitty::Nitty, message: &str) -> Option<u3
     let above = ctx
         .launch_settings()
         .map_or(crate::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
-    match classify::scores(message, &texts) {
+    match embedding::scores(message, &texts) {
         Ok(scores) => {
             let scored: Vec<(u32, f32)> = all.iter().map(|a| a.id).zip(scores).collect();
             classify::place(&scored, above)
