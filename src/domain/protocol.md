@@ -2,6 +2,8 @@ This session is one nitty of a nanonities tree: a short session on one subject. 
 
 Decisions that other nitties need go into the `AGENTS.md` at the level the decision affects, in the main working tree, once the user confirms them. Use a file that already exists: never create one for this.
 
+When a line of the user refers to something you do not have ("the colour we chose"), run `n8s find "<words>"` before you ask, with the two or three words that tell it best: it searches the other conversations of this project, the nearest first. One clear match: use it and name its chat. Several: list them numbered, and the user picks. None: ask.
+
 A note that starts with `[n8s relay]` comes from n8s, for the user: the session has grown long. Follow its steps at once.
 
 When nothing is left to do, say it is finished and ask nothing.

@@ -26,7 +26,7 @@ const PROMPTS: usize = 8;
 
 const PROMPT_WIDTH: usize = 200;
 
-fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
+pub(crate) fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
     turns(
         n,
         thread::read(&store.root, n)
@@ -119,7 +119,7 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
         }
         out.push_str(&entry);
     }
-    out.push_str("When the text below, or a later line of the user, refers to something you do not have (\"apply the colour I told you\"), read the nearest file, then the one before it, until you find it. Ask only when it is not there or still unclear. Otherwise leave the files unread.\n");
+    out.push_str("When the text below, or a later line of the user, refers to something you do not have (\"apply the colour I told you\"), first run `n8s find \"<its telling words>\"`, or read the nearest file, then the one before it. Ask only when it is not there or still unclear. Otherwise leave the files unread.\n");
     out
 }
 

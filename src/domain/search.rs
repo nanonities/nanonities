@@ -28,28 +28,28 @@ impl Field {
 /// A text on one line, and the same in lower case, character by character,
 /// so a place in one is the same place in the other.
 #[derive(Debug, Clone)]
-struct Text {
+pub(crate) struct Text {
     chars: Vec<char>,
     lower: Vec<char>,
 }
 
-fn lower(c: char) -> char {
+pub(crate) fn lower(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
 impl Text {
-    fn new(text: &str) -> Text {
+    pub(crate) fn new(text: &str) -> Text {
         let chars: Vec<char> = text.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
         let lower = chars.iter().copied().map(lower).collect();
         Text { chars, lower }
     }
 
-    fn find(&self, word: &[char]) -> Option<usize> {
+    pub(crate) fn find(&self, word: &[char]) -> Option<usize> {
         self.lower.windows(word.len()).position(|w| w == word)
     }
 
     /// `width` characters at most, with the place `at` near the start.
-    fn excerpt(&self, at: usize, width: usize) -> String {
+    pub(crate) fn excerpt(&self, at: usize, width: usize) -> String {
         let n = self.chars.len();
         let start = at.saturating_sub(width / 4).min(n.saturating_sub(width));
         let end = (start + width).min(n);

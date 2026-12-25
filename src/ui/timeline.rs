@@ -1481,6 +1481,39 @@ mod tests {
     }
 
     #[test]
+    fn the_parents_text_is_above_each_of_two_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        for parent in [None, Some(1), Some(1)] {
+            let n = store.create(parent.map(NittyId), "t", "t").unwrap();
+            store
+                .start(n.id, Session::on(Harness::Claude, "S".parse().unwrap()))
+                .unwrap();
+        }
+        let turns = vec![
+            (NittyId(1), vec![turn(10, "top", "TOP")]),
+            (NittyId(2), vec![turn(20, "left", "LEFT")]),
+            (NittyId(3), vec![turn(30, "right", "RIGHT")]),
+        ];
+        let mut a = App {
+            flows: Flows::new(&store.all().unwrap()),
+            ..app(turns, &[])
+        };
+        a.layout(44);
+        let block = |end: u32| {
+            a.rows
+                .iter()
+                .filter(|r| r.conv == NittyId(end) && r.kind != Kind::Divider)
+                .map(|r| r.line().to_string())
+                .filter(|l| !l.is_empty())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(block(2), ["› top", "TOP", "› left", "LEFT"]);
+        assert_eq!(block(3), ["› top", "TOP", "› right", "RIGHT"]);
+        assert!(block(1).is_empty());
+    }
+
+    #[test]
     fn a_clicked_conversation_of_several_chats_opens_at_the_bottom() {
         let mut a = one_flow(true, &[NittyId(9)], &[]);
         a.turns

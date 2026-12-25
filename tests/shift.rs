@@ -269,6 +269,44 @@ fn a_new_subject_is_placed_by_meaning() {
     assert_eq!(p, Some(pasta.id), "the pasta nitty, in another topic");
 }
 
+/// Needs `minishlab/blink-8M`. A line typed in one chat goes on with another
+/// one's topic: it is shown under that one, and its seed names both.
+#[test]
+#[ignore]
+fn a_line_typed_in_one_chat_is_shown_under_another() {
+    let Some(env) = common::setup() else { return };
+    let (ctx, store) = (&env.ctx, &env.ctx.store);
+    run::workspace(ctx).unwrap();
+    let new = |title: &str, seed: &str| store.create(None, title, seed).unwrap().id;
+    let here = new("Rust parser error recovery", "how the parser recovers from errors");
+    let pasta = new("Pasta recipes for dinner", "cook pasta with tomatoes for dinner");
+    for id in [here, pasta] {
+        let claude = Layer {
+            harness: Some(Harness::Claude),
+            ..Layer::default()
+        };
+        run::open(ctx, id, claude).unwrap();
+        wait_for("its fake", || !args(store, id).is_empty());
+    }
+    let line = "what should I cook for dinner tonight with pasta and tomatoes";
+    let transcript = r#"{"type":"user","message":{"role":"user","content":"how does the parser recover"}}"#;
+    assert!(hook(&env, here, line, transcript).contains("block"));
+    // The left pane opens it when it is due; here, unless it was faster.
+    let _ = shift::commit(ctx, here);
+    wait_for("the new chat", || store.all().unwrap().len() == 3);
+    let child = store.get(NittyId(3)).unwrap();
+    assert_eq!((child.parent(), child.from), (Some(pasta), Some(here)));
+    let flows = nanonities::store::flow::Flows::new(&store.all().unwrap());
+    wait_for("it to start", || !args(store, child.id).is_empty());
+    assert_eq!((flows.of(here), flows.path(child.id)), (here, vec![pasta, child.id]));
+    assert_eq!(
+        child.seed,
+        format!(
+            "New subject, from nitty 1 \"Rust parser error recovery\".\nParent: 2 \"Pasta recipes for dinner\", the chat it is shown under.\n\n{line}"
+        )
+    );
+}
+
 /// Over budget, a line on the same subject waits, the session is asked for
 /// a handoff, and once it is written the line opens a child seeded with it.
 #[test]

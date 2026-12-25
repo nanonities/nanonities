@@ -46,6 +46,12 @@ enum Cmd {
         #[arg(required = true)]
         words: Vec<String>,
     },
+    /// Find what was said in the other chats: short passages with all the
+    /// words, then similar ones. Inside a chat, the nearest chats come first.
+    Find {
+        #[arg(required = true)]
+        words: Vec<String>,
+    },
     /// Start or resume a nitty's session, and show it in the workspace.
     Open {
         id: NittyId,
@@ -274,6 +280,17 @@ fn main() -> Result<()> {
                     format!(": {}", h.excerpt)
                 };
                 println!("{:>3} {state:<8} {}  [{}{excerpt}]", h.id, h.title, h.field.name());
+            }
+        }
+        Cmd::Find { words } => {
+            let me = std::env::var("N8S_NITTY").ok().and_then(|v| v.parse().ok());
+            let found = nanonities::app::find::run(&Store::find(&cwd)?, me, &words.join(" "))?;
+            if found.is_empty() {
+                eprintln!("nothing found");
+            }
+            for f in found {
+                let alike = if f.alike { " (similar)" } else { "" };
+                println!("{} \"{}\"{alike}: {}", f.id, f.title, f.excerpt);
             }
         }
         Cmd::Open {
