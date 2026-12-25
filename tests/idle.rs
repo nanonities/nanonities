@@ -86,7 +86,10 @@ fn an_idle_process_ends_and_its_chat_goes_on() {
             .find(|r| r.id == idle)
             .unwrap()
     };
-    wait_for("the ended mark", || row().mark() == "◌");
+    wait_for("the ended process", || {
+        row().run == nanonities::domain::activity::Run::Ended
+    });
+    assert_eq!(row().mark(), "✓", "it stays finished");
 
     // Writing there resumes the session; out of the main area, the other ends.
     let pane = run::show(&env.ctx, idle, true).unwrap();

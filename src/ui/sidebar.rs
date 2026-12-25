@@ -2,7 +2,7 @@
 //!
 //! The conversations (`flow.rs`), the one the user wrote in last on top, each
 //! with its state on a second line: first those that work, ask or did not
-//! start, then the finished, stopped and closed ones. Activity moves nothing: it only changes the
+//! start, then what finished, then the stopped and closed ones. Activity moves nothing: it only changes the
 //! mark and the second line. It
 //! rereads the store and tmux every second and holds no state of its own
 //! beyond the cursor, whether it has the keyboard and an input being typed.
@@ -12,15 +12,15 @@
 
 use crate::app::create;
 use crate::app::ctx::Ctx;
+use crate::app::finished::Finished;
 use crate::app::headless::CONFIRM;
 use crate::app::home_pane::{self, Told};
 use crate::app::monitor::{Reading, Sampler};
 use crate::app::net::Watched;
-use crate::app::rows::{Item, gather};
+use crate::app::rows::{Item, gather, heads, speaks};
 use crate::app::run;
 use crate::app::submit;
 use crate::app::target;
-use crate::domain::activity::{midturn, urgency};
 use crate::domain::nitty::State;
 use crate::domain::search::{self, Doc, Field, Hit};
 use crate::domain::text::{self, cut};
@@ -51,31 +51,16 @@ const FRAME: Duration = Duration::from_millis(100);
 const TURNING: [&str; 4] = ["◐", "◓", "◑", "◒"];
 const TURN: usize = 4;
 
-/// The chat whose state stands for the whole conversation of `r`, its latest
-/// one: the most urgent, else `r`. An older one counts only in the middle of
-/// a turn: a question its last turn ended with was left behind.
-fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
-    rows.iter()
-        .filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark())))
-        .max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote))
-        .unwrap_or(r)
-}
-
-/// The rows of "Recent chats" and of "Closed chats", the newest line on top: of
-/// each conversation the chat the user wrote in last. The state its row shows
-/// decides the section (`Item::current`).
+/// The rows of "Recent chats" and of "Closed chats", the newest line on top;
+/// what finished and stays (`finished.rs`) ends the first, the last to finish
+/// at the bottom. The state a row shows decides its section (`Item::current`).
 fn sections(rows: &[Item]) -> [Vec<usize>; 2] {
-    let when = |k: usize| (rows[k].wrote, rows[k].id);
-    let mut heads: BTreeMap<u32, usize> = BTreeMap::new();
-    for (k, row) in rows.iter().enumerate() {
-        let head = heads.entry(row.flow).or_insert(k);
-        if when(k) > when(*head) {
-            *head = k;
-        }
-    }
-    let mut heads: Vec<usize> = heads.into_values().collect();
-    heads.sort_by_key(|k| std::cmp::Reverse(when(*k)));
-    let (live, done) = heads.into_iter().partition(|k| speaks(rows, &rows[*k]).current());
+    let (mut live, done): (Vec<usize>, _) = heads(rows).into_iter().partition(|k| speaks(rows, &rows[*k]).current());
+    // Stable: what did not finish keeps its order, before the rest.
+    live.sort_by_key(|k| {
+        let s = speaks(rows, &rows[*k]);
+        s.finished().then_some((s.kept, s.id))
+    });
     [live, done]
 }
 
@@ -101,7 +86,7 @@ pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) ->
         sent.1 = line;
     }
     let all: Vec<crate::app::rows::Row> = rows.iter().map(|r| r.stats.clone()).collect();
-    let global = crate::ui::stats::global_line(&all, &crate::domain::clock::today());
+    let global = crate::ui::stats::global_line(&all, now);
     if global != sent.2 {
         ctx.tmux.set_session(crate::app::tmux::GLOBAL, &global)?;
         sent.2 = global;
@@ -112,19 +97,29 @@ pub fn publish(ctx: &Ctx, rows: &[Item], sent: &mut (String, String, String)) ->
 /// The sidebar's foot: averages over every nitty, and cache reads per day.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Foot {
-    pub turns: u32,
+    pub turns: f64,
     pub peak: u64,
+    /// The last days, today's last; one without any is 0.
     pub per_day: Vec<u64>,
 }
 
-pub fn foot(rows: &[Item], days: usize) -> Option<Foot> {
-    let all: Vec<crate::app::rows::Row> = rows.iter().map(|r| r.stats.clone()).collect();
-    let (turns, peak) = crate::ui::stats::averages(&all)?;
-    let per_day = crate::ui::stats::per_day(&all, days)
-        .into_iter()
-        .map(|(_, n)| n)
-        .collect();
-    Some(Foot { turns, peak, per_day })
+pub fn foot(rows: &[Item], days: u32, now: u64) -> Option<Foot> {
+    use crate::ui::stats;
+    let all = || rows.iter().filter_map(|r| r.stats.usage.as_ref());
+    let counted = stats::counted(all());
+    if counted.is_empty() {
+        return None;
+    }
+    let turns: Vec<u64> = counted.iter().map(|u| u64::from(u.turns)).collect();
+    let peak: Vec<u64> = counted.iter().map(|u| u.peak).collect();
+    Some(Foot {
+        turns: stats::average(&turns),
+        peak: stats::average(&peak) as u64,
+        per_day: stats::sent(all(), &stats::days(now, days))
+            .iter()
+            .map(|s| s.cache_read)
+            .collect(),
+    })
 }
 
 /// What a key asks for; `perform` does it.
@@ -157,6 +152,8 @@ pub enum Action {
     },
     /// Shows or hides the map above the timeline.
     Map,
+    /// Opens or closes the statistics, in the map's place.
+    Stats,
     /// Reads the texts and opens the search input.
     Search,
     /// Closes; in the middle of a turn, only when asked twice.
@@ -234,6 +231,8 @@ pub struct App {
     button: Rect,
     /// Averages and cache reads per day, when any nitty has numbers.
     pub foot: Option<Foot>,
+    /// Where it was last drawn.
+    foot_at: Rect,
     /// The tokens of context where a row warns and where the budget cut
     /// falls.
     pub budget: (u64, u64),
@@ -266,6 +265,7 @@ impl Default for App {
             map: false,
             button: Rect::default(),
             foot: None,
+            foot_at: Rect::default(),
             budget: (
                 crate::domain::config::BudgetCfg::WARN,
                 crate::domain::config::BudgetCfg::CUT,
@@ -529,10 +529,12 @@ impl App {
         }
     }
 
-    /// A click anywhere: the map's button, else a row.
+    /// A click anywhere: the map's button, the foot, else a row.
     fn click_at(&mut self, x: u16, y: u16, rows: &[Item]) -> Action {
         if self.button.contains((x, y).into()) {
             Action::Map
+        } else if self.foot_at.contains((x, y).into()) {
+            Action::Stats
         } else {
             self.click(y, rows)
         }
@@ -645,12 +647,13 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         Constraint::Length(help.len() as u16),
     ])
     .areas(area);
+    app.foot_at = foot;
     if let Some(ft) = app.foot.as_ref().filter(|_| foot_height > 0) {
         let [gap, text, spark] =
             Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)]).areas(foot);
         let _ = gap;
         let avg = format!(
-            "avg {} turns · peak {}",
+            "per chat: {:.1} turns · peak {}",
             ft.turns,
             crate::harness::usage::tokens(ft.peak)
         );
@@ -1053,9 +1056,17 @@ fn perform(ctx: &Ctx, app: &mut App, action: Action) -> Result<()> {
             topics.rename(&ctx.store, &topic, &title)?;
         }
         Action::Map => {
-            app.map = crate::ui::map::toggle(&ctx.store)?;
+            app.map = crate::ui::band::toggle_map(&ctx.store)?;
             app.status = if app.map && !home_pane::in_main(ctx)? {
                 "The map is on; it shows above the timeline only.".into()
+            } else {
+                String::new()
+            };
+        }
+        Action::Stats => {
+            let open = crate::ui::band::toggle_stats(&ctx.store)?;
+            app.status = if open && !home_pane::in_main(ctx)? {
+                "The statistics are open; they show above the timeline only.".into()
             } else {
                 String::new()
             };
@@ -1144,6 +1155,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         app.budget = (s.budget_warn, s.budget_cut);
     }
     let mut idle = crate::app::idle::Idle::default();
+    let mut finished: Option<Finished> = None;
     let mut memory = crate::app::idle::Memory::default();
     let mut rows = Vec::new();
     let mut loaded: Option<Instant> = None;
@@ -1165,11 +1177,19 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             }
         }
         if loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
+            let mut gathered = false;
             match gather(ctx) {
-                Ok(r) => rows = r,
+                Ok(r) => (rows, gathered) = (r, true),
                 Err(e) => app.status = format!("{e:#}"),
             }
-            app.foot = foot(&rows, 30);
+            if let (Ok(s), true) = (&settings, gathered) {
+                let kept = finished.get_or_insert_with(|| Finished::load(&ctx.store, &rows));
+                let now = crate::domain::clock::seconds();
+                if let Err(e) = kept.tick(&ctx.store, &mut rows, ctx.tmux.last_key(), s.finished, now) {
+                    app.status = format!("{e:#}");
+                }
+            }
+            app.foot = foot(&rows, 30, crate::domain::clock::seconds());
             app.locks = crate::app::lock::waiting(&ctx.store);
             watched = rows.iter().filter_map(watch).collect();
             memory.fill(&mut rows);
@@ -1198,7 +1218,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         sampler.tick(&watched, &ctx.store);
         app.moving.clone_from(&sampler.traffic);
         app.readings.clone_from(&sampler.readings);
-        app.map = crate::ui::map::is_on(&ctx.store);
+        app.map = crate::ui::band::has_map(&ctx.store);
         app.frame = (started.elapsed().as_millis() / FRAME.as_millis()) as usize;
         terminal.draw(|f| draw(f, &mut app, &rows, &project))?;
         if selected != Some(app.cursor) {
@@ -1315,39 +1335,13 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::app::rows::tests::item;
     use crate::domain::activity::Run;
     use crate::domain::text::wide;
     use crate::harness::driver::{Call, Job};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::style::Modifier;
-
-    fn item(id: u32, parent: Option<u32>, level: usize, state: State, wrote: u64) -> Item {
-        Item {
-            id,
-            parent,
-            level,
-            title: format!("t{id}"),
-            state,
-            run: if state == State::Open { Run::Running } else { Run::None },
-            pid: None,
-            has_return: false,
-            wrote,
-            waiting: false,
-            asks: false,
-            jobs: Vec::new(),
-            calls: Vec::new(),
-            harness: 0,
-            question: None,
-            since: 0,
-            shown: false,
-            usage: None,
-            held: 0,
-            stats: crate::app::rows::Row::default(),
-            topic: None,
-            flow: id,
-        }
-    }
 
     fn key(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)
@@ -1523,6 +1517,20 @@ mod tests {
         assert_eq!(split(&rows)[1], [1, 2]);
         rows[0].waiting = false;
         assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
+        // What finished and stays ends the list, the last to finish at the
+        // bottom, whether its process still runs or not.
+        (rows[0].waiting, rows[0].kept) = (true, Some(1_002));
+        done(&mut rows[1]);
+        rows[1].kept = Some(1_001);
+        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8, 2, 1], vec![]]);
+        rows[1].kept = Some(1_003);
+        assert_eq!(split(&rows)[0], [4, 5, 6, 7, 8, 1, 2]);
+        // Stopped in the middle of a turn, it goes down at once.
+        rows[1].waiting = false;
+        assert_eq!(split(&rows), [vec![4, 5, 6, 7, 8, 1], vec![2]]);
+        // A new line brings it to the top.
+        (rows[0].waiting, rows[0].wrote) = (false, 200);
+        assert_eq!(split(&rows), [vec![1, 4, 5, 6, 7, 8], vec![2]]);
         // Resumed, then its process ended: it waits for nothing.
         rows[4].run = Run::Ended;
         assert_eq!(split(&rows), [vec![1, 4, 6, 7, 8], vec![2, 5]]);
@@ -1622,6 +1630,49 @@ mod tests {
         assert_ne!(app.click_at(25, 1, &rows), Action::Map);
         // Without chats there is no heading to stand beside.
         assert!(!screen(&mut App::default(), &[], 11).join("").contains("map"));
+    }
+
+    #[test]
+    fn the_foot_has_one_decimal_keeps_empty_days_and_opens_the_statistics() {
+        use crate::harness::usage::{Sent, Usage};
+        let now = crate::domain::clock::parse("2026-12-22T12:00:00Z").unwrap();
+        let mut rows: Vec<Item> = (1..=3).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+        assert_eq!(foot(&rows, 30, now), None);
+        for (r, (turns, back)) in rows.iter_mut().zip([(1, 0), (2, 0), (1, 3)]) {
+            let sent = Sent {
+                cache_read: 10,
+                ..Sent::default()
+            };
+            r.stats.usage = Some(Usage {
+                window: 200_000,
+                turns,
+                peak: 80_000,
+                hours: [(now - back * 86_400, sent)].into(),
+                ..Usage::default()
+            });
+        }
+        let ft = foot(&rows, 5, now).unwrap();
+        assert_eq!(ft.per_day, [0, 10, 0, 0, 20]);
+        let mut app = App {
+            foot: Some(ft),
+            ..App::default()
+        };
+        let s = screen(&mut app, &rows, 14);
+        assert_eq!(s[12].trim_end(), "per chat: 1.3 turns · peak 80k");
+        assert_eq!(s[13].trim_end(), " ▄  █");
+        assert_eq!(
+            (app.click_at(0, 12, &rows), app.click_at(29, 13, &rows)),
+            (Action::Stats, Action::Stats)
+        );
+        assert_ne!(app.click_at(0, 10, &rows), Action::Stats);
+        // While something is typed there is no foot.
+        app.input = Some(Input {
+            kind: Kind::Search,
+            label: String::new(),
+            text: String::new(),
+        });
+        screen(&mut app, &rows, 14);
+        assert_ne!(app.click_at(0, 13, &rows), Action::Stats);
     }
 
     #[test]

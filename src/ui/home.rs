@@ -21,7 +21,8 @@
 //! the list of all that waits. What is answered without the user, under
 //! auto-yes or a lasting approval, is up to each chat's driver.
 //!
-//! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline.
+//! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline;
+//! a click on the left pane's foot shows the statistics (`stats_box.rs`) there.
 
 use crate::app::ctx::Ctx;
 use crate::app::headless::CONFIRM;
@@ -45,8 +46,10 @@ use crate::store::Store;
 use crate::store::flow::Flows;
 use crate::store::held::WAIT;
 use crate::store::topics::Topics;
+use crate::ui::band;
 use crate::ui::compose::{self, Action, Editor};
 use crate::ui::map::{self, Map};
+use crate::ui::stats_box::{self, StatsBox};
 use crate::ui::timeline::{self, CROSS, CROSS_WIDTH, Chat, Reader};
 use anyhow::Result;
 use ratatui::Frame;
@@ -204,7 +207,9 @@ pub struct Home {
     /// on screen, as last drawn.
     size: (usize, usize),
     map: Map,
-    /// The last draw had the rows for the map.
+    /// In the map's band, never together with it.
+    stats: StatsBox,
+    /// The last draw had the rows for the band.
     tall: bool,
 }
 
@@ -487,6 +492,16 @@ impl Home {
         let panes = ctx.tmux.panes()?;
         let topics = Topics::load(&ctx.store).unwrap_or_default();
         let mut known = BTreeMap::new();
+        self.stats.chats = all
+            .iter()
+            .filter_map(|n| {
+                Some(stats_box::Counted {
+                    id: n.id,
+                    title: n.title.clone(),
+                    usage: crate::harness::usage::of(&ctx.store.root, n)?,
+                })
+            })
+            .collect();
         for n in &all {
             // A proposal is only there to be started.
             if n.state() == State::Proposed && self.target != Some(Target::Chat(n.id)) {
@@ -557,17 +572,23 @@ impl Home {
         self.map.nodes = self.known.values().map(|k| node(&k.nitty)).collect();
     }
 
-    /// The map as the store has it: the left pane turns it on and off too.
-    fn follow_map(&mut self, store: &Store) {
-        let on = map::is_on(store);
-        if on != self.map.on {
-            self.map.on = on;
-            self.status = if on && !self.tall {
-                "the map is on, and shows when the window is higher".into()
-            } else {
-                String::new()
+    /// The band as the store has it: the left pane changes it too.
+    fn follow_band(&mut self, store: &Store) {
+        let (map, stats) = (band::has_map(store), band::has_stats(store));
+        if (map, stats) != (self.map.on, self.stats.is_open()) {
+            self.map.on = map;
+            self.stats.set_open(stats);
+            self.status = match (map, stats) {
+                (_, true) if !self.tall => "the statistics are open, and show when the window is higher".into(),
+                (true, _) if !self.tall => "the map is on, and shows when the window is higher".into(),
+                _ => String::new(),
             };
         }
+    }
+
+    /// The rows the map or the statistics take from the top.
+    fn band(&self) -> u16 {
+        self.map.height() + self.stats.height()
     }
 
     /// The chats written in or chosen since a start.
@@ -691,7 +712,7 @@ impl Home {
         // Under the full text, the timeline's headings are not on screen.
         boxed.or_else(|| {
             self.app
-                .cross(x, y.checked_sub(self.map.height())?)
+                .cross(x, y.checked_sub(self.band())?)
                 .filter(|_| !self.covered())
         })
     }
@@ -938,11 +959,19 @@ impl Home {
 
     fn mouse(&mut self, m: MouseEvent, now: Instant) -> Act {
         let mapped = self.map.holds(m.column, m.row);
+        let counted = self.stats.holds(m.column, m.row);
         match m.kind {
             MouseEventKind::ScrollUp if mapped => self.map.scroll(-WHEEL),
             MouseEventKind::ScrollDown if mapped => self.map.scroll(WHEEL),
-            MouseEventKind::Down(MouseButton::Left) if mapped => {
-                let Some(id) = self.map.click(m.column, m.row) else {
+            MouseEventKind::ScrollUp if counted => self.stats.scroll(-WHEEL),
+            MouseEventKind::ScrollDown if counted => self.stats.scroll(WHEEL),
+            MouseEventKind::Down(MouseButton::Left) if mapped || counted => {
+                let id = if mapped {
+                    self.map.click(m.column, m.row)
+                } else {
+                    self.stats.click(m.column, m.row)
+                };
+                let Some(id) = id else {
                     return Act::None;
                 };
                 (self.full, self.list) = (None, None);
@@ -971,7 +1000,7 @@ impl Home {
                 // The timeline is not on screen.
                 None if self.reading() => {}
                 None if self.app.press(m.column, m.row) => {}
-                None => return self.click(m.row.saturating_sub(self.map.height())),
+                None => return self.click(m.row.saturating_sub(self.band())),
             },
             _ => {}
         }
@@ -1349,7 +1378,7 @@ impl Home {
     }
 
     fn draw(&mut self, f: &mut Frame, harnesses: (Harness, Harness)) {
-        self.tall = Map::fits(f.area());
+        self.tall = band::fits(f.area());
         // The chat that was chosen, which may be further up than the one the
         // next line goes to.
         let open = self
@@ -1363,6 +1392,7 @@ impl Home {
             &|id| chats.get(&id).map_or(Doing::Closed, |c| c.doing),
             open,
         );
+        let area = self.stats.draw(f, area, crate::domain::clock::seconds());
         let width = usize::from(area.width);
         let asked = self.ask_lines(width);
         let (typed, row) = self.editor.lines(width.saturating_sub(6));
@@ -1559,7 +1589,8 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
     };
     home.app.follow = true;
     home.app.accordion = true;
-    home.map.on = map::is_on(&ctx.store);
+    home.map.on = band::has_map(&ctx.store);
+    home.stats.set_open(band::has_stats(&ctx.store));
     home.editor.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut reader = Reader::default();
     reader.commands = true;
@@ -1624,7 +1655,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                 }
             };
         }
-        home.follow_map(&ctx.store);
+        home.follow_band(&ctx.store);
         terminal.draw(|f| home.draw(f, (default, second)))?;
         let before = home.editor.text();
         let mut wait = TICK;
@@ -1684,7 +1715,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
                     home.mode = ctx.launch_settings()?.permission_mode;
                     Ok(())
                 }),
-                Act::Map => map::toggle(&ctx.store).map(|_| home.follow_map(&ctx.store)),
+                Act::Map => band::toggle_map(&ctx.store).map(|_| home.follow_band(&ctx.store)),
                 Act::Close(id) => {
                     if closing.as_ref().is_none_or(JoinHandle::is_finished) {
                         closing = Some(close(&ctx.store, id));
@@ -2818,8 +2849,8 @@ mod tests {
         let store = Store {
             root: d.path().to_path_buf(),
         };
-        assert!(map::toggle(&store).unwrap() && map::is_on(&store));
-        h.follow_map(&store);
+        assert!(band::toggle_map(&store).unwrap() && band::has_map(&store));
+        h.follow_band(&store);
         // Hidden by a start, a chat is still on the map; a click brings it in.
         h.begin();
         h.poll(true);
@@ -2852,9 +2883,66 @@ mod tests {
         );
         assert_eq!(click(&mut h, 5, y), Act::Aim(3), "the heading aims at the latest");
         assert!(!screen(&mut h).contains("MAP"), "too low");
-        assert!(!map::toggle(&store).unwrap() && !map::is_on(&store));
-        h.follow_map(&store);
+        assert!(!band::toggle_map(&store).unwrap() && !band::has_map(&store));
+        h.follow_band(&store);
         assert!(!tall(&mut h)[0].contains("MAP"));
+    }
+
+    #[test]
+    fn the_statistics_take_the_maps_band() {
+        let (mut h, d) = talk(Live::default());
+        h.remap();
+        let store = Store {
+            root: d.path().to_path_buf(),
+        };
+        h.stats.chats = vec![stats_box::Counted {
+            id: 2,
+            title: "Chat 2".into(),
+            usage: crate::harness::usage::Usage {
+                window: 200_000,
+                cache_read: 5_000_000,
+                ..Default::default()
+            },
+        }];
+        let lines = |h: &mut Home, height: u16| -> Vec<String> {
+            let mut term = Terminal::new(TestBackend::new(70, height)).unwrap();
+            term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
+            let b = term.backend().buffer();
+            (0..height)
+                .map(|y| (0..70).map(|x| b[(x, y)].symbol()).collect())
+                .collect()
+        };
+        let mouse = |h: &mut Home, kind, row| {
+            let event = MouseEvent {
+                kind,
+                column: 12,
+                row,
+                modifiers: KeyModifiers::NONE,
+            };
+            h.mouse(event, Instant::now())
+        };
+        band::toggle_map(&store).unwrap();
+        band::toggle_stats(&store).unwrap();
+        lines(&mut h, 29);
+        h.follow_band(&store);
+        assert!(h.status.contains("when the window is higher"), "{}", h.status);
+        assert!(!lines(&mut h, 29)[0].contains("STATISTICS"));
+        let s = lines(&mut h, 40);
+        assert!(s[0].contains("STATISTICS") && !s.concat().contains("MAP"), "{s:#?}");
+        for _ in 0..20 {
+            assert_eq!(mouse(&mut h, MouseEventKind::ScrollDown, 5), Act::None);
+        }
+        let s = lines(&mut h, 40);
+        assert!(s[10].contains("5.0M  Chat 2"), "{s:#?}");
+        assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), 10), Act::Open(2));
+        // What is below the band is clicked where it is seen.
+        let s = lines(&mut h, 40);
+        let y = s.iter().position(|l| l.trim_end().ends_with('✕')).unwrap() as u16;
+        assert!(y >= 12 && h.cross(68, y).is_some(), "{s:#?}");
+        band::toggle_stats(&store).unwrap();
+        h.follow_band(&store);
+        let s = lines(&mut h, 40);
+        assert!(s[0].contains("MAP") && !s.concat().contains("STATISTICS"), "{s:#?}");
     }
 
     #[test]

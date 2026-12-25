@@ -5,6 +5,7 @@ pub mod conversation;
 pub mod create;
 pub mod ctx;
 pub mod feedback;
+pub mod finished;
 pub mod headless;
 pub mod home_pane;
 pub mod idle;
