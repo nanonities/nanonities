@@ -2,6 +2,7 @@
 //! harness has its own driver (`drive_claude.rs`, `drive_pi.rs`).
 
 use crate::domain::clock::Timestamp;
+use crate::domain::limit::UsageLimit;
 use serde::{Deserialize, Serialize};
 
 /// One harness, headless: its flags, and its protocol as lines on stdin and
@@ -75,6 +76,8 @@ pub enum Event {
         /// The user cut it.
         interrupted: bool,
         error: Option<String>,
+        /// The usage limit it failed on.
+        limit: Option<UsageLimit>,
     },
 }
 

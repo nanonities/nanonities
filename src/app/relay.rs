@@ -11,7 +11,7 @@
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::run;
-use crate::domain::config::{Layer, Settings};
+use crate::domain::config::Settings;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{NITTY, Nitty, State, WAITING};
 use crate::domain::relay::{Relay, Step};
@@ -218,15 +218,7 @@ pub fn start(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     // First: a child that fails to start is not tried again and again.
     held::set_relay(&n, &held::relay(&n.dir).new_turn())?;
     let child = create::create_kind(&ctx.store, Some(id), &n.title, &seed, Some(id), n.kind.clone())?;
-    run::open(
-        ctx,
-        child.id,
-        Layer {
-            harness: n.harness(),
-            llm: n.llm().map(String::from),
-            ..Layer::default()
-        },
-    )?;
+    run::open(ctx, child.id, ctx.same_as(&n))?;
     if shown {
         run::show(ctx, child.id, true)?;
     }

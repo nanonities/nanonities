@@ -41,6 +41,7 @@ use self::actions::Opened;
 use self::asks::Key;
 use self::input::AskButton;
 use self::known::ChatSnapshot;
+use crate::app::fallback::Offer;
 use crate::app::home_pane::Report;
 use crate::app::monitor;
 use crate::app::submit::Sent;
@@ -88,6 +89,10 @@ pub struct Home {
     answered: BTreeSet<Key>,
     /// The ask the user went to: it goes before older ones.
     picked: Option<Key>,
+    /// Whether to switch to the fallback, and since when it is on screen.
+    offer: Option<(Offer, Instant)>,
+    /// Until when new chats start on the fallback.
+    switched: Option<u64>,
     /// A line is being judged and sent.
     sending: bool,
     /// A line was sent since the start.

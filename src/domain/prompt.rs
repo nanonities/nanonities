@@ -12,12 +12,22 @@ pub const BUILD: &str = "Build this now:";
 /// is left follows.
 pub const REST: &str = "Go on with it now. What is left:";
 
+/// In the seed of a chat that takes over from a session that a usage limit
+/// stopped (`fallback.rs`): the user's last line follows.
+pub const STOPPED: &str = "The previous session stopped mid-turn: check the state, then go on. The user's last line:";
+
 /// What the user wrote to start a chat: its seed, without the header a
 /// subject cut or a split puts before the line, and without the handoff or
 /// the return before it, which the conversation above already has.
 pub fn prompt_of(n: &Nitty) -> &str {
     if n.seed.starts_with("New subject, from nitty ")
         && let Some((_, line)) = n.seed.split_once("\n\n")
+    {
+        return line;
+    }
+    // Before the others, and the last one: the seed it quotes may hold any.
+    if n.seed.starts_with("Continues nitty ")
+        && let Some((_, line)) = n.seed.rsplit_once(&format!("\n\n{STOPPED}\n\n"))
     {
         return line;
     }
@@ -85,5 +95,8 @@ mod tests {
         assert_eq!(prompt_of(&c), "go on");
         let d = store.create(None, "t", &format!("The user said yes to building what nitty 1 \"x\" settled. Its return:\n\n- a\n\n{BUILD}\n\nthe thing")).unwrap();
         assert_eq!(prompt_of(&d), "the thing");
+        let quoted = format!("{}\n\n{STOPPED}\n\nthe last line", c.seed);
+        let e = store.create(None, "t", &quoted).unwrap();
+        assert_eq!(prompt_of(&e), "the last line");
     }
 }

@@ -176,6 +176,14 @@ while IFS= read -r line; do
       case "$line" in *'"behavior":"allow"'*) reply "made it" ;; *) reply "did not" ;; esac ;;
     "Hand this nitty off:"*) echo "handoff of $N8S_NITTY" > "${N8S_RETURN%return.md}handoff.md"; reply "handed off" ;;
     "fill the context") tokens=190000; reply "full" ;;
+    *"reach the limit")
+      # As claude does: which limit it was is only in the transcript, a moment later.
+      m='"type":"assistant","error":"rate_limit","message":{"model":"<synthetic>","content":[{"type":"text","text":"You have hit your limit"}]}'
+      say "{$m,\"parent_tool_use_id\":null}"
+      say '{"type":"result","subtype":"success","is_error":true,"result":"You have hit your limit"}'
+      sleep 0.3
+      printf '%s\n' "{$m,\"timestamp\":\"$(at)\",\"quotaLimits\":{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"resetsAt\":$((($(date +%s) / 3600 + 2) * 3600))}}" >> "$t"
+      continue ;;
     *"run the tests")
       say '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"T1","name":"Bash","input":{"command":"cargo test","description":"cargo test"}}]}}'
       timeout 5 sh -c 'while :; do :; done'

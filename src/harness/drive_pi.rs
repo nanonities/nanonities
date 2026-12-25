@@ -147,6 +147,8 @@ impl Pi {
         vec![Event::Ended {
             interrupted,
             error: self.error.take().filter(|_| !interrupted),
+            // Only claude's limits have a fallback.
+            limit: None,
         }]
     }
 
@@ -410,6 +412,7 @@ mod tests {
     const NONE: Event = Event::Ended {
         interrupted: false,
         error: None,
+        limit: None,
     };
 
     /// Lines as pi 1.11.0 wrote them, cut to what is read.
@@ -495,7 +498,8 @@ mod tests {
             e.last(),
             Some(&Event::Ended {
                 interrupted: false,
-                error: Some("529".into())
+                error: Some("529".into()),
+                limit: None,
             })
         );
     }
@@ -583,7 +587,8 @@ mod tests {
                 Event::Began,
                 Event::Ended {
                     interrupted: false,
-                    error: Some("Nothing to compact".into())
+                    error: Some("Nothing to compact".into()),
+                    limit: None,
                 }
             ]
         );
@@ -657,7 +662,8 @@ mod tests {
             e,
             [Event::Ended {
                 interrupted: true,
-                error: None
+                error: None,
+                limit: None,
             }]
         );
     }

@@ -90,12 +90,55 @@ impl Ctx {
         Ok(self.launch_settings()?.harness)
     }
 
+    /// `[fallback]` as the files have it.
+    pub(crate) fn fallback(&self) -> Result<config::FallbackCfg> {
+        Ok(self.global.clone().over(self.project()?).fallback)
+    }
+
+    /// The settings of a session not started yet. While claude is at a limit
+    /// and the user chose to switch, the fallback takes the place of a claude
+    /// that only the configuration names.
+    fn new_settings(&self, pinned: Layer, cli: Layer) -> Result<Settings> {
+        let asked = [&pinned, &cli].iter().any(|l| l.harness.is_some() || l.llm.is_some());
+        let layers = [self.global.clone(), self.project()?, pinned];
+        let s = config::resolve_new(layers.clone(), cli.clone());
+        if asked || s.harness != Harness::Claude {
+            return Ok(s);
+        }
+        let cfg = layers.iter().cloned().fold(Layer::default(), Layer::over).fallback;
+        Ok(match crate::app::fallback::in_force(&self.store, &cfg) {
+            Some((layer, _)) => config::resolve_new(layers, cli.over(layer)),
+            None => s,
+        })
+    }
+
+    /// Until when new chats start on the fallback in place of the configured
+    /// claude; none when they do not.
+    pub(crate) fn switched(&self) -> Result<Option<u64>> {
+        let configured = config::resolve_new([self.global.clone(), self.project()?], Layer::default());
+        let until = crate::app::fallback::in_force(&self.store, &self.fallback()?).map(|f| f.1);
+        Ok(until.filter(|_| configured.harness == Harness::Claude))
+    }
+
+    /// What a chat that goes on from `n` starts with: the same harness and
+    /// model, or the fallback in place of claude while that is in force.
+    pub(crate) fn same_as(&self, n: &Nitty) -> Layer {
+        let cfg = self.fallback().unwrap_or_default();
+        if n.harness() == Some(Harness::Claude)
+            && let Some((layer, _)) = crate::app::fallback::in_force(&self.store, &cfg)
+        {
+            return layer;
+        }
+        Layer {
+            harness: n.harness(),
+            llm: n.llm().map(String::from),
+            ..Layer::default()
+        }
+    }
+
     /// Global and project settings, before a nitty's own pin.
     pub fn launch_settings(&self) -> Result<config::Settings> {
-        Ok(config::resolve_new(
-            [self.global.clone(), self.project()?],
-            Layer::default(),
-        ))
+        self.new_settings(Layer::default(), Layer::default())
     }
 
     /// The settings for a nitty: global, project, what the nitty pinned,
@@ -113,7 +156,7 @@ impl Ctx {
             ..Layer::default()
         };
         if n.state() == State::Proposed {
-            return Ok(config::resolve_new([self.global.clone(), self.project()?, pinned], cli));
+            return self.new_settings(pinned, cli);
         }
         if let (Some(have), Some(llm)) = (n.harness(), &cli.llm)
             && have != Harness::Claude

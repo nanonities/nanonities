@@ -46,7 +46,7 @@ pub struct Editor {
     text: Vec<char>,
     /// Where the next character goes.
     at: usize,
-    default_harness: Harness,
+    pub(crate) default_harness: Harness,
     /// The other harness was chosen.
     other: bool,
     error: String,

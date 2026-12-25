@@ -11,7 +11,7 @@ use crate::app::mode;
 use crate::app::monitor;
 use crate::app::target::Target;
 use crate::domain::activity::Doing;
-use crate::domain::clock::Timestamp;
+use crate::domain::clock::{Timestamp, local, seconds};
 use crate::domain::config;
 use crate::domain::entry::Entry;
 use crate::domain::harness::Harness;
@@ -101,7 +101,12 @@ impl Home {
     pub(super) fn title(&self, harnesses: (Harness, Harness)) -> String {
         let (default, second) = harnesses;
         let k = match self.destination() {
-            Target::New { other } => return format!(" → new chat · {} ", if other { second } else { default }),
+            Target::New { other: true } => return format!(" → new chat · {second} "),
+            Target::New { other: false } => {
+                let until = self.switched.map(|t| local(t, seconds()));
+                let until = until.map(|t| format!(" · on the fallback until {t}"));
+                return format!(" → new chat · {default}{} ", until.unwrap_or_default());
+            }
             Target::Chat(id) => match self.known.get(&id) {
                 Some(k) => k,
                 None => return " → this chat ".into(),
@@ -135,7 +140,6 @@ impl Home {
 
     /// The lines above the input: what is asked, and the answers there are.
     fn ask_lines(&self, width: usize) -> Vec<(Line<'static>, Option<AskButton>)> {
-        let Some((id, a)) = self.ask() else { return Vec::new() };
         let mut out: Vec<(Line<'static>, Option<AskButton>)> = Vec::new();
         let head = |l: String| {
             Line::from(vec![
@@ -143,8 +147,27 @@ impl Home {
                 Span::raw(l.chars().skip(1).collect::<String>()).yellow().bold(),
             ])
         };
-        let waiting = self.queue().len();
         let label = |v| self.label(v);
+        let Some((id, a)) = self.ask() else {
+            let Some(offer) = self.switch() else { return out };
+            let limit = offer.limit.text(seconds());
+            let says = format!("! claude: {limit}. Should I switch to {}?", offer.to);
+            let lines = whole(&says, width).into_iter().enumerate();
+            out.extend(lines.map(|(i, l)| (if i == 0 { head(l) } else { Line::from(l).yellow().bold() }, None)));
+            for (verb, what, yes) in [
+                (
+                    Verb::Yes,
+                    "yes: the stopped chats go on there, new ones start there",
+                    true,
+                ),
+                (Verb::No, "no", false),
+            ] {
+                let lines = whole(&format!("  {}  {what}", label(verb)), width).into_iter();
+                out.extend(lines.map(|l| (Line::from(l).cyan(), Some(AskButton::Switch(yes)))));
+            }
+            return out;
+        };
+        let waiting = self.queue().len();
         let count = (waiting > 1).then(|| {
             let what = if self.list.is_some() {
                 "closes the list"
@@ -465,7 +488,7 @@ impl Home {
             &|id| chats.get(&id).map_or(Doing::Closed, |c| c.doing),
             open,
         );
-        let area = self.stats.draw(f, area, crate::domain::clock::seconds());
+        let area = self.stats.draw(f, area, seconds());
         let width = usize::from(area.width);
         let asked = self.ask_lines(width);
         self.typed = width.saturating_sub(6);

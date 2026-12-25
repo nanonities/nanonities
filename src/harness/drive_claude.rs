@@ -8,7 +8,9 @@
 //! Those arrive only with `--permission-prompt-tool stdio`, a value that
 //! `--help` does not list: without it claude denies what it would ask for.
 
+use crate::domain::clock::Timestamp;
 use crate::domain::entry::fold;
+use crate::domain::limit::UsageLimit;
 use crate::harness::driver::{Answer, Ask, Driver, Event, Job, Question, command};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -24,6 +26,34 @@ pub struct Claude {
     requests: u32,
     /// The mode changes it has not answered yet, by request id.
     modes: BTreeSet<String>,
+    /// The last limit that refused a request of this turn, and whether a
+    /// message of the turn failed on one. Only both together end it so.
+    refused: Option<UsageLimit>,
+    limited: bool,
+}
+
+/// The limit a failed `assistant` line names: one of the stream, or of the
+/// transcript.
+fn limit_of(v: &Value) -> Option<UsageLimit> {
+    [&v["quotaLimits"], &v["apiErrorParams"]["rate_limit_info"]]
+        .into_iter()
+        .find_map(UsageLimit::from_info)
+}
+
+fn hit_limit(v: &Value) -> bool {
+    v["type"] == "assistant" && v["error"] == "rate_limit"
+}
+
+/// The limit that the transcript's last message failed on, not before
+/// `since`. `end` may start in the middle of a line.
+pub fn last_limit(end: &str, since: Timestamp) -> Option<UsageLimit> {
+    let last = end
+        .lines()
+        .rev()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| (v["type"] == "assistant" || v["type"] == "user") && v["isSidechain"] != true)?;
+    let at: Timestamp = last["timestamp"].as_str()?.parse().ok()?;
+    limit_of(&last).filter(|_| hit_limit(&last) && at >= since)
 }
 
 impl Claude {
@@ -214,6 +244,8 @@ impl Driver for Claude {
 
     fn line(&mut self, text: &str) -> Vec<String> {
         self.interrupted = false;
+        self.refused = None;
+        self.limited = false;
         vec![json!({ "type": "user", "message": { "role": "user", "content": text } }).to_string()]
     }
 
@@ -257,6 +289,10 @@ impl Driver for Claude {
         if !v["parent_tool_use_id"].is_null() {
             return Default::default();
         }
+        if hit_limit(&v) {
+            self.limited = true;
+            self.refused = limit_of(&v).or(self.refused);
+        }
         let id = v["request_id"].as_str().unwrap_or_default();
         let events = match v["type"].as_str().unwrap_or_default() {
             "control_response"
@@ -296,6 +332,10 @@ impl Driver for Claude {
                 v["tasks"].as_array().into_iter().flatten().map(job).collect(),
             )],
             "system" if v["subtype"] == "compact_boundary" => vec![Event::Tool("context compacted".into())],
+            "rate_limit_event" => {
+                self.refused = UsageLimit::from_info(&v["rate_limit_info"]).or(self.refused);
+                Vec::new()
+            }
             "stream_event" => {
                 let d = &v["event"]["delta"];
                 d["text"]
@@ -333,6 +373,8 @@ impl Driver for Claude {
                 .collect(),
             "result" => {
                 let interrupted = std::mem::take(&mut self.interrupted);
+                // A turn that claude begins by itself has its own.
+                let (limited, refused) = (std::mem::take(&mut self.limited), self.refused.take());
                 let error = (v["is_error"] == true && !interrupted).then(|| {
                     let all: Vec<String> = names(&v["errors"]).collect();
                     let text = v["result"].as_str().map(String::from).unwrap_or(all.join("; "));
@@ -342,7 +384,12 @@ impl Driver for Claude {
                         text
                     }
                 });
-                vec![Event::Ended { interrupted, error }]
+                let limit = refused.filter(|_| limited && error.is_some());
+                vec![Event::Ended {
+                    interrupted,
+                    error,
+                    limit,
+                }]
             }
             _ => Vec::new(),
         };
@@ -369,6 +416,54 @@ mod tests {
         assert_eq!(a[a.len() - 4..], ["--resume", "S", "--model", "opus"]);
         let a = Claude::default().argv(argv(&["claude", "--resume", "S"]), false);
         assert_eq!(a[a.len() - 2..], ["--session-id", "S"]);
+    }
+
+    const FIVE_HOUR: &str = r#"{"status":"rejected","resetsAt":1798137600,"rateLimitType":"five_hour"}"#;
+
+    fn info() -> Value {
+        serde_json::from_str(FIVE_HOUR).unwrap()
+    }
+
+    /// How a turn ends that got these lines.
+    fn ends(lines: &[Value]) -> Option<UsageLimit> {
+        let mut c = Claude::default();
+        c.line("go");
+        for l in lines {
+            c.read(&l.to_string());
+        }
+        let end = json!({"type":"result","subtype":"success","is_error":true,"result":"failed"});
+        match one(&mut c, end) {
+            Event::Ended { limit, .. } => limit,
+            e => panic!("{e:?}"),
+        }
+    }
+
+    #[test]
+    fn a_turn_ends_on_a_usage_limit_and_not_on_an_overload() {
+        let event = json!({"type":"rate_limit_event","rate_limit_info":info()});
+        let failed = |error: &str| json!({"type":"assistant","error":error,"message":{"content":[]}});
+        let limit = UsageLimit::from_info(&info());
+        assert_eq!(ends(&[event.clone(), failed("rate_limit")]), limit);
+        let whole = json!({"type":"assistant","error":"rate_limit","quotaLimits":info(),"message":{"content":[]}});
+        assert_eq!(ends(&[whole]), limit);
+        assert_eq!(ends(&[event, failed("server_error")]), None, "a 529");
+        assert_eq!(ends(&[failed("rate_limit")]), None, "a short 429");
+    }
+
+    #[test]
+    fn the_transcript_says_it_with_its_last_message() {
+        let failed = json!({"type":"assistant","timestamp":"2026-12-24T16:26:07.846Z","error":"rate_limit","quotaLimits":info()});
+        let user = json!({"type":"user","timestamp":"2026-12-24T16:27:00.000Z"});
+        let since = |t: &str| t.parse::<Timestamp>().unwrap();
+        let before = since("2026-12-24T16:26:00Z");
+        let text = format!("half a line}}\n{failed}\n{{\"type\":\"system\"}}\n");
+        assert_eq!(last_limit(&text, before), UsageLimit::from_info(&info()));
+        assert_eq!(
+            last_limit(&text, since("2026-12-24T16:27:00Z")),
+            None,
+            "an older turn's"
+        );
+        assert_eq!(last_limit(&format!("{text}{user}\n"), before), None);
     }
 
     #[test]
@@ -442,7 +537,8 @@ mod tests {
             ),
             Event::Ended {
                 interrupted: false,
-                error: None
+                error: None,
+                limit: None,
             }
         );
         assert_eq!(
@@ -452,7 +548,8 @@ mod tests {
             ),
             Event::Ended {
                 interrupted: false,
-                error: Some("no credit".into())
+                error: Some("no credit".into()),
+                limit: None,
             }
         );
         assert!(c.interrupt()[0].contains(r#""subtype":"interrupt""#));
@@ -463,7 +560,8 @@ mod tests {
             ),
             Event::Ended {
                 interrupted: true,
-                error: None
+                error: None,
+                limit: None,
             }
         );
 

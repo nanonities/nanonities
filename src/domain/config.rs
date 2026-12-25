@@ -72,6 +72,53 @@ pub struct Layer {
     /// `ClaudeCfg`.
     #[serde(default)]
     pub claude: ClaudeCfg,
+    /// Where chats go on when claude is at its usage limit; none when unset.
+    #[serde(default)]
+    pub fallback: FallbackCfg,
+}
+
+/// The harness that takes over at claude's usage limit (`fallback.rs`), and
+/// its model; without `llm`, that harness's own default.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FallbackCfg {
+    pub harness: Option<Harness>,
+    pub llm: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum BadFallback {
+    #[error("[fallback] names an llm but no harness")]
+    NoHarness,
+    #[error("[fallback] harness cannot be claude: the limit is claude's own")]
+    Claude,
+    #[error("[fallback] llm `{0}` runs only on claude, whose limit it would share")]
+    ClaudeModel(String),
+}
+
+impl FallbackCfg {
+    /// The layer that a chat on the fallback starts with; none when no
+    /// fallback is set.
+    pub fn layer(&self) -> Result<Option<Layer>, BadFallback> {
+        let Some(harness) = self.harness else {
+            return if self.llm.is_some() {
+                Err(BadFallback::NoHarness)
+            } else {
+                Ok(None)
+            };
+        };
+        if harness == Harness::Claude {
+            return Err(BadFallback::Claude);
+        }
+        if let Some(l) = self.llm.as_ref().filter(|l| is_claude_model(l)) {
+            return Err(BadFallback::ClaudeModel(l.clone()));
+        }
+        Ok(Some(Layer {
+            harness: Some(harness),
+            llm: self.llm.clone(),
+            ..Layer::default()
+        }))
+    }
 }
 
 /// What every claude session carries in its first request. Measured on claude
@@ -317,6 +364,8 @@ impl Layer {
         self.finished.away = top.finished.away.or(self.finished.away);
         self.claude.connectors = top.claude.connectors.or(self.claude.connectors);
         self.claude.without = top.claude.without.or(self.claude.without);
+        self.fallback.harness = top.fallback.harness.or(self.fallback.harness);
+        self.fallback.llm = top.fallback.llm.or(self.fallback.llm);
         self
     }
 }
@@ -428,6 +477,21 @@ mod tests {
 
     fn layer(text: &str) -> Layer {
         toml::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn the_fallback_is_merged_by_key_and_never_claude() {
+        let of = |a: &str, b: &str| layer(a).over(layer(b)).fallback.layer();
+        assert_eq!(of("", ""), Ok(None));
+        let l = of("[fallback]\nharness = 'pi'", "[fallback]\nllm = 'xai/grok-4.7'");
+        let l = l.unwrap().unwrap();
+        assert_eq!((l.harness, l.llm.as_deref()), (Some(Harness::Pi), Some("xai/grok-4.7")));
+        assert_eq!(of("[fallback]\nllm = 'x/y'", ""), Err(BadFallback::NoHarness));
+        assert_eq!(of("[fallback]\nharness = 'claude'", ""), Err(BadFallback::Claude));
+        assert!(matches!(
+            of("[fallback]\nharness = 'pi'\nllm = 'opus'", ""),
+            Err(BadFallback::ClaudeModel(_))
+        ));
     }
 
     #[test]

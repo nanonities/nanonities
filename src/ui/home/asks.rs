@@ -1,6 +1,8 @@
 //! The queue of what the chats ask: which one is on screen, and what is open of it.
 
 use super::Home;
+use super::input::Action;
+use crate::app::fallback::Offer;
 use crate::app::target::Target;
 use crate::domain::clock::Timestamp;
 use crate::domain::nitty::NittyId;
@@ -11,6 +13,8 @@ use std::time::{Duration, Instant};
 /// An ask on screen for less than this takes no answer: the key was meant
 /// for the one before it. A starting value.
 pub(super) const SEEN: Duration = Duration::from_millis(400);
+
+const TOO_SOON: &str = "this just came up: read it, then press again";
 
 /// One ask among all chats': the chat, the ask's id, and when it came.
 pub(super) type Key = (NittyId, String, Option<Timestamp>);
@@ -42,6 +46,29 @@ impl Home {
         self.ask().filter(|(_, a)| a.questions.is_empty())
     }
 
+    /// The question whether to switch to the fallback; it comes after all that
+    /// the chats ask.
+    pub(super) fn switch(&self) -> Option<&Offer> {
+        self.offer.as_ref().filter(|_| self.ask().is_none()).map(|o| &o.0)
+    }
+
+    /// The answer to it, if it was on screen long enough to be read.
+    pub(super) fn choose(&mut self, yes: bool, now: Instant) -> Action {
+        self.sync(now);
+        if self.switch().is_none() {
+            return Action::None;
+        }
+        let Some((offer, _)) = self
+            .offer
+            .take_if(|(_, since)| now.saturating_duration_since(*since) >= SEEN)
+        else {
+            self.status = TOO_SOON.into();
+            return Action::None;
+        };
+        self.status.clear();
+        Action::Fallback(offer, yes)
+    }
+
     /// Takes note of what is asked now, on screen from `now` if it is new.
     pub(super) fn sync(&mut self, now: Instant) {
         let there: BTreeSet<Key> = self
@@ -58,6 +85,12 @@ impl Home {
         if self.asked.as_ref().map(|a| &a.0) != key.as_ref() {
             self.asked = key.map(|k| (k, now, Vec::new()));
         }
+        // Behind an ask it is not on screen.
+        if self.asked.is_some()
+            && let Some((_, since)) = &mut self.offer
+        {
+            *since = now;
+        }
         if self.queue().len() < 2 {
             self.list = None;
         }
@@ -68,7 +101,7 @@ impl Home {
         self.sync(now);
         let (key, since, _) = self.asked.as_ref()?;
         if now.saturating_duration_since(*since) < SEEN {
-            self.status = "this just came up: read it, then press again".into();
+            self.status = TOO_SOON.into();
             return None;
         }
         Some(key.clone())
