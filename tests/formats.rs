@@ -1,9 +1,11 @@
-//! `nitty.md` as it is on disk: files written by earlier versions still load,
-//! and what is written back is byte for byte the same format.
+//! `nitty.md`, and the files of a subject shift and of the relay, as they are
+//! on disk: files written by earlier versions still load, and what is written
+//! back is byte for byte the same format.
 
+use nanonities::app::{relay, shift};
 use nanonities::domain::nitty::Nitty;
 use nanonities::domain::nitty::NittyId;
-use nanonities::store::Store;
+use nanonities::store::{Store, held};
 use std::fs;
 use std::path::Path;
 
@@ -265,5 +267,112 @@ fn an_impossible_file_is_refused_by_name() {
         put(dir.path(), "7", &CLOSED.replacen(from, to, 1));
         let error = format!("{:#}", store.all().unwrap_err());
         assert!(error.contains("nitties/7/nitty.md") && error.contains(why), "{error}");
+    }
+}
+
+/// An open chat, for the files next to its `nitty.md`.
+fn open_chat() -> (tempfile::TempDir, Store, Nitty) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::init(dir.path()).unwrap();
+    put(dir.path(), "3", OPEN);
+    let n = store.get(NittyId(3)).unwrap();
+    (dir, store, n)
+}
+
+fn read(n: &Nitty, name: &str) -> Option<String> {
+    fs::read_to_string(n.dir.join(name)).ok()
+}
+
+/// The lines that have waited long enough: each, and whether it is over budget.
+fn due(store: &Store) -> Vec<(String, bool)> {
+    let due = shift::due(store).unwrap();
+    due.into_iter().map(|(_, line, budget)| (line, budget)).collect()
+}
+
+#[test]
+fn a_held_line_is_written_under_its_time_and_its_cut() {
+    let (_dir, store, n) = open_chat();
+    let line = "one\n\ntwo\n";
+    let head = || {
+        let text = read(&n, "shift").unwrap();
+        let (head, rest) = text.split_once('\n').unwrap();
+        assert_eq!(rest, line);
+        let at = head.split(' ').next().unwrap();
+        assert!(at.len() == 13 && at.parse::<u64>().is_ok(), "{at}");
+        head[at.len()..].to_string()
+    };
+    shift::offer(&store, n.id, line).unwrap();
+    assert_eq!(head(), "");
+    shift::offer_budget(&store, n.id, line).unwrap();
+    assert_eq!(head(), " budget");
+    fs::write(n.dir.join("shift-pass"), "").unwrap();
+    shift::offer_split(&store, n.id, line, &"0,2|1|3".parse().unwrap()).unwrap();
+    assert_eq!(head(), " split 0,2|1|3");
+    assert_eq!(read(&n, "shift-pass"), None, "a new line is not let through");
+}
+
+#[test]
+fn a_held_line_loads() {
+    let (_dir, store, n) = open_chat();
+    for (text, line, budget) in [
+        ("1766570000000\na trip\n\nto Rome", "a trip\n\nto Rome", false),
+        ("1766570000000 budget\ngo on", "go on", true),
+        ("1766570000000 split 0|1\nx\n\ny\n", "x\n\ny\n", false),
+        ("1766570000000 split |0|1\nx\n\ny", "x\n\ny", false),
+    ] {
+        fs::write(n.dir.join("shift"), text).unwrap();
+        assert_eq!(due(&store), [(line.to_string(), budget)], "{text}");
+        assert_eq!(shift::waiting_ids(&store).unwrap(), [(n.id, budget)], "{text}");
+    }
+    // Read while it is being written.
+    fs::write(n.dir.join("shift"), "").unwrap();
+    assert_eq!(due(&store), []);
+    assert!(shift::waiting(&store, n.id));
+}
+
+#[test]
+fn a_line_that_waits_for_a_handoff_is_a_file_of_its_own() {
+    let (_dir, store, n) = open_chat();
+    fs::write(n.dir.join("handoff-wait"), "go on\n").unwrap();
+    assert!(shift::waiting(&store, n.id));
+    assert_eq!(shift::waiting_ids(&store).unwrap(), [(n.id, true)]);
+    assert_eq!(due(&store), []);
+    assert_eq!(shift::handoffs_ready(&store).unwrap(), []);
+    fs::write(n.dir.join("handoff.md"), "").unwrap();
+    assert_eq!(shift::handoffs_ready(&store).unwrap(), []);
+    fs::write(n.dir.join("handoff.md"), "done").unwrap();
+    assert_eq!(shift::handoffs_ready(&store).unwrap(), [n.id]);
+}
+
+/// Each word: the one it becomes when the user's next line goes through,
+/// whether tools are refused, and whether the work may go on in a child.
+#[test]
+fn the_words_of_the_relay() {
+    let (_dir, store, n) = open_chat();
+    fs::write(n.dir.join("handoff.md"), "Half.\n\n## Next\n\nThe tests.").unwrap();
+    let tool = r#"{"tool_name":"Read","tool_input":{"file_path":"/x"}}"#;
+    for (word, next, refuses, goes_on) in [
+        (None, None, false, false),
+        (Some("asked"), None, false, true),
+        (Some("stopped"), None, true, true),
+        (Some("stay"), Some("stays"), false, false),
+        (Some("stays"), None, false, false),
+        // Read while it is being written, or not a word of ours.
+        (Some(""), None, false, false),
+        (Some("later"), None, false, false),
+    ] {
+        let file = n.dir.join("relay");
+        match word {
+            Some(w) => fs::write(&file, w).unwrap(),
+            None => assert!(!file.exists()),
+        }
+        fs::write(n.dir.join("waiting"), "").unwrap();
+        assert_eq!(relay::before_tool(&n.dir, tool).is_some(), refuses, "{word:?}");
+        assert_eq!(relay::is_ready(&n), goes_on, "{word:?}");
+        held::through(&store, n.id, "[nanonities] a prompt of n8s").unwrap();
+        assert_eq!(read(&n, "relay").as_deref(), word, "not the user's line");
+        held::through(&store, n.id, "go on").unwrap();
+        assert_eq!(read(&n, "relay").as_deref(), next, "{word:?}");
+        let _ = fs::remove_file(&file);
     }
 }
