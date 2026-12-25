@@ -1,6 +1,6 @@
 //! Tests may run inside a chat that n8s drives, in a tmux pane, under an
 //! agent: none of that may reach them or the processes they start. The
-//! variables a test needs, it sets itself.
+//! variables a test needs, it sets itself. They all have the same time zone.
 
 const INHERITED: [&str; 3] = ["N8S_", "TMUX", "CLAUDE"];
 
@@ -17,4 +17,7 @@ fn forget_the_surrounding_chat() {
             unsafe { std::env::remove_var(&name) };
         }
     }
+    // Central Europe, spelled out: no zone files are needed.
+    // SAFETY: as above.
+    unsafe { std::env::set_var("TZ", "CET-1CEST,M3.5.0,M10.5.0/3") };
 }
