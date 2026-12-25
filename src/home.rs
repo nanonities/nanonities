@@ -23,6 +23,7 @@
 //!
 //! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline.
 
+use crate::activity::Doing;
 use crate::approve;
 use crate::compose::{self, Action, Editor};
 use crate::config;
@@ -42,7 +43,7 @@ use crate::store::Store;
 use crate::submit::{self, Sent};
 use crate::target::{self, Target};
 use crate::text::{columns, visible, whole, wrap};
-use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader};
+use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Reader};
 use crate::topics::Topics;
 use crate::turn::{Turn, clean};
 use anyhow::Result;

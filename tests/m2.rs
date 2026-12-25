@@ -330,7 +330,7 @@ fn the_sidebar_drives_the_workspace() {
     t.type_line(&main_pane(&env), "exit").unwrap();
     // Its row has the mark of 4, which still runs in the same conversation.
     wait_for("the ended mark", || {
-        nanonities::sidebar::gather(ctx)
+        nanonities::rows::gather(ctx)
             .unwrap()
             .iter()
             .any(|r| r.id == 3 && r.mark() == "◌")

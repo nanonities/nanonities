@@ -422,7 +422,7 @@ fn chats_run_headless_under_one_input() {
     let mut tick = |now| {
         idle.tick(
             ctx,
-            &nanonities::sidebar::gather(ctx).unwrap(),
+            &nanonities::rows::gather(ctx).unwrap(),
             &Default::default(),
             limits,
             now,

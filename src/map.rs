@@ -7,9 +7,9 @@
 //! One that would start too far to the right starts anew on the left, after
 //! the title of the chat it came out of.
 
+use crate::activity::Doing;
 use crate::store::Store;
 use crate::text::{cut, wide};
-use crate::timeline::Doing;
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;

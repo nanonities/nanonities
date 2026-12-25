@@ -295,7 +295,7 @@ fn pi_chats_run_headless_too() {
     let mut tick = |now| {
         idle.tick(
             ctx,
-            &nanonities::sidebar::gather(ctx).unwrap(),
+            &nanonities::rows::gather(ctx).unwrap(),
             &Default::default(),
             limits,
             now,

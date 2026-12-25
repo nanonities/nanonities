@@ -866,7 +866,7 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
             "the decision stays the user's"
         );
     };
-    let row = || nanonities::sidebar::gather(ctx).unwrap().remove(0);
+    let row = || nanonities::rows::gather(ctx).unwrap().remove(0);
     ask(true);
     assert!(!n.file(ASKING).exists(), "a driver has its own questions");
     assert_eq!(row().mark(), "●");

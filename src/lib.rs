@@ -1,5 +1,6 @@
 //! nanonities: a tree of short LLM agent sessions, one subject each.
 
+pub mod activity;
 pub mod approve;
 pub mod classify;
 pub mod clock;
@@ -17,6 +18,7 @@ pub mod driver;
 pub mod embedding;
 pub mod entry;
 pub mod feedback;
+pub mod feedback_popup;
 pub mod flow;
 pub mod harness;
 pub mod headless;
@@ -39,7 +41,9 @@ pub mod pane;
 pub mod prompt;
 pub mod relay;
 pub mod returns;
+pub mod rows;
 pub mod run;
+pub mod screen;
 pub mod search;
 pub mod selected;
 pub mod shift;

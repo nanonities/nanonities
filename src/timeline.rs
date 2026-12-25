@@ -18,13 +18,13 @@
 //! scroll bar stands on the right edge. There the conversations stand by when
 //! the user last opened them (point 21).
 
+use crate::activity::{Doing, midturn, urgency};
 use crate::ctx::Ctx;
 use crate::entry::Entry;
 use crate::flow::Flows;
 use crate::nitty::{Nitty, State, WAITING};
 use crate::run;
 use crate::selected::selected_path;
-use crate::sidebar::{midturn, urgency};
 use crate::store::Store;
 use crate::text::{cut, wrap};
 use crate::thread;
@@ -53,39 +53,6 @@ const WHEEL: usize = 3;
 pub(crate) const CROSS: &str = " ✕ ";
 /// Its columns, all of which take the click.
 pub(crate) const CROSS_WIDTH: u16 = 3;
-
-/// What a chat is doing.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum Doing {
-    /// In the middle of a turn.
-    Running,
-    /// Stopped in the middle of a turn: a permission, or a question.
-    Asks,
-    /// Its turn ended, and jobs it started still run.
-    Background,
-    /// Its turn ended with a question.
-    Waiting,
-    /// Its turn ended without one.
-    Finished,
-    /// Open, without a process.
-    Ended,
-    Closed,
-}
-
-impl Doing {
-    /// The mark, as in the sidebar, and the words after a folded prompt.
-    pub(crate) fn says(self) -> (&'static str, &'static str) {
-        match self {
-            Doing::Running => ("●", "running"),
-            Doing::Asks => ("!", "waits for your answer"),
-            Doing::Background => ("◐", "in background"),
-            Doing::Waiting => ("◆", "waiting for you"),
-            Doing::Finished => ("✓", "finished"),
-            Doing::Ended => ("◌", ""),
-            Doing::Closed => (" ", "closed"),
-        }
-    }
-}
 
 /// What a divider or a folded line says of a chat.
 #[derive(Debug, Clone, PartialEq)]

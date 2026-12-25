@@ -459,7 +459,7 @@ fn main() -> Result<()> {
                 let text = std::io::read_to_string(std::io::stdin())?;
                 nanonities::feedback::taken(&ctx, id, &format!("/feedback {text}"))?;
             } else {
-                nanonities::feedback::run(&ctx, id)?;
+                nanonities::feedback_popup::run(&ctx, id)?;
             }
         }
         Cmd::Timeline => nanonities::timeline::run(&Ctx::new(Store::find(&cwd)?)?)?,

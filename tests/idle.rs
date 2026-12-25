@@ -80,7 +80,7 @@ fn an_idle_process_ends_and_its_chat_goes_on() {
     assert_eq!(store.get(idle).unwrap().meta.state, State::Open);
     // The oldest of six: below the lines the sidebar shows.
     let row = || {
-        nanonities::sidebar::gather(&env.ctx)
+        nanonities::rows::gather(&env.ctx)
             .unwrap()
             .into_iter()
             .find(|r| r.id == idle)
