@@ -1,14 +1,13 @@
 //! The notice: a running session learns that a shared file changed.
 //!
 //! A nitty watches the project's `AGENTS.md`, the files of its kind
-//! (`kind.rs`), its topic's
-//! `nanonities/topics/<name>/AGENTS.md` and the `AGENTS.md` of each of its
-//! ancestors (Shared knowledge points 5 and 7): never a sibling's, never
-//! its own. `seen.json`, in the nitty's folder, holds the text of each
-//! watched file as the session last saw it. When the user sends the next
-//! line, the hook adds a note after it with the diff since then, and the
-//! seen text moves on. Nothing is sent while the user is not writing, and
-//! the note goes at the end of the context, so the cache stays valid.
+//! (`kind.rs`), its topic's `nanonities/topics/<name>/AGENTS.md` and the
+//! `AGENTS.md` of each of its ancestors: never a sibling's, never its own.
+//! `seen.json`, in the nitty's folder, holds the text of each watched file as
+//! the session last saw it. When the user sends the next line, the hook adds
+//! a note after it with the diff since then, and the seen text moves on.
+//! Nothing is sent while the user is not writing, and the note goes at the
+//! end of the context, so the cache stays valid.
 //!
 //! On reopen the same note travels with the resume message: the seen text
 //! is kept while the nitty is closed.

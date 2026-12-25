@@ -1,5 +1,5 @@
-//! The relay (The slice, point 8): a budget cut inside a turn. A build is
-//! one long turn, so the cut between the user's lines never sees it.
+//! The relay: a budget cut inside a turn. A build is one long turn, so the
+//! cut between the user's lines never sees it.
 //!
 //! After every tool call n8s reads the context. At `[budget] relay` the
 //! session is asked, once a turn, to commit and write `handoff.md`; at
@@ -209,8 +209,8 @@ fn seed(store: &Store, n: &Nitty, handoff: &str) -> Result<String> {
 }
 
 /// Opens the child that goes on with the work: in the same conversation, on
-/// the same harness and model, of the same kind. It takes the main area only from its parent,
-/// which stays open.
+/// the same harness and model, of the same kind. It takes the main area only
+/// from its parent, which stays open.
 pub fn start(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let seed = seed(&ctx.store, &n, &held::handoff(&n)?)?;

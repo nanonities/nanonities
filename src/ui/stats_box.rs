@@ -1,6 +1,6 @@
-//! The statistics: how much was sent and read again, in the map's band (UI
-//! points 22 to 24). A bar graph on top, the figures below it by scrolling. A
-//! click on the left pane's foot opens and closes it (`sidebar.rs`).
+//! The statistics: how much was sent and read again, in the map's band. A bar
+//! graph on top, the figures below it by scrolling. A click on the left
+//! pane's foot opens and closes it (`sidebar.rs`).
 
 use crate::domain::clock;
 use crate::domain::nitty::NittyId;

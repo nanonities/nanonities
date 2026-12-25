@@ -1,5 +1,5 @@
 //! `n8s move`: a chat placed wrongly goes under another one, or to the top,
-//! with its replies (Subject shift point 14). No session is changed.
+//! with its replies. No session is changed.
 //!
 //! Folders nest as the tree, so a move renames the chat's folder. But a
 //! session was told absolute paths when it started: its return file, in its

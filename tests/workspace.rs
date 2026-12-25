@@ -1,5 +1,5 @@
-//! M2 end to end: the sidebar, driven with tmux keys on a private server,
-//! with the fake harness in place of pi (see `common`).
+//! The workspace end to end: the sidebar, driven with tmux keys on a private
+//! server, with the fake harness in place of pi (see `common`).
 
 mod common;
 

@@ -343,8 +343,8 @@ pub fn handoffs_ready(store: &Store) -> Result<Vec<NittyId>> {
 }
 
 /// The budget cut's child: under the same nitty, on the same harness, of the
-/// same kind,
-/// seeded with the handoff and then the user's line. The parent stays open.
+/// same kind, seeded with the handoff and then the user's line. The parent
+/// stays open.
 pub fn commit_handoff(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let waits = held::handing_off(&n)?.with_context(|| format!("nitty {id}: no line waits for a handoff"))?;

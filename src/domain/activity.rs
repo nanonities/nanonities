@@ -1,7 +1,6 @@
 //! What a chat is doing: whether it runs, whether it is in the middle of a turn,
 //! and which chat wants the user first.
 
-/// Whether a nitty's harness runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Run {
     Running,

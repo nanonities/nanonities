@@ -1,25 +1,24 @@
 //! `n8s home`: the right side of the workspace when `headless` is on: the
-//! timeline of all chats, and under it one input that names its target
-//! (The composer, point 1).
+//! timeline of all chats, and under it one input that names its target.
 //!
-//! The timeline is an accordion (point 12) of conversations (point 18): only
-//! the one the input writes to is open. A line the user sends folds every
-//! other one, and so does choosing one, with a click, with Alt+Shift+↑/↓ or in
-//! the left pane. A line goes to the conversation's latest chat, whichever of
-//! its chats was chosen; a subject cut goes on in the same flow.
+//! The timeline is an accordion of conversations: only the one the input
+//! writes to is open. A line the user sends folds every other one, and so
+//! does choosing one, with a click, with Alt+Shift+↑/↓ or in the left pane. A
+//! line goes to the conversation's latest chat, whichever of its chats was
+//! chosen; a subject cut goes on in the same flow.
 //!
 //! The conversation comes from the transcripts, as in the timeline alone; the
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
 //! while it is written.
 //!
-//! What the harnesses ask is one queue over all chats (point 16), shown above
-//! the input one at a time, the oldest first, whichever chat the input names.
-//! It is answered with Alt keys, so that no typed line can allow anything; a
-//! typed line answers a question only when the input's title says so. A
-//! permission is asked in plain words, with what would be done on one line;
-//! alt+v opens all of it in the timeline's place, over the answers, and alt+l
-//! the list of all that waits. What is answered without the user, under
-//! auto-yes or a lasting approval, is up to each chat's driver.
+//! What the harnesses ask is one queue over all chats, shown above the input
+//! one at a time, the oldest first, whichever chat the input names. It is
+//! answered with Alt keys, so that no typed line can allow anything; a typed
+//! line answers a question only when the input's title says so. A permission
+//! is asked in plain words, with what would be done on one line; alt+v opens
+//! all of it in the timeline's place, over the answers, and alt+l the list of
+//! all that waits. What is answered without the user, under auto-yes or a
+//! lasting approval, is up to each chat's driver.
 //!
 //! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline;
 //! a click on the left pane's foot shows the statistics (`stats_box.rs`) there.

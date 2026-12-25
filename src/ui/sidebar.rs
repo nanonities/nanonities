@@ -2,13 +2,13 @@
 //!
 //! The conversations (`flow.rs`), the one the user wrote in last on top, each
 //! with its state on a second line: first those that work, ask or did not
-//! start, then what finished, then the stopped and closed ones. Activity moves nothing: it only changes the
-//! mark and the second line. It
-//! rereads the store and tmux every second and holds no state of its own
-//! beyond the cursor, whether it has the keyboard and an input being typed.
-//! It also writes which chat is selected, for the other
-//! panes. The title bar and the selected row light up only while this pane
-//! has the keyboard: otherwise moving here changes nothing visible.
+//! start, then what finished, then the stopped and closed ones. Activity
+//! moves nothing: it only changes the mark and the second line. It rereads
+//! the store and tmux every second and holds no state of its own beyond the
+//! cursor, whether it has the keyboard and an input being typed. It also
+//! writes which chat is selected, for the other panes. The title bar and the
+//! selected row light up only while this pane has the keyboard: otherwise
+//! moving here changes nothing visible.
 
 mod draw;
 mod input;
@@ -200,7 +200,7 @@ impl App {
         list.iter().position(|k| rows[*k].flow == flow)
     }
 
-    /// `n8s` started empty (The composer, point 20).
+    /// `n8s` started empty.
     pub fn start_empty(&mut self) {
         (self.cursor, self.offset) = (None, 0);
         (self.empty, self.fresh) = (true, true);

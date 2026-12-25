@@ -1,4 +1,4 @@
-//! The chat selected in the sidebar, in a file: the composer's lines go to it.
+//! The chat selected in the sidebar, in a file: the lines typed go to it.
 
 use crate::domain::nitty::NittyId;
 use crate::store::Store;

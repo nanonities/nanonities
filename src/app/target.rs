@@ -37,8 +37,8 @@ pub fn target(store: &Store) -> Option<Target> {
     }
 }
 
-/// An empty start of `n8s` (The composer, point 20). The right side shows
-/// only the conversations written in or chosen since.
+/// An empty start of `n8s`. The right side shows only the conversations
+/// written in or chosen since.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Start {
     /// In milliseconds since the epoch, as [`Nitty::last_write`].

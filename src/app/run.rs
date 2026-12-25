@@ -35,8 +35,8 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
 }
 
 /// `n8s` alone: the workspace, about to be shown. With `headless` on it
-/// starts empty (The composer, point 20), unless `start` is `last`, or
-/// another terminal shows it already.
+/// starts empty, unless `start` is `last`, or another terminal shows it
+/// already.
 pub fn start(ctx: &Ctx) -> Result<()> {
     let settings = ctx.launch_settings()?;
     let again = !ctx.tmux.attached();
@@ -165,7 +165,6 @@ pub enum Closed {
     Busy,
 }
 
-/// Whether this chat has the main area.
 pub fn is_shown(ctx: &Ctx, id: NittyId) -> Result<bool> {
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     Ok(ctx.tmux.pane_of(id)?.is_some_and(|p| Some(p.id) == main) || crate::app::home_pane::shown(ctx)? == Some(id))
@@ -222,8 +221,9 @@ pub fn end(ctx: &Ctx, id: NittyId) -> Result<()> {
 }
 
 /// A chat closed under the timeline. When none of its conversation is open
-/// any more, it folds, and an input that wrote to it becomes a new prompt. The target first: the pane reads them the other way
-/// round, and where the input writes is never folded.
+/// any more, it folds, and an input that wrote to it becomes a new prompt.
+/// The target first: the pane reads them the other way round, and where the
+/// input writes is never folded.
 pub fn closed(ctx: &Ctx, id: NittyId) -> Result<()> {
     let all = ctx.store.all()?;
     let flows = Flows::new(&all);

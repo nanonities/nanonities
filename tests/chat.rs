@@ -1,5 +1,5 @@
-//! M1 end to end: real tmux on a private socket, a fake harness in place of
-//! pi (see `common`).
+//! A chat from start to return, end to end: real tmux on a private socket, a
+//! fake harness in place of pi (see `common`).
 
 mod common;
 

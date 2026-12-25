@@ -1,7 +1,7 @@
-//! The map: which chat came out of which, in a band above the conversation
-//! (UI point 21). A lane runs left to right in time: a chat, then the first
-//! one that came out of it, and so on; what else came out of a chat drops to
-//! a lane of its own below. No ids: a click opens a chat.
+//! The map: which chat came out of which, in a band above the conversation. A
+//! lane runs left to right in time: a chat, then the first one that came out
+//! of it, and so on; what else came out of a chat drops to a lane of its own
+//! below. No ids: a click opens a chat.
 //!
 //! A lane too long for the window keeps its newest end, after `‹ 12 earlier`.
 //! One that would start too far to the right starts anew on the left, after

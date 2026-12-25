@@ -1,7 +1,7 @@
-//! Feedback about n8s itself, as an issue on its repository (Contributions
-//! points 1 to 4, 7 and 8). `/feedback <text>`, or an agent when the user
-//! allows it, writes a draft; a popup shows all that will be published, and
-//! n8s sends exactly that after the user's yes. The agent never sends.
+//! Feedback about n8s itself, as an issue on its repository.
+//! `/feedback <text>`, or an agent when the user allows it, writes a draft; a
+//! popup shows all that will be published, and n8s sends exactly that after
+//! the user's yes. The agent never sends.
 
 use crate::app::ctx::{Ctx, enabled};
 use crate::domain::nitty::NittyId;

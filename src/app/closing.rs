@@ -40,9 +40,9 @@ pub fn builds_ready(store: &Store) -> Result<Vec<NittyId>> {
 }
 
 /// Closes the nitty and starts the build under it, on the same harness and
-/// model, as a task or the kind it names. The build takes the main area only from the chat it came from.
-/// Closed first: a build that fails to start is never tried twice, and the
-/// return stays to continue from.
+/// model, as a task or the kind it names. The build takes the main area only
+/// from the chat it came from. Closed first: a build that fails to start is
+/// never tried twice, and the return stays to continue from.
 pub fn start_build(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let ret = n.read_return()?.unwrap_or_default();
