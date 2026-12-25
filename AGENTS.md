@@ -34,7 +34,7 @@ Decided (2026-12-23, nitties 41 and 43), the words the user sees:
 
 - **chat**: what the user starts with a prompt. "Nitty" stays the
   internal name for it.
-- **reply**: a chat that came out of another one, shown indented under it.
+- **reply**: a chat placed under another one, whose topic it goes on with.
 - **topic**: a group of similar chats, made by n8s, never created by hand
   and never sent text. It replaces "channel".
 - **subject**: what one chat holds. "Topic shift" is now "subject shift".
@@ -50,8 +50,10 @@ Decided (2026-12-23, nitties 41 and 43), the words the user sees:
   (open point 18).
 - **seed**: the text a nitty's session starts from. **return**: the text
   it leaves when it closes (decided, files, open points).
-- **deepen**: a child on a narrower question. **branch**: a sibling on a
-  new subject that came up.
+- **parent, child, sibling** (decided 2026-12-25, nitty 190): the tree is
+  only graphical. A child goes on with its parent's topic; siblings are
+  different continuations of one parent. The link never gives a chat any
+  context: contexts are isolated (n8s topic, Subject shift, "The tree").
 - **kind** (decided 2026-12-25, nitty 153; built in nitty 154): what a chat is
   for, `talk` or `task`, or one a project adds. It selects the
   instructions the chat gets (n8s topic, Closing 14 to 18).

@@ -19,9 +19,12 @@ notice the new subject, ask for a handoff, clear, paste.
 1. Each nitty is an independent session of its own harness and lives on
    its own. Nitties are isolated: no context flows between them, or the
    sessions would grow long again.
-2. The tree is semantic only. An edge records the flow of thought (where
-   an idea came from), not a functional link. A parent may close while
-   its children are still open.
+2. The tree is only graphical (2026-12-25, nitty 190): a parent decides
+   what is shown above a chat, never what the chat knows. A child goes on
+   with its parent's topic; siblings are different continuations of the
+   same parent. A chat knows only the shared files, its seed, and the
+   conversations n8s points it to (n8s topic, Subject shift, "The tree").
+   A parent may close while its children are still open.
 3. A seed is self-contained: someone with no history can act on it. It
    either points to where the knowledge is written ("open point 1 in
    `AGENTS.md`") or carries the needed information inline. Writing to a
@@ -29,11 +32,10 @@ notice the new subject, ask for a handoff, clear, paste.
 4. Sessions run in parallel, as several terminal columns do today: a
    proof of concept building in one, a brainstorm in another, a
    benchmark in a third. One session at a time is not acceptable.
-5. A nitty receives only what its level of the tree needs: from its
-   parents a summary, from its siblings nothing. Decided (2026-12-24,
-   nitty 98): it also gets a summary of the chats it came from, and may
-   read their conversations when a line refers back to them (n8s topic,
-   The composer, point 19).
+5. A nitty receives nothing through its place in the tree (point 2).
+   Decided (2026-12-24, nitty 98): it gets a summary of the chats its line
+   was typed in, and may read their conversations when a line refers back
+   to them (n8s topic, The composer, point 19).
 6. The aim, seen from the user: something that looks like one terminal
    standing still, while underneath it moves to a new nitty at each new
    subject, each time with a small context.
@@ -51,10 +53,10 @@ Proposed:
    that others need is written into a shared file as soon as the
    maintainer confirms it, not when the nitty closes.
 
-Decided (2026-12-22, nitty 25; built in nitty 24, `src/notice.rs`):
+Decided (2026-12-22, nitty 25; built in nitty 24, `src/store/notice.rs`):
 
-3. Notice to a running session. A nitty watches the root `AGENTS.md`
-   and the `AGENTS.md` of each ancestor, never a sibling's or its own.
+3. Notice to a running session. A nitty watches the root `AGENTS.md`,
+   its topic's file and its kind's files, never another chat's (built).
    `seen.json` in the nitty's folder keeps each file's text as the
    session last saw it, recorded when the session starts. When a line
    goes through to the session, the hook adds a note after it, starting
@@ -72,18 +74,16 @@ Decided (2026-12-22, nitty 25; built in nitty 24, `src/notice.rs`):
    it still does. An edit that cannot be placed for certain is noted, as
    are edits through shell commands and by subagents. Reopened or
    resumed without a message, the notice waits for the next line.
-5. Decided: hierarchical summaries: `AGENTS.md` is the root
-   of the tree, and each nitty folder holds its own `AGENTS.md`, a
-   summary for everything below it. A nitty reads the files of its
-   ancestors and never a sibling's (model point 5). A change notifies
-   only the nitties below it. Decided: each level's `AGENTS.md` is
+5. (Replaced on 2026-12-25, nitty 190: an `AGENTS.md` in each nitty's
+   folder, read by the chats below it. The levels are now those of point
+   8.) Still decided: each level's `AGENTS.md` is
    written by the nitty that made the decision, at the level the
    decision affects, after the maintainer confirms it: a project-wide
    decision goes straight into the root `AGENTS.md`; a decision that
    matters only inside one topic goes into that topic's file and
    stays there, in its history, when the topic closes. Nothing is
    moved up later, so no promoter is needed.
-6. Built (nitty 58, `src/note.rs`):
+6. Built (nitty 58, `src/store/note.rs`):
    `n8s note <chat> <text>` queues a message for one chat. The hook adds
    it once after the chat's next line, marked `[n8s note]`, after the
    notice and in the order queued. Nothing is sent while the user is not
@@ -109,12 +109,12 @@ Decided (2026-12-22, nitties 30 and 31):
    Changed (2026-12-25, nitty 165; built in nitty 166): a shared
    topic's id is its folder's name, and `topics.toml` left git for
    `.nanonities/` (n8s topic, Storage).
-8. Three levels: the root holds project-wide decisions, the topic's
-   file holds one topic's decisions, and a nitty's own file exists
-   only when its subtree has decisions of its own. A decision goes into
+8. Two levels: the root holds project-wide decisions, the topic's
+   file holds one topic's decisions. A decision goes into
    the narrowest file that already exists and covers it; no file is
    created just because a nitty decided something. A nitty reads the
-   root, its topic's file and its ancestors' files that exist.
+   root and its topic's file, never its parents' (nitty 190; not built
+   yet: the first message still lists the parents' files that exist).
 9. The root is split once, as an exception to point 5's "nothing is
    moved later": a short project file (the model, terms, working rules)
    and the n8s topic's file (how n8s is built: milestones, the state of

@@ -8,9 +8,10 @@ What a chat that builds needs besides the root `AGENTS.md`.
   (Shared knowledge point 1, in the root).
 - The main working tree often holds uncommitted changes of others: never
   discard or commit them.
-- Test with the `N8S_*` variables unset, or five hook tests fail in a chat
-  that n8s drives: `unset ${!N8S_@}; cargo test 2>&1 | tail -20`. More
-  about the tests is in the n8s topic's file, "State of the code".
+- Before a merge, `cargo fmt --check`, `cargo clippy --all-targets -- -D
+  warnings` and `cargo test 2>&1 | tail -20` pass; nothing needs to be
+  unset. More about the tests is in the n8s topic's file, "State of the
+  code".
 - Keep output short: search first, read only the lines you need, cut long
   output with `tail`.
 - When something is built, say so at its point in the topic's file, and
