@@ -4,10 +4,11 @@
 use crate::app::tmux::Tmux;
 use crate::domain::config::{self, CONFIG_ENV, Layer, Settings};
 use crate::domain::harness::Harness;
+use crate::domain::keys::Keys;
 use crate::domain::nitty::{Nitty, State};
 use crate::store::Store;
 use crate::store::config_file;
-use anyhow::{Result, bail};
+use anyhow::{Result, anyhow, bail};
 use std::path::PathBuf;
 
 /// Whether the user turned it on, in their own configuration. A project's is
@@ -71,6 +72,17 @@ impl Ctx {
 
     pub(crate) fn project(&self) -> Result<Layer> {
         Ok(Layer::load(&self.store.config_path())?)
+    }
+
+    /// The shortcuts, from the files as they are now.
+    pub fn keys(&self) -> Result<Keys> {
+        let global = match &self.global_path {
+            Some(p) => Layer::load(p)?,
+            None => self.global.clone(),
+        };
+        let all = global.over(self.project()?);
+        let focus = all.focus_key.as_deref().unwrap_or(config::DEFAULT_FOCUS_KEY);
+        Keys::new(&all.keys, &all.screen_keys, focus).map_err(|e| anyhow!(e))
     }
 
     /// The harness a new nitty starts on, before a toggle.

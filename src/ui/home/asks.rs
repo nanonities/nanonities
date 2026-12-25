@@ -97,7 +97,7 @@ impl Home {
 
     /// Whether something else is in the timeline's place.
     pub(super) fn covered(&self) -> bool {
-        self.list.is_some() || self.reading()
+        self.menu.is_some() || self.list.is_some() || self.reading()
     }
 
     pub(super) fn toggle_full(&mut self) {
@@ -142,7 +142,7 @@ impl Home {
     }
 }
 
-/// The kinds alt+g approves: only the new ones, if any is.
+/// The kinds a lasting yes approves: only the new ones, if any is.
 pub(super) fn offered(a: &Ask) -> &[String] {
     if a.new_kinds.is_empty() { &a.kinds } else { &a.new_kinds }
 }

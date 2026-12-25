@@ -296,6 +296,52 @@ fn a_permission_needs_an_alt_key_and_shows_all_it_would_do() {
 }
 
 #[test]
+fn the_menu_answers_only_what_was_asked_when_it_opened() {
+    let live = |id: &str| Live {
+        busy: true,
+        turn: turn(Vec::new()),
+        asks: vec![Ask {
+            id: id.into(),
+            ..bash("rm -r build")
+        }],
+        ..Live::default()
+    };
+    let enter = |h: &mut Home| {
+        let k = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+        h.key(k, Instant::now() + SEEN)
+    };
+    let (mut h, _d) = home(live("R"));
+    screen(&mut h);
+    press(&mut h, '?', KeyModifiers::NONE);
+    assert!(h.menu.is_some() && h.editor.is_empty());
+    let yes = Request::Answer {
+        id: "R".into(),
+        answer: Answer::Allow,
+    };
+    let mut other = h.known.get(&NittyId(1)).unwrap().live.clone();
+    assert_eq!(enter(&mut h), tell(NittyId(1), yes));
+
+    // Another ask came while the menu was open.
+    let (mut h, _d) = home(live("R"));
+    screen(&mut h);
+    press(&mut h, '?', KeyModifiers::NONE);
+    other.as_mut().unwrap().asks[0].id = "S".into();
+    h.known.get_mut(&NittyId(1)).unwrap().live = other;
+    assert_eq!(enter(&mut h), Action::None);
+    assert!(
+        h.menu.is_none() && h.status.contains("nothing was answered"),
+        "{}",
+        h.status
+    );
+
+    // After a space or other text it is a letter.
+    press(&mut h, 'a', KeyModifiers::NONE);
+    press(&mut h, '?', KeyModifiers::NONE);
+    assert!(h.menu.is_none());
+    assert_eq!(h.editor.text(), "a?");
+}
+
+#[test]
 fn alt_m_switches_the_mode_which_is_always_shown() {
     let (mut h, _d) = home(Live::default());
     let foot = |h: &mut Home| screen(h).lines().last().unwrap().to_string();
@@ -1019,9 +1065,9 @@ fn a_typed_line_answers_a_question_only_when_the_title_says_so() {
 }
 
 #[test]
-fn alt_shift_arrows_walk_the_chats_and_plain_ones_scroll() {
+fn alt_arrows_walk_the_chats_and_plain_ones_scroll() {
     let (mut h, _d) = three(Live::default());
-    let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+    let both = KeyModifiers::ALT;
     assert_eq!(arrow(&mut h, KeyCode::Down, both), Action::None, "3 is the last");
     // Two at once: each one counts.
     assert_eq!(arrow(&mut h, KeyCode::Up, both), Action::Step(NittyId(2)));
@@ -1054,7 +1100,7 @@ fn order(h: &Home) -> Vec<NittyId> {
 #[test]
 fn opening_moves_a_chat_to_the_bottom_and_stepping_does_not() {
     let (mut h, _d) = three(Live::default());
-    let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+    let both = KeyModifiers::ALT;
     assert_eq!(
         (arrow(&mut h, KeyCode::Up, both), arrow(&mut h, KeyCode::Up, both)),
         (Action::Step(NittyId(2)), Action::Step(NittyId(1)))
@@ -1128,7 +1174,7 @@ fn a_start_empties_the_right_side_but_for_what_is_asked_and_typed() {
         Action::None
     );
     // The last conversation comes in, alone, and the offer goes.
-    let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
+    let both = KeyModifiers::ALT;
     assert_eq!(arrow(&mut h, KeyCode::Up, both), Action::Step(NittyId(3)));
     let s = screen(&mut h);
     assert!(
@@ -1334,12 +1380,12 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
         (
             Sent::Split,
             None,
-            "several subjects: each opens a chat; alt+shift+s keeps one chat",
+            "several subjects: each opens a chat; esc keeps one chat",
         ),
         (
             Sent::Budget,
             None,
-            "over budget: a handoff first, then a new chat; alt+shift+s keeps it here",
+            "over budget: a handoff first, then a new chat; esc keeps it here",
         ),
         (
             Sent::Screen(NittyId(1)),

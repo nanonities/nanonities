@@ -4,13 +4,13 @@ use super::Home;
 use super::asks::offered;
 use crate::app::target::Target;
 use crate::domain::activity::Doing;
+use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
 use crate::harness::drive::Request;
 use crate::harness::driver::Answer;
 use crate::ui::compose::EditorAction;
-use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
-};
+use crate::ui::keys::asked;
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use std::time::Instant;
 
 const WHEEL: isize = 3;
@@ -35,8 +35,18 @@ pub(super) enum Action {
     Mode,
     /// Shows or hides the map.
     Map,
-    /// A `✕`: closes the chat.
+    /// Opens or closes the statistics.
+    Stats,
+    /// A `✕`, or its key: closes the chat.
     Close(NittyId),
+    /// The input is for a new chat, and has the keyboard.
+    New(bool),
+    /// The line about to be moved to a new chat stays.
+    KeepHere,
+    /// The left pane does it.
+    Pass(Verb, usize),
+    /// The menu was opened from the left pane: the keyboard goes back there.
+    Back,
 }
 
 impl Action {
@@ -99,7 +109,7 @@ impl Home {
         })
     }
 
-    /// Alt+Shift+↑/↓: to the chat above or below, as the timeline has them.
+    /// To the chat above or below, as the timeline has them.
     /// It stays in its place, or each step would go back and forth between
     /// the same two.
     pub(super) fn step(&mut self, by: isize) -> Action {
@@ -151,7 +161,7 @@ impl Home {
     }
 
     /// Ends every auto-yes.
-    fn auto_off(&mut self) -> Action {
+    pub(super) fn auto_off(&mut self) -> Action {
         let on: Vec<_> = self
             .known
             .iter()
@@ -166,13 +176,17 @@ impl Home {
     }
 
     /// Yes to this kind of command, in every chat, from now on.
-    fn lasting(&mut self, now: Instant) -> Action {
+    pub(super) fn lasting(&mut self, now: Instant) -> Action {
         let Some((_, a)) = self.permission() else {
             return Action::None;
         };
         let kinds = offered(a).to_vec();
         if kinds.is_empty() {
-            self.status = "this one cannot be approved for good: alt+y or alt+n".into();
+            self.status = format!(
+                "this one cannot be approved for good: {} or {}",
+                self.label(Verb::Yes),
+                self.label(Verb::No)
+            );
             return Action::None;
         }
         let Some(key) = self.current(now) else {
@@ -218,39 +232,42 @@ impl Home {
             return Action::None;
         }
         self.report = None;
-        let alt = k.modifiers.contains(KeyModifiers::ALT);
-        let permission = self.permission().is_some();
+        if let Some(a) = asked(&self.keys, &k, !self.editor.is_empty() && self.menu.is_none()) {
+            // The same key closes the menu, another one acts at once.
+            return match self.menu.take() {
+                Some(open) if a.verb == Verb::Menu => {
+                    if open.menu.back {
+                        Action::Back
+                    } else {
+                        Action::None
+                    }
+                }
+                _ => self.act(a.verb, a.i, a.sign, now),
+            };
+        }
+        if let Some(open) = &mut self.menu {
+            let p = open.menu.key(&k);
+            return self.picked(p, now);
+        }
         match k.code {
-            KeyCode::Char('y') if alt && permission => return self.answer(Answer::Allow, now),
-            KeyCode::Char(c @ ('a' | 'A')) if alt => {
-                return self.auto(c == 'A' || k.modifiers.contains(KeyModifiers::SHIFT), now);
+            // Between the lines of the input, when it has several.
+            KeyCode::Up | KeyCode::Down => {
+                let by = if k.code == KeyCode::Up { -1 } else { 1 };
+                if self.covered() || !self.editor.step(by, self.typed) {
+                    self.scroll(by);
+                }
             }
-            KeyCode::Char('g') if alt => return self.lasting(now),
-            KeyCode::Char('o') if alt => return self.auto_off(),
-            KeyCode::Char('m' | 'M')
-                if alt && (k.code == KeyCode::Char('M') || k.modifiers.contains(KeyModifiers::SHIFT)) =>
-            {
-                return Action::Map;
-            }
-            KeyCode::Char('m') if alt => return Action::Mode,
-            KeyCode::Char('l') if alt => self.toggle_list(),
-            KeyCode::Char('n') if alt && self.ask().is_some() => return self.answer(Answer::Deny, now),
-            KeyCode::Char('v' | 'V') if alt && permission => self.toggle_full(),
-            KeyCode::Char(c @ '1'..='9') if alt => {
-                let i = c as usize - '1' as usize;
-                let label = self.question().and_then(|q| q.options.get(i)).map(|o| o.0.clone());
-                return label.map_or(Action::None, |l| self.reply(l, now));
-            }
-            KeyCode::Up | KeyCode::Down if alt && k.modifiers.contains(KeyModifiers::SHIFT) => {
-                return self.step(if k.code == KeyCode::Up { -1 } else { 1 });
-            }
-            KeyCode::Up => self.scroll(-1),
-            KeyCode::Down => self.scroll(1),
             KeyCode::PageUp => self.scroll(-self.page()),
             KeyCode::PageDown => self.scroll(self.page()),
             // Meant for what is open, not for the turn.
             KeyCode::Esc if self.list.is_some() => self.list = None,
             KeyCode::Esc if self.reading() => self.full = None,
+            KeyCode::Esc if self.stays() => {
+                self.held_since = None;
+                self.new_waits = false;
+                self.held.clear();
+                return Action::KeepHere;
+            }
             KeyCode::Esc if self.busy() => {
                 let Target::Chat(id) = self.destination() else {
                     return Action::None;
@@ -266,14 +283,8 @@ impl Home {
                 self.set_target(Target::Chat(id));
                 return Action::Focus(id);
             }
-            // Only a new chat chooses its harness.
-            KeyCode::Char('h' | 'H') if alt => {
-                if let Target::New { other } = self.destination() {
-                    self.target = Some(Target::New { other: !other });
-                }
-            }
             // Enter alone starts a chat that was only proposed.
-            KeyCode::Enter if self.editor.text().trim().is_empty() && !alt => {
+            KeyCode::Enter if self.editor.text().trim().is_empty() && k.modifiers.is_empty() => {
                 if !self.sending && self.chat().is_some_and(|k| k.nitty.state() == State::Proposed) {
                     return Action::Send(String::new());
                 }
@@ -301,6 +312,22 @@ impl Home {
     }
 
     pub(super) fn mouse(&mut self, m: MouseEvent, now: Instant) -> Action {
+        if let Some(open) = &mut self.menu {
+            match m.kind {
+                MouseEventKind::ScrollUp => open.menu.step(-1),
+                MouseEventKind::ScrollDown => open.menu.step(1),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(p) = open.menu.click(m.column, m.row) {
+                        return self.picked(p, now);
+                    }
+                    self.menu = None;
+                }
+                _ => {}
+            }
+            if self.menu.is_some() {
+                return Action::None;
+            }
+        }
         let mapped = self.map.holds(m.column, m.row);
         let counted = self.stats.holds(m.column, m.row);
         match m.kind {

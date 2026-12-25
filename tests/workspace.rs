@@ -6,6 +6,7 @@ mod common;
 use common::{Env, args, wait_for};
 use nanonities::app::run;
 use nanonities::domain::harness::Harness;
+use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::{RETURN, State};
 use std::process::Command;
@@ -71,7 +72,10 @@ fn select(env: &Env, title: &str) {
     wait_for(&format!("the cursor on {title}"), || {
         let Some((at, to)) = places() else { return false };
         if at != to && pressed_at != Some((at, to)) {
-            env.ctx.tmux.keys(&side, &[if to > at { "j" } else { "k" }]).unwrap();
+            env.ctx
+                .tmux
+                .keys(&side, &[if to > at { "Down" } else { "Up" }])
+                .unwrap();
             pressed_at = Some((at, to));
         }
         at == to
@@ -177,7 +181,7 @@ fn the_sidebar_drives_the_workspace() {
 
     // n: another chat takes the main area; the first keeps running.
     t.select(&ws.sidebar).unwrap();
-    t.keys(&ws.sidebar, &["n"]).unwrap();
+    t.keys(&ws.sidebar, &["C-n"]).unwrap();
     wait_for("the new prompt again", composing);
     wait_for("the keyboard on it", || active(&main_pane(&env)));
     t.type_line(&main_pane(&env), "Second topic").unwrap();
@@ -232,14 +236,14 @@ fn the_sidebar_drives_the_workspace() {
 
     // Alt+Shift+n, as tmux forwards it; esc goes back to the chat
     // and keeps the draft.
-    t.keys(&ws.sidebar, &["M-N"]).unwrap();
+    t.sign(&ws.sidebar, Verb::New, 0).unwrap();
     wait_for("the input", composing);
     t.keys(&main_pane(&env), &["d", "r", "a", "f", "t"]).unwrap();
     wait_for("the draft", || screen(&env, &main_pane(&env)).contains("> draft"));
     t.keys(&main_pane(&env), &["Escape"]).unwrap();
     wait_for("2 back", || shown(&env, NittyId(2)));
     assert!(active(&main_pane(&env)));
-    t.keys(&ws.sidebar, &["n"]).unwrap();
+    t.keys(&ws.sidebar, &["C-n"]).unwrap();
     wait_for("the draft again", || screen(&env, &main_pane(&env)).contains("> draft"));
     t.keys(&main_pane(&env), &["C-u"]).unwrap();
 
@@ -302,7 +306,7 @@ fn the_sidebar_drives_the_workspace() {
             .lines()
             .any(|l| l.contains("A message") && l.contains('↩'))
     });
-    t.keys(&ws.sidebar, &["x"]).unwrap();
+    t.keys(&ws.sidebar, &["M-x"]).unwrap();
     wait_for("3 closed", || state(&env, NittyId(3)) == State::Closed);
 
     // Enter on a closed nitty: its card, with its return and a prompt.
@@ -313,7 +317,7 @@ fn the_sidebar_drives_the_workspace() {
     assert!(screen(&env, &main_pane(&env)).contains("Write to reopen it"));
 
     // c: continue from it; the proposal shows its seed; writing starts it.
-    t.keys(&ws.sidebar, &["c"]).unwrap();
+    t.keys(&ws.sidebar, &["M-c"]).unwrap();
     wait_for("4's card", || {
         store.all().unwrap().len() == 4 && shown(&env, NittyId(4))
     });
@@ -367,7 +371,7 @@ fn the_sidebar_drives_the_workspace() {
 
     // x twice closes in the middle of a turn, with a collected return. The
     // pane was in the main area: it shows the card.
-    t.keys(&ws.sidebar, &["x", "x"]).unwrap();
+    t.keys(&ws.sidebar, &["M-x", "M-x"]).unwrap();
     wait_for("3 closed again", || state(&env, NittyId(3)) == State::Closed);
     assert!(
         store
@@ -400,7 +404,7 @@ fn the_sidebar_drives_the_workspace() {
     });
 
     // Alt+Shift+h opens the new prompt on claude, then Enter starts it.
-    t.keys(&again.sidebar, &["M-H"]).unwrap();
+    t.sign(&again.sidebar, Verb::Harness, 0).unwrap();
     wait_for("claude instead of pi", || {
         screen(&env, &main_pane(&env)).contains("New prompt · claude")
     });

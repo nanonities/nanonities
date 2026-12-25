@@ -31,7 +31,7 @@ A module uses its own layer and the ones above it in this table;
 
 | Layer | What it holds |
 | --- | --- |
-| `domain` | Types and rules: a nitty and its states, a held line, the relay, the verdict on a line, the configuration's layers. It runs nothing. |
+| `domain` | Types and rules: a nitty and its states, a held line, the relay, the verdict on a line, the configuration's layers, the shortcuts (`keys.rs`). It runs nothing. |
 | `store` | The files under `.nanonities/`, read into the domain's types, and the local embedding model. |
 | `harness` | What is particular to pi and Claude Code: launch commands, hooks, transcripts, token counts, and driving them without a screen. |
 | `app` | What the user can do: open, send, close, move. It joins the store, tmux and the harnesses. |
@@ -80,7 +80,7 @@ which the timeline shows. A `Driver` per harness translates its protocol.
 
 1. `shift::offer` writes the line to the chat's folder, as a `SubjectShift`
    (`src/domain/shift.rs`, `src/store/held.rs`).
-2. It waits for one second. In that time Alt+Shift+s sends it to the chat it
+2. It waits for one second. In that time `esc` sends it to the chat it
    was written for (`shift::keep_here`).
 3. Then the sidebar calls `shift::accept`, which opens a new chat with it, or
    one for each new subject in it.

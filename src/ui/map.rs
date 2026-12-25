@@ -223,6 +223,8 @@ impl Lanes {
 #[derive(Default)]
 pub struct Map {
     pub on: bool,
+    /// The key that hides it, if it has one.
+    pub key: String,
     pub nodes: Vec<Node>,
     /// The first lane on screen.
     top: usize,
@@ -283,14 +285,15 @@ impl Map {
         } else {
             String::new()
         };
+        let hides = if self.key.is_empty() {
+            String::new()
+        } else {
+            format!("{} hides ", self.key)
+        };
         let head = Rect { height: 1, ..area };
         f.render_widget(Paragraph::new(" MAP".bold()), head);
         f.render_widget(
-            Paragraph::new(
-                Line::from(format!("{more}alt+shift+m hides "))
-                    .dark_gray()
-                    .right_aligned(),
-            ),
+            Paragraph::new(Line::from(format!("{more}{hides}")).dark_gray().right_aligned()),
             Rect {
                 x: head.x + 4,
                 width: head.width.saturating_sub(4),
@@ -406,6 +409,7 @@ mod tests {
         ];
         let mut m = Map {
             on: true,
+            key: "alt+shift+m".into(),
             nodes,
             ..Map::default()
         };

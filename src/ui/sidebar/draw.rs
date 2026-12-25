@@ -35,7 +35,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     // Only what is typed here has its keys here; the rest is on the key bar
     // (`tmux.conf`).
     let help = if app.searching() {
-        vec![Line::from("↵ show  ↑↓ choose  esc back")]
+        vec![Line::from("↵ open  ↑↓ choose  esc back")]
     } else if let Some(i) = &app.input {
         let mut help = vec![Line::from("↵ ok   esc cancel")];
         if matches!(i.kind, Kind::Move(_)) {
@@ -97,7 +97,9 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         count,
     );
     app.button = Rect::default();
-    if app.searching() && app.input.as_ref().is_some_and(|i| !i.text.trim().is_empty()) {
+    if let Some(m) = &mut app.menu {
+        m.draw(f, list);
+    } else if app.searching() {
         draw_hits(f, app, rows, list);
     } else {
         draw_rows(f, app, rows, list);
@@ -324,8 +326,10 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             s.chars().take(room.saturating_sub(1)).chain(['…']).collect()
         }
     };
+    let all = app.input.as_ref().is_some_and(|i| i.text.trim().is_empty());
     let count = match app.search.hits.len() {
         0 => "NOTHING FOUND".to_string(),
+        _ if all => " RECENT CHATS".to_string(),
         n => format!("{n} FOUND"),
     };
     let mut all: Vec<(Option<NittyId>, Line)> = vec![(None, Line::from(count.bold()))];

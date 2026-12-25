@@ -15,6 +15,7 @@ use crate::domain::clock::Timestamp;
 use crate::domain::config;
 use crate::domain::entry::Entry;
 use crate::domain::harness::Harness;
+use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::shift::WAIT;
 use crate::domain::text::{columns, visible, whole, wide, wrap};
@@ -29,9 +30,9 @@ use ratatui::widgets::{Block, BorderType, Paragraph};
 use std::time::SystemTime;
 
 /// Under the input while a cut waits.
-pub(super) const HELD: &str = "new context · alt+shift+s stay";
-/// In the empty right side of a start.
-pub(super) const LAST: &str = "alt+shift+↑ last conversation";
+pub(super) const HELD: &str = "new context · esc stay";
+/// In the empty right side of a start, after the key.
+pub(super) const LAST: &str = "last conversation";
 /// The most lines the model's description of a call gets.
 const ABOUT: usize = 2;
 /// The most lines of one of the model's questions.
@@ -124,7 +125,11 @@ impl Home {
             State::Open if self.busy() => " · running, esc interrupts",
             State::Open => "",
         };
-        let auto = if k.auto() { " · auto-yes (alt+o)" } else { "" };
+        let auto = if k.auto() {
+            format!(" · auto-yes ({})", self.label(Verb::AutoOff))
+        } else {
+            String::new()
+        };
         format!(" → {} · {harness}{used}{auto}{state} ", title.trim_end())
     }
 
@@ -139,12 +144,14 @@ impl Home {
             ])
         };
         let waiting = self.queue().len();
+        let label = |v| self.label(v);
         let count = (waiting > 1).then(|| {
-            let keys = if self.list.is_some() {
-                "alt+l closes the list"
+            let what = if self.list.is_some() {
+                "closes the list"
             } else {
-                "alt+l lists them"
+                "lists them"
             };
+            let keys = format!("{} {what}", label(Verb::List));
             (
                 Line::from(format!("  {waiting} wait for an answer; {keys}")).dark_gray(),
                 Some(AskButton::List),
@@ -168,20 +175,18 @@ impl Home {
             }
             out.extend(count);
             for (i, (label, what)) in q.options.iter().take(9).enumerate() {
-                let line: String = format!("  alt+{}  {label}: {what}", i + 1)
-                    .chars()
-                    .take(width)
-                    .collect();
+                let key = self.keys.option(i).unwrap_or_else(|| self.label(Verb::Option));
+                let line: String = format!("  {key}  {label}: {what}").chars().take(width).collect();
                 out.push((Line::from(line).cyan(), None));
             }
             if self.typing().is_some() {
                 out.push((
-                    Line::from("  or type an answer and ↵; alt+n no answer").dark_gray(),
+                    Line::from(format!("  or type an answer and ↵; {} no answer", label(Verb::No))).dark_gray(),
                     None,
                 ));
             } else {
                 out.push((
-                    Line::from("  click here to type an answer; alt+n no answer").dark_gray(),
+                    Line::from(format!("  click here to type an answer; {} no answer", label(Verb::No))).dark_gray(),
                     Some(AskButton::Write(id)),
                 ));
             }
@@ -209,13 +214,10 @@ impl Home {
             out.extend(about.into_iter().map(|l| (Line::from(format!("  {l}")), None)));
         }
         if !short.trim().is_empty() {
-            let note = if self.reading() {
-                " (alt+v closes)"
-            } else {
-                " (alt+v shows all)"
-            };
+            let note = if self.reading() { "closes" } else { "shows all" };
+            let note = format!(" ({} {note})", label(Verb::View));
             out.push((
-                Line::from(format!("  {}", one_line(short, inner, note))).dark_gray(),
+                Line::from(format!("  {}", one_line(short, inner, &note))).dark_gray(),
                 Some(AskButton::Full),
             ));
         }
@@ -232,32 +234,37 @@ impl Home {
                     .map(|l| (Line::from(l).cyan(), Some(button.clone()))),
             )
         };
-        offer("  alt+y  yes, this time".into(), AskButton::Answer(Answer::Allow));
-        let (what, others) = (
-            if a.always_asked.is_some() {
-                "this and all else"
-            } else {
-                "all"
-            },
-            self.known.iter().any(|(i, k)| *i != id && k.driven_busy()),
-        );
         offer(
-            format!("  alt+a  yes to {what} in {id}, until its turn ends"),
+            format!("  {}  yes, this time", label(Verb::Yes)),
+            AskButton::Answer(Answer::Allow),
+        );
+        let what = if a.always_asked.is_some() {
+            "this and all else"
+        } else {
+            "all"
+        };
+        let others = self.others_run(id);
+        offer(
+            format!("  {}  yes to {what} in {id}, until its turn ends", label(Verb::YesChat)),
             AskButton::Auto(false),
         );
         if others {
             offer(
-                "  alt+shift+a  the same in every chat running now".into(),
+                format!("  {}  the same in every chat running now", label(Verb::YesAll)),
                 AskButton::Auto(true),
             );
         }
         if !a.kinds.is_empty() {
             offer(
-                format!("  alt+g  yes to {} in every chat, from now on", told_kinds(offered(a))),
+                format!(
+                    "  {}  yes to {} in every chat, from now on",
+                    label(Verb::YesKind),
+                    told_kinds(offered(a))
+                ),
                 AskButton::Lasting,
             );
         }
-        offer("  alt+n  no".into(), AskButton::Answer(Answer::Deny));
+        offer(format!("  {}  no", label(Verb::No)), AskButton::Answer(Answer::Deny));
         if let Some(why) = &a.no_kind {
             out.extend(
                 whole(&format!("  not offered for good: {why}"), width)
@@ -287,7 +294,10 @@ impl Home {
         let body = self.draw_head(
             f,
             area,
-            format!("── all that {id} asks for · ↑↓ scroll · alt+v closes "),
+            format!(
+                "── all that {id} asks for · ↑↓ scroll · {} closes ",
+                self.label(Verb::View)
+            ),
             lines.len(),
         );
         let top = self.full.as_ref().map_or(0, |f| f.1);
@@ -314,8 +324,9 @@ impl Home {
             lines.push((key_of(id, a), Line::from(format!("  {under}")).dark_gray()));
         }
         let title = format!(
-            "── {} wait for an answer · click one to answer it now · alt+l closes ",
-            lines.len() / 2
+            "── {} wait for an answer · click one to answer it now · {} closes ",
+            lines.len() / 2,
+            self.label(Verb::List)
         );
         let body = self.draw_head(f, area, title, lines.len());
         let (keys, shown): (Vec<_>, Vec<_>) = lines
@@ -440,6 +451,7 @@ impl Home {
 
     pub(super) fn draw(&mut self, f: &mut Frame, harnesses: (Harness, Harness)) {
         self.tall = band::fits(f.area());
+        self.map.key = self.keys.key(Verb::Map).unwrap_or_default();
         // The chat that was chosen, which may be further up than the one the
         // next line goes to.
         let open = self
@@ -456,7 +468,8 @@ impl Home {
         let area = self.stats.draw(f, area, crate::domain::clock::seconds());
         let width = usize::from(area.width);
         let asked = self.ask_lines(width);
-        let (typed, row) = self.editor.lines(width.saturating_sub(6));
+        self.typed = width.saturating_sub(6);
+        let (typed, row) = self.editor.lines(self.typed);
         let most = (area.height / 3).max(3);
         let height = u16::try_from(typed.len() + 2).unwrap_or(most).min(most);
         let millis = SystemTime::now()
@@ -465,7 +478,13 @@ impl Home {
         // In a very low window the text goes first.
         let working = self.working(millis, width).filter(|_| area.height > height + 5);
         let busy = u16::from(working.is_some());
-        let ask_height = (asked.len() as u16).min(area.height.saturating_sub(height + 4 + busy));
+        // The menu has the answers too.
+        let room = if self.menu.is_some() {
+            area.height / 3
+        } else {
+            area.height.saturating_sub(height + 4 + busy)
+        };
+        let ask_height = (asked.len() as u16).min(room);
         let [text, ask, work, input, foot] = Layout::vertical([
             Constraint::Min(1),
             Constraint::Length(ask_height),
@@ -477,7 +496,9 @@ impl Home {
         if let Some(line) = working {
             f.render_widget(Paragraph::new(line), work);
         }
-        if self.list.is_some() {
+        if let Some(open) = &mut self.menu {
+            open.menu.draw(f, text);
+        } else if self.list.is_some() {
             self.draw_list(f, text);
         } else if self.reading() {
             self.draw_full(f, text);
@@ -489,16 +510,26 @@ impl Home {
                     height: text.height.min(1),
                     ..text
                 };
-                f.render_widget(Paragraph::new(LAST).dark_gray(), last);
+                f.render_widget(
+                    Paragraph::new(format!("{} {LAST}", self.label(Verb::Up))).dark_gray(),
+                    last,
+                );
             }
         }
-        // The answers are never the part that is cut off.
-        let skip = asked.len().saturating_sub(usize::from(ask_height));
+        // The answers are never the part that is cut off, but under the menu.
+        let skip = if self.menu.is_some() {
+            0
+        } else {
+            asked.len().saturating_sub(usize::from(ask_height))
+        };
         self.ask_rows.clear();
         let mut lines = Vec::new();
-        for (i, (line, button)) in asked.into_iter().skip(skip).enumerate() {
-            self.ask_rows.extend(button.map(|h| (ask.y + i as u16, h)));
-            lines.push(line);
+        for (i, (line, hit)) in asked.into_iter().skip(skip).enumerate() {
+            let y = ask.y + i as u16;
+            self.ask_rows.extend(hit.filter(|_| y < ask.bottom()).map(|h| (y, h)));
+            if lines.len() < usize::from(ask_height) {
+                lines.push(line);
+            }
         }
         f.render_widget(Paragraph::new(lines), ask);
 
@@ -515,11 +546,7 @@ impl Home {
         } else {
             Style::default().dark_gray()
         };
-        // A proposal has nothing to close.
-        let closes = self
-            .chat()
-            .filter(|k| k.nitty.state() != State::Proposed)
-            .map(|k| k.nitty.id);
+        let closes = self.closes();
         self.close_button = closes.map(|id| {
             (
                 Rect::new(input.right().saturating_sub(CLOSE_WIDTH + 1), input.y, CLOSE_WIDTH, 1),
@@ -538,6 +565,7 @@ impl Home {
         f.render_widget(Paragraph::new(body).block(block), input);
 
         let below = match (self.list, &self.full) {
+            _ if self.menu.is_some() => 0,
             (Some(top), _) => self.size.0.saturating_sub(top + self.size.1),
             (None, Some((_, top))) if self.reading() => self.size.0.saturating_sub(top + self.size.1),
             _ => self.app.below(),
@@ -556,7 +584,7 @@ impl Home {
             } else {
                 mode.to_string().cyan()
             },
-            " (alt+m)".dark_gray(),
+            format!(" ({})", self.label(Verb::Mode)).dark_gray(),
         ]);
         let [left, middle, right] = Layout::horizontal([
             Constraint::Min(0),

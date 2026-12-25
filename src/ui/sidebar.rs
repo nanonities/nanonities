@@ -9,7 +9,12 @@
 //! writes which chat is selected, for the other panes. The title bar and the
 //! selected row light up only while this pane has the keyboard: otherwise
 //! moving here changes nothing visible.
+//!
+//! It is a picker: a letter filters the list, `↑↓` preview, `esc` goes back to
+//! where the user came from. The shortcuts (`ui/keys.rs`) act on the chat under
+//! the cursor; asked for from the right side, on the one shown there.
 
+mod actions;
 mod draw;
 mod input;
 mod perform;
@@ -21,15 +26,20 @@ pub use self::run::run;
 
 use crate::app::monitor::Reading;
 use crate::app::rows::{Item, heads, speaks};
+use crate::domain::keys::Keys;
 use crate::domain::nitty::NittyId;
-use crate::domain::search::{self, Doc, Hit};
+use crate::domain::search::{self, Doc, Field, Hit};
+use crate::domain::visits::Visits;
 use crate::store::topics::Id;
+use crate::ui::menu::Menu;
 use ratatui::layout::Rect;
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A search hit's excerpt: what fits after `  return ` in 30 columns.
 const EXCERPT: usize = 21;
+/// A chat shown this long, with the keyboard, is one the user stopped at.
+const STOP: Duration = Duration::from_secs(1);
 
 /// The rows of "Recent chats" and of "Closed chats", the newest line on top;
 /// what finished and stays (`finished.rs`) ends the first, the last to finish
@@ -85,19 +95,32 @@ pub enum Kind {
     Search,
 }
 
-/// A search being typed. The lists' cursor and scroll are left alone, so
-/// esc finds them as they were.
+/// What the right side shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Place {
+    Chat(NittyId),
+    New { other: bool },
+}
+
+/// Where the user was, and the cursor then.
+type Origin = (Place, Option<NittyId>);
+
+/// A filter being typed. The lists' scroll is left alone, so esc finds them as
+/// they were.
 #[derive(Debug, Default)]
 struct Search {
-    /// Every chat's texts, read when the search opened.
+    /// Every chat's texts, read when it opened.
     docs: Vec<Doc>,
     hits: Vec<Hit>,
     /// The chosen hit.
     at: usize,
     /// The first line of the hits shown.
     offset: usize,
-    /// The lists' own `offset` when the search opened.
+    /// The lists' own `offset` when it opened.
     lists: usize,
+    /// The conversation shown then: not among the recent ones, which are to go
+    /// to another.
+    from: Option<NittyId>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +147,23 @@ pub struct App {
     search: Search,
     pending_r: Option<Instant>,
     pub status: String,
+    pub keys: Keys,
+    /// The menu, while the timeline is not there to show it.
+    menu: Option<Menu>,
+    /// What is typed here was asked for on the right side: its end gives the
+    /// keyboard back.
+    guest: bool,
+    /// The keyboard goes back once the action is done.
+    give_back: bool,
+    /// Where `esc` goes: what was shown when this pane got the keyboard, and
+    /// the one before, for a menu that was opened from here and left.
+    origin: Option<Origin>,
+    before: Option<Option<Origin>>,
+    /// The chats the user stopped at, and the one shown since when.
+    visits: Visits,
+    stop: Option<(NittyId, Instant)>,
+    /// A line waits to go to a new chat.
+    waits: bool,
     /// This pane has the keyboard. The title bar and the selected row
     /// light up only then.
     pub focused: bool,
@@ -165,6 +205,15 @@ impl Default for App {
             search: Search::default(),
             pending_r: None,
             status: String::new(),
+            keys: Keys::default(),
+            menu: None,
+            guest: false,
+            give_back: false,
+            origin: None,
+            before: None,
+            visits: Visits::default(),
+            stop: None,
+            waits: false,
             focused: false,
             offset: 0,
             list_top: 0,
@@ -204,6 +253,7 @@ impl App {
     pub fn start_empty(&mut self) {
         (self.cursor, self.offset) = (None, 0);
         (self.empty, self.fresh) = (true, true);
+        (self.input, self.menu, self.origin) = (None, None, None);
         self.status.clear();
     }
 
@@ -223,6 +273,35 @@ impl App {
         self.announce(rows);
     }
 
+    /// This pane has the keyboard now, or not; `at` is what the right side
+    /// shows.
+    fn focus(&mut self, on: bool, at: impl FnOnce() -> Option<Place>) {
+        if on && !self.focused {
+            let now = at().map(|p| (p, self.cursor));
+            self.before = Some(std::mem::replace(&mut self.origin, now));
+        }
+        if !on && self.focused && self.searching() {
+            self.end_search();
+        }
+        self.focused = on;
+    }
+
+    /// Counts the chat shown, once the user has stopped at it.
+    fn stops(&mut self, rows: &[Item], now: Instant) {
+        let Some(r) = rows.iter().find(|r| r.shown && !self.focused) else {
+            self.stop = None;
+            return;
+        };
+        match self.stop {
+            Some((id, since)) if id == r.id => {
+                if now.duration_since(since) >= STOP {
+                    self.visits.seen(r.flow, r.id);
+                }
+            }
+            _ => self.stop = Some((r.id, now)),
+        }
+    }
+
     /// Says once where a new chat went.
     fn announce(&mut self, rows: &[Item]) {
         let Some(newest) = self.announced else {
@@ -239,31 +318,53 @@ impl App {
         }
     }
 
+    fn hit(&self) -> Option<NittyId> {
+        self.search.hits.get(self.search.at).map(|h| h.id)
+    }
+
     fn searching(&self) -> bool {
         self.input.as_ref().is_some_and(|i| i.kind == Kind::Search)
     }
 
-    /// Opens the search input over `docs`.
-    fn start_search(&mut self, docs: Vec<Doc>) {
-        self.input = Some(self.new_input(Kind::Search, "Search"));
+    /// Opens the filter over `docs` with `text` in it; one that is open is
+    /// emptied.
+    fn start_search(&mut self, docs: Vec<Doc>, text: &str, rows: &[Item]) {
+        let mut input = self.new_input(Kind::Search, "Find");
+        input.text = text.to_string();
+        let lists = if self.searching() {
+            self.search.lists
+        } else {
+            self.offset
+        };
+        self.input = Some(input);
         self.search = Search {
             docs,
-            lists: self.offset,
+            lists,
+            from: rows.iter().find(|r| r.shown).map(|r| r.flow),
             ..Search::default()
         };
+        self.find(rows);
     }
 
     fn end_search(&mut self) {
         self.input = None;
+        self.guest = false;
         self.offset = std::mem::take(&mut self.search).lists;
     }
 
-    /// The hits of the search as typed so far, the first one chosen.
-    fn find(&mut self) {
+    /// What the filter finds as typed so far, the first one chosen; the recent
+    /// chats without a text.
+    fn find(&mut self, rows: &[Item]) {
         if let Some(input) = self.input.as_mut().filter(|i| i.kind == Kind::Search) {
             // One line: a pasted newline is a space.
             input.text = input.text.replace('\n', " ");
-            self.search.hits = search::search(&self.search.docs, &input.text, EXCERPT);
+            self.search.hits = if input.text.trim().is_empty() {
+                let from = self.search.from;
+                let recent = listed(rows).into_iter().map(|k| &rows[k]);
+                recent.filter(|r| Some(r.flow) != from).map(recent_hit).collect()
+            } else {
+                search::search(&self.search.docs, &input.text, EXCERPT)
+            };
             (self.search.at, self.search.offset) = (0, 0);
         }
     }
@@ -284,4 +385,14 @@ fn went(id: NittyId, topic: &str) -> String {
         short.push('…');
     }
     format!("{id} → # {short}")
+}
+
+/// A row of the filter while nothing is typed.
+fn recent_hit(r: &Item) -> Hit {
+    Hit {
+        id: r.id,
+        title: r.title.clone(),
+        field: Field::Title,
+        excerpt: String::new(),
+    }
 }

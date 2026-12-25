@@ -10,12 +10,14 @@ use crate::app::run;
 use crate::app::submit::{self, Sent};
 use crate::app::target::{self, Target};
 use crate::domain::harness::Harness;
+use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
 use crate::harness::approve;
 use crate::harness::drive::{self, Request};
 use crate::store::Store;
 use crate::ui::band;
 use crate::ui::compose::{self, Editor};
+use crate::ui::keys::{Bar, Fresh, pass};
 use crate::ui::timeline::Reader;
 use anyhow::Result;
 use ratatui::crossterm::event;
@@ -50,6 +52,13 @@ pub(super) fn send(store: &Store, t: Target, text: String) -> InFlight {
         let _ = tx.send((text, sent));
     });
     rx
+}
+
+/// The keyboard goes back to the left pane, which keeps the place it came from.
+fn back(ctx: &Ctx) -> Result<()> {
+    let Some(ws) = ctx.tmux.workspace()? else { return Ok(()) };
+    ctx.tmux.select(&ws.sidebar)?;
+    ctx.tmux.sign(&ws.sidebar, Verb::Pane, 0)
 }
 
 /// Ending the process takes a moment: not on the thread that draws. What
@@ -106,6 +115,8 @@ struct Pane<'a> {
     last_report: Option<String>,
     /// The start this pane goes on with.
     last_start: Option<u64>,
+    fresh: Fresh,
+    bar: Bar,
 }
 
 impl<'a> Pane<'a> {
@@ -135,6 +146,8 @@ impl<'a> Pane<'a> {
             closing: None,
             last_report: home_pane::last_report(&ctx.store).map(|t| t.0),
             last_start: start(ctx),
+            fresh: Fresh::default(),
+            bar: Bar::default(),
         }
     }
 
@@ -144,6 +157,7 @@ impl<'a> Pane<'a> {
             self.read();
             self.arrived();
             self.home.follow_band(&self.ctx.store);
+            self.shortcuts();
             terminal.draw(|f| self.home.draw(f, self.harnesses))?;
             self.input()?;
         }
@@ -191,6 +205,17 @@ impl<'a> Pane<'a> {
             self.last_report = Some(at);
             self.home.reported(report, Instant::now());
         }
+    }
+
+    /// The shortcuts as configured now, and those of the key bar.
+    fn shortcuts(&mut self) {
+        if let Some(wrong) = self.fresh.read(self.ctx) {
+            self.home.status = wrong;
+        }
+        if self.home.keys != self.fresh.keys {
+            self.home.keys = self.fresh.keys.clone();
+        }
+        self.bar.show(self.ctx, &self.home.tips());
     }
 
     /// What became of the line on its way, once it is known.
@@ -253,6 +278,16 @@ impl<'a> Pane<'a> {
                 self.home.follow_band(&ctx.store);
                 Ok(())
             }
+            Action::Stats => {
+                band::toggle_stats(&ctx.store)?;
+                self.home.follow_band(&ctx.store);
+                Ok(())
+            }
+            Action::New(other) => home_pane::show(ctx, Target::New { other }, true).map(drop),
+            // A second esc, pressed to be sure, would interrupt the turn.
+            Action::KeepHere => ctx.tmux.hold_esc().and_then(|()| pass(ctx, Verb::Stay, 0)),
+            Action::Pass(verb, i) => pass(ctx, verb, i),
+            Action::Back => back(ctx),
             Action::Close(id) => {
                 if self.closing.as_ref().is_none_or(JoinHandle::is_finished) {
                     self.closing = Some(close(&ctx.store, id));

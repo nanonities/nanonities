@@ -32,6 +32,13 @@ pub struct Layer {
     /// The tmux key that moves between the sidebar and the main area,
     /// as tmux names it; `M-s` (Alt+s) when unset.
     pub focus_key: Option<String>,
+    /// The keys of n8s's own panes (`keys.rs`), by what they do: `find =
+    /// "M-f"`. Empty: no key, only the menu.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub keys: BTreeMap<String, String>,
+    /// The same for those that work on a harness's own screen too.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub screen_keys: BTreeMap<String, String>,
     /// Drive the harness headless, with n8s's own input under the timeline
     /// (`headless.rs`); off when unset.
     pub headless: Option<bool>,
@@ -288,6 +295,8 @@ impl Layer {
         self.headless = top.headless.or(self.headless);
         self.start = top.start.or(self.start);
         self.permission_mode = top.permission_mode.or(self.permission_mode);
+        self.keys.extend(top.keys);
+        self.screen_keys.extend(top.screen_keys);
         self.commands.extend(top.commands);
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);

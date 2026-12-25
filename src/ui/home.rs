@@ -3,7 +3,7 @@
 //!
 //! The timeline is an accordion of conversations: only the one the input
 //! writes to is open. A line the user sends folds every other one, and so
-//! does choosing one, with a click, with Alt+Shift+↑/↓ or in the left pane. A
+//! does choosing one, with a click, with alt+↑/↓ or in the left pane. A
 //! line goes to the conversation's latest chat, whichever of its chats was
 //! chosen; a subject cut goes on in the same flow.
 //!
@@ -17,12 +17,15 @@
 //! line answers a question only when the input's title says so. A permission
 //! is asked in plain words, with what would be done on one line; alt+v opens
 //! all of it in the timeline's place, over the answers, and alt+l the list of
-//! all that waits. What is answered without the user, under auto-yes or a
-//! lasting approval, is up to each chat's driver.
+//! all that waits. `?` opens the menu of all actions there (`menu.rs`). What is
+//! answered without the user, under auto-yes or a lasting approval, is up to
+//! each chat's driver. The keys are those of `domain/keys.rs`, which can be
+//! changed.
 //!
-//! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline;
+//! alt+shift+m shows the map (`map.rs`) in a band above the timeline;
 //! a click on the left pane's foot shows the statistics (`stats_box.rs`) there.
 
+mod actions;
 mod asks;
 mod draw;
 mod input;
@@ -34,6 +37,7 @@ mod tests;
 
 pub use self::run::run;
 
+use self::actions::Opened;
 use self::asks::Key;
 use self::input::AskButton;
 use self::known::ChatSnapshot;
@@ -41,6 +45,7 @@ use crate::app::home_pane::Report;
 use crate::app::monitor;
 use crate::app::submit::Sent;
 use crate::app::target::Target;
+use crate::domain::keys::Keys;
 use crate::domain::nitty::{NittyId, State};
 use crate::harness::drive::Live;
 use crate::ui::compose::Editor;
@@ -68,7 +73,7 @@ pub struct Home {
     status: String,
     /// claude's permission mode in this project, as configured.
     mode: Option<String>,
-    /// What a close or an Alt+Shift key came to, from either pane, until the
+    /// What a close or another key came to, from either pane, until the
     /// next key or click here.
     report: Option<(Report, Instant)>,
     /// The `✕` of the input box, and the chat it closes.
@@ -98,6 +103,14 @@ pub struct Home {
     stats: StatsBox,
     /// The last draw had the rows for the band.
     tall: bool,
+    keys: Keys,
+    menu: Option<Opened>,
+    /// The columns of the input's text, as last drawn.
+    typed: usize,
+    /// A new prompt waits to be split, and the chats with a line that waits:
+    /// both can still stay.
+    new_waits: bool,
+    held: Vec<NittyId>,
 }
 
 impl Home {
@@ -158,7 +171,7 @@ impl Home {
         self.set_target(Target::New { other: false });
         self.app.visible = Some(BTreeSet::new());
         self.app.fold_all_but(None);
-        (self.full, self.list, self.picked) = (None, None, None);
+        (self.full, self.list, self.picked, self.menu) = (None, None, None, None);
         self.wrote = false;
     }
 
@@ -219,8 +232,8 @@ impl Home {
         self.held_since = matches!(sent, Ok(Sent::NewSubject)).then_some(now);
         self.status = match sent {
             Ok(Sent::Here | Sent::New(_) | Sent::NewSubject | Sent::Feedback) => String::new(),
-            Ok(Sent::Split) => "several subjects: each opens a chat; alt+shift+s keeps one chat".into(),
-            Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; alt+shift+s keeps it here".into(),
+            Ok(Sent::Split) => "several subjects: each opens a chat; esc keeps one chat".into(),
+            Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; esc keeps it here".into(),
             Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),
             Err(e) => {
                 // Not lost: back in the input, before what was typed since.
