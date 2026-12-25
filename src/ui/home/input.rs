@@ -9,7 +9,7 @@ use crate::harness::drive::Request;
 use crate::harness::driver::Answer;
 use crate::ui::compose::Action;
 use ratatui::crossterm::event::{
-    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+    Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use std::time::Instant;
 
@@ -39,6 +39,16 @@ pub(super) enum Act {
     Close(NittyId),
 }
 
+impl Act {
+    /// The chat that becomes the input's target.
+    pub(super) fn chosen(&self) -> Option<NittyId> {
+        match self {
+            Act::Aim(id) | Act::Open(id) | Act::Step(id) => Some(*id),
+            _ => None,
+        }
+    }
+}
+
 /// What a click on a line above the input does.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum Hit {
@@ -54,7 +64,20 @@ pub(super) enum Hit {
     /// The input writes to the chat that asks.
     Write(NittyId),
 }
+
 impl Home {
+    pub(super) fn event(&mut self, e: Event, now: Instant) -> Act {
+        match e {
+            Event::Key(k) => return self.key(k, now),
+            Event::Mouse(m) => return self.mouse(m, now),
+            Event::Paste(s) => self.editor.insert(&s),
+            Event::FocusGained => self.editor.focused = true,
+            Event::FocusLost => self.editor.focused = false,
+            Event::Resize(..) => {}
+        }
+        Act::None
+    }
+
     /// A chat is chosen with a click: its conversation goes to the bottom.
     pub(super) fn open(&mut self, id: NittyId) -> Act {
         self.app.touch(id);

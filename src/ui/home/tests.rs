@@ -27,7 +27,7 @@ use crate::ui::stats_box;
 use crate::ui::timeline::Chat;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
-use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use std::collections::BTreeSet;
 use std::fs;
 use std::rc::Rc;
@@ -1316,4 +1316,77 @@ fn what_was_written_in_or_chosen_since_a_start_is_shown() {
         }),
         [NittyId(1), NittyId(2)].into()
     );
+}
+
+#[test]
+fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
+    let (mut h, _d) = home(Live::default());
+    let now = Instant::now();
+    for (sent, cut, status) in [
+        (Sent::Here, None, ""),
+        (Sent::New(NittyId(2)), None, ""),
+        (Sent::Feedback, None, ""),
+        (Sent::Cut, Some(now), ""),
+        (
+            Sent::Split,
+            None,
+            "several subjects: each opens a chat; alt+shift+s keeps one chat",
+        ),
+        (
+            Sent::Budget,
+            None,
+            "over budget: a handoff first, then a new chat; alt+shift+s keeps it here",
+        ),
+        (
+            Sent::Screen(NittyId(1)),
+            None,
+            "1 has its own screen; the line is typed there",
+        ),
+    ] {
+        h.sent();
+        assert!(h.sending);
+        h.arrived("a line", Ok(sent), now);
+        assert_eq!((h.sending, h.cut, h.status.as_str()), (false, cut, status));
+        assert_eq!(h.editor.text(), "", "it went out");
+    }
+    h.sent();
+    h.editor.insert("typed since");
+    h.arrived("a line", Err(anyhow::anyhow!("no model")), now);
+    assert_eq!((h.sending, h.cut, h.status.as_str()), (false, None, "no model"));
+    assert_eq!(h.editor.text(), "a line\ntyped since");
+}
+
+#[test]
+fn an_event_changes_the_state_or_asks_for_something() {
+    let (mut h, _d) = home(Live::default());
+    let now = Instant::now();
+    assert_eq!(h.event(Event::FocusGained, now), Act::None);
+    assert!(h.editor.focused);
+    assert_eq!(h.event(Event::FocusLost, now), Act::None);
+    assert!(!h.editor.focused);
+    // Pasted lines are text: none is sent.
+    assert_eq!(h.event(Event::Paste("one\ntwo".into()), now), Act::None);
+    assert_eq!(h.editor.text(), "one\ntwo");
+    assert_eq!(h.event(Event::Resize(80, 24), now), Act::None);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(h.event(Event::Key(enter), now), Act::Send("one\ntwo".into()));
+    h.cross = Some((Rect::new(5, 5, 1, 1), NittyId(1)));
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(h.event(Event::Mouse(click), now), Act::Close(NittyId(1)));
+}
+
+#[test]
+fn only_a_shown_chat_becomes_the_target() {
+    let id = NittyId(1);
+    for act in [Act::Aim(id), Act::Open(id), Act::Step(id)] {
+        assert_eq!(act.chosen(), Some(id));
+    }
+    for act in [Act::None, Act::Close(id), Act::Send(String::new())] {
+        assert_eq!(act.chosen(), None);
+    }
 }

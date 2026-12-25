@@ -40,6 +40,7 @@ use self::input::Hit;
 use self::known::Known;
 use crate::app::home_pane::Told;
 use crate::app::monitor;
+use crate::app::submit::Sent;
 use crate::app::target::Target;
 use crate::domain::nitty::{NittyId, State};
 use crate::harness::drive::Live;
@@ -47,6 +48,7 @@ use crate::ui::compose::Editor;
 use crate::ui::map::Map;
 use crate::ui::stats_box::StatsBox;
 use crate::ui::timeline;
+use anyhow::Result;
 use ratatui::layout::Rect;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::Instant;
@@ -98,6 +100,7 @@ pub struct Home {
     /// The last draw had the rows for the band.
     tall: bool,
 }
+
 impl Home {
     /// Where the next line goes: a conversation's latest chat. A proposal is
     /// chosen to be started.
@@ -209,5 +212,22 @@ impl Home {
         }
         self.app.fold_all_but(id);
         self.app.follow = true;
+    }
+
+    /// What became of the line that was on its way.
+    fn arrived(&mut self, text: &str, sent: Result<Sent>, now: Instant) {
+        self.sending = false;
+        self.cut = matches!(sent, Ok(Sent::Cut)).then_some(now);
+        self.status = match sent {
+            Ok(Sent::Here | Sent::New(_) | Sent::Cut | Sent::Feedback) => String::new(),
+            Ok(Sent::Split) => "several subjects: each opens a chat; alt+shift+s keeps one chat".into(),
+            Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; alt+shift+s keeps it here".into(),
+            Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),
+            Err(e) => {
+                // Not lost: back in the input, before what was typed since.
+                self.editor.restore(text);
+                format!("{e:#}")
+            }
+        };
     }
 }
