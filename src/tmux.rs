@@ -147,6 +147,25 @@ impl Tmux {
         self.run(&["list-clients", "-t", &self.target()]).is_ok_and(|clients| !clients.is_empty())
     }
 
+    /// Runs `argv` in a popup over the terminal used last, without waiting for
+    /// its end. tmux gives the popup neither the caller's environment nor
+    /// its folder.
+    pub fn popup(&self, argv: &[String], env: &[(String, String)], dir: &Path) -> Result<()> {
+        let clients = self.run(&["list-clients", "-t", &self.target(), "-F", "#{client_activity} #{client_name}"])?;
+        let last = clients.lines().filter_map(|l| l.split_once(' ')).max_by_key(|(at, _)| at.parse::<u64>().unwrap_or(0));
+        let (_, client) = last.context("no terminal shows the workspace")?;
+        let mut c = self.cmd();
+        c.args(["display-popup", "-E", "-c", client, "-w", "80%", "-h", "80%", "-d"]).arg(dir);
+        for (k, v) in env {
+            c.arg("-e").arg(format!("{k}={v}"));
+        }
+        c.arg("--").args(argv).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        let mut child = c.spawn().context("running tmux; is it installed?")?;
+        // tmux stays until the popup closes.
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
+
     /// Every pane of the project's session; none without a server or session.
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let format = format!(

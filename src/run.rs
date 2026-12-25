@@ -192,7 +192,7 @@ pub fn prepare(ctx: &Ctx, id: u32, cli: Layer, message: Option<&str>) -> Result<
             session: &session,
             resume,
             name: &name,
-            protocol: crate::kind::instructions(&n.meta.kind),
+            protocol: crate::kind::instructions(&n.meta.kind, crate::feedback::enabled(ctx)),
             nitty: n.id,
             return_path: &return_path,
             llm: settings.llm.as_deref(),

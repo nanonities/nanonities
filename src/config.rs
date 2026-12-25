@@ -45,6 +45,10 @@ pub struct Layer {
     /// claude's `--permission-mode`: what it allows before it asks. Unset,
     /// claude's own default holds.
     pub permission_mode: Option<String>,
+    /// Lets chats offer to draft an issue about n8s (`feedback.rs`). Read
+    /// from the user's own file only: `over` leaves it out, or a cloned
+    /// project could turn it on.
+    pub contributions: Option<bool>,
     /// The program to run per harness, when it is not the harness's default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub commands: BTreeMap<String, String>,

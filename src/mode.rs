@@ -12,6 +12,7 @@ use crate::nitty::State;
 use crate::run::Ctx;
 use anyhow::{Context, Result, ensure};
 use std::fs;
+use std::path::Path;
 
 pub const AUTO: &str = "auto";
 /// Written, not left out: it also wins over a global `auto`.
@@ -26,42 +27,58 @@ pub fn name(mode: Option<&str>) -> &str {
     }
 }
 
-/// The configuration `text` with this mode. Nothing else in it changes, its
-/// comments included; what cannot be changed that way is an error.
+/// The configuration `text` with this mode.
 pub fn edit(text: &str, mode: &str) -> Result<String> {
+    set_key(text, KEY, &format!("\"{mode}\""), |l| l.permission_mode = Some(mode.into()))
+}
+
+/// The configuration `text` with `key` at `new`, as TOML writes it; `change`
+/// does the same to the parsed one. Nothing else in the text changes, its
+/// comments included; what cannot be changed that way is an error.
+pub(crate) fn set_key(text: &str, key: &str, new: &str, change: impl FnOnce(&mut Layer)) -> Result<String> {
     let mut lines: Vec<String> = text.split_inclusive('\n').map(String::from).collect();
     let trimmed = |l: &String| l.trim_start().to_string();
     // The key belongs to no table: it stands before the first one.
     let top = lines.iter().position(|l| trimmed(l).starts_with('[')).unwrap_or(lines.len());
-    let value = |l: &str| Some(l.trim_start().strip_prefix(KEY)?.trim_start().strip_prefix('=')?.trim_start().to_string());
+    let value = |l: &str| Some(l.trim_start().strip_prefix(key)?.trim_start().strip_prefix('=')?.trim_start().to_string());
     if let Some((line, old)) = lines[..top].iter_mut().find_map(|l| value(l).map(|v| (l, v))) {
-        let quote = old.chars().next().filter(|c| matches!(c, '"' | '\'')).context("permission_mode is not a text")?;
-        let end = old[1..].find(quote).context("permission_mode is not on one line")? + 2;
+        let end = match old.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+            Some(quote) => old[1..].find(quote).with_context(|| format!("{key} is not on one line"))? + 2,
+            None => old.find(|c: char| c.is_whitespace() || c == '#').unwrap_or(old.len()),
+        };
         let before = line.len() - old.len();
-        line.replace_range(before..before + end, &format!("\"{mode}\""));
+        line.replace_range(before..before + end, new);
     } else {
         // After the last key, so that a comment above a table stays with it.
         let at = lines[..top].iter().rposition(|l| !trimmed(l).is_empty() && !trimmed(l).starts_with('#')).map_or(top, |i| i + 1);
         if let Some(l) = at.checked_sub(1).map(|i| &mut lines[i]).filter(|l| !l.ends_with('\n')) {
             l.push('\n');
         }
-        lines.insert(at, format!("{KEY} = \"{mode}\"\n"));
+        lines.insert(at, format!("{key} = {new}\n"));
     }
-    let new = lines.concat();
-    let want = Layer { permission_mode: Some(mode.into()), ..toml::from_str(text)? };
-    ensure!(toml::from_str::<Layer>(&new).is_ok_and(|l| l == want), "permission_mode could not be changed in the configuration; edit it by hand");
-    Ok(new)
+    let out = lines.concat();
+    let mut want: Layer = toml::from_str(text)?;
+    change(&mut want);
+    ensure!(toml::from_str::<Layer>(&out).is_ok_and(|l| l == want), "{key} could not be changed in the configuration; edit it by hand");
+    Ok(out)
 }
 
 fn save(ctx: &Ctx, mode: &str) -> Result<()> {
     let path = ctx.store.config_path();
-    // Followed, or a link would be replaced by a file.
-    let path = path.canonicalize().unwrap_or(path);
     let text = if path.exists() { fs::read_to_string(&path)? } else { String::new() };
     let new = edit(&text, mode).with_context(|| format!("in {}", path.display()))?;
-    // Whole or not at all: other processes read it at any time.
+    write_config(&path, &new)
+}
+
+/// Whole or not at all: other processes read it at any time.
+pub(crate) fn write_config(path: &Path, text: &str) -> Result<()> {
+    // Followed, or a link would be replaced by a file.
+    let path = path.canonicalize().unwrap_or(path.to_path_buf());
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
     let tmp = path.with_extension("toml.new");
-    fs::write(&tmp, new)?;
+    fs::write(&tmp, text)?;
     fs::rename(&tmp, &path).with_context(|| format!("writing {}", path.display()))
 }
 

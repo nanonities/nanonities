@@ -435,11 +435,17 @@ pub enum Sent {
     New(u32),
     /// The chat's harness has its own screen, with the line typed in it.
     Screen(u32),
+    /// It was `/feedback`: its popup opens.
+    Feedback,
 }
 
 /// A line of the user, for a chat or for a new one. It is judged here,
 /// before any harness has it.
 pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
+    let from = if let Target::Chat(id) = t { Some(id) } else { None };
+    if crate::feedback::taken(ctx, from, text)? {
+        return Ok(Sent::Feedback);
+    }
     let id = match t {
         Target::Chat(id) => id,
         Target::New { other } => {
