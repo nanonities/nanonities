@@ -112,6 +112,14 @@ impl Ctx {
         })
     }
 
+    /// Until when new chats start on the fallback in place of the configured
+    /// claude; none when they do not.
+    pub(crate) fn switched(&self) -> Result<Option<u64>> {
+        let configured = config::resolve_new([self.global.clone(), self.project()?], Layer::default());
+        let until = crate::app::fallback::in_force(&self.store, &self.fallback()?).map(|f| f.1);
+        Ok(until.filter(|_| configured.harness == Harness::Claude))
+    }
+
     /// What a chat that goes on from `n` starts with: the same harness and
     /// model, or the fallback in place of claude while that is in force.
     pub(crate) fn same_as(&self, n: &Nitty) -> Layer {

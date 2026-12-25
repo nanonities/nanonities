@@ -4,6 +4,7 @@ use super::Home;
 use super::asks::Key;
 use super::input::Action;
 use super::known::ChatSnapshot;
+use crate::app::fallback::Offer;
 use crate::app::target::Target;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
@@ -18,6 +19,7 @@ use std::time::Instant;
 pub(super) struct Opened {
     pub(super) menu: Menu,
     ask: Option<(Key, usize)>,
+    offer: Option<Offer>,
 }
 
 impl Home {
@@ -64,6 +66,8 @@ impl Home {
             if !a.detail.trim().is_empty() {
                 first.push(item(Verb::View));
             }
+        } else if self.switch().is_some() {
+            first.extend([item(Verb::Yes), item(Verb::No)]);
         }
         if self.queue().len() > 1 {
             first.push(item(Verb::List));
@@ -78,6 +82,7 @@ impl Home {
         self.menu = Some(Opened {
             menu,
             ask: self.asked_now(),
+            offer: self.switch().cloned(),
         });
     }
 
@@ -97,7 +102,7 @@ impl Home {
             Verb::Yes | Verb::No | Verb::YesChat | Verb::YesAll | Verb::YesKind | Verb::Option | Verb::View
         );
         self.sync(now);
-        if answers && open.ask != self.asked_now() {
+        if answers && (open.ask != self.asked_now() || open.offer.as_ref() != self.switch()) {
             self.status = "what was asked has changed: nothing was answered".into();
             return Action::None;
         }
@@ -116,7 +121,7 @@ impl Home {
         match verb {
             Verb::Yes if permission => return self.answer(Answer::Allow, now),
             Verb::No if self.ask().is_some() => return self.answer(Answer::Deny, now),
-            Verb::Yes | Verb::No => {}
+            Verb::Yes | Verb::No => return self.choose(verb == Verb::Yes, now),
             Verb::YesChat => return self.auto(false, now),
             Verb::YesAll => return self.auto(true, now),
             Verb::YesKind => return self.lasting(now),
@@ -187,6 +192,8 @@ impl Home {
                 t(Verb::YesChat, "yes to its turn"),
                 t(Verb::View, "show all"),
             ]
+        } else if let Some(offer) = self.switch() {
+            vec![t(Verb::Yes, &format!("switch to {}", offer.to)), t(Verb::No, "no")]
         } else if self.busy() {
             vec![esc("interrupt"), t(Verb::New, "new chat")]
         } else {

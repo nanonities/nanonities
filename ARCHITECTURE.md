@@ -104,6 +104,22 @@ This is the relay (`src/app/relay.rs`, with its states in
    `relay::start`: a child goes on with it, in the same worktree if there is
    one.
 
+### claude is at its usage limit
+
+With `[fallback]` configured, `src/app/fallback.rs` offers to go on elsewhere:
+
+1. The driver keeps the 5-hour or weekly limit that a turn failed on
+   (`Live.limit`; `src/domain/limit.rs`). A short error, such as an overload, is
+   not one.
+2. The timeline asks once for all chats. The answer is kept until the reset, in
+   `.nanonities/fallback.json`.
+3. On a yes the sidebar opens, for each stopped chat, a child on the fallback in
+   the same worktree. Its seed is made without a model, as claude cannot answer.
+   New chats start on the fallback until the reset.
+
+Only headless chats are covered: on claude's own screen no driver sees the
+limit.
+
 ### A chat closes, and a build starts
 
 `submit::ask_close` closes a chat (with `headless`, the whole conversation it is

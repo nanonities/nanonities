@@ -54,6 +54,7 @@ impl UsageLimit {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hit {
     pub limit: UsageLimit,
+    /// When the user's line was sent, not when it failed.
     pub at: Timestamp,
 }
 

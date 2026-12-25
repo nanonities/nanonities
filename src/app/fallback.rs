@@ -53,6 +53,14 @@ pub struct Offer {
     all: Vec<UsageLimit>,
 }
 
+impl Offer {
+    /// Whether both are the same question to the user: another chat may have
+    /// stopped meanwhile.
+    pub fn reads_as(&self, other: &Offer) -> bool {
+        (self.limit, &self.to) == (other.limit, &other.to)
+    }
+}
+
 /// The answers that still hold.
 fn given(store: &Store, now: u64) -> Vec<Given> {
     let all: Vec<Given> = fs::read_to_string(store.dir().join(ANSWERS))
@@ -109,14 +117,16 @@ pub fn offer(store: &Store, cfg: &FallbackCfg, all: &[Nitty]) -> Option<Offer> {
     let layer = configured(cfg)?;
     let now = seconds();
     let given = given(store, now);
-    let open: Vec<UsageLimit> = stopped(all, now)
+    let mut open: Vec<UsageLimit> = stopped(all, now)
         .into_iter()
         .map(|(_, h)| h.limit)
         .filter(|l| answer_to(&given, l).is_none())
         .collect();
+    open.sort_by_key(|l| l.resets);
+    open.dedup();
     let harness = layer.harness?;
     Some(Offer {
-        limit: *open.iter().max_by_key(|l| l.resets)?,
+        limit: *open.last()?,
         to: layer.llm.map_or(harness.to_string(), |l| format!("{harness} ({l})")),
         all: open,
     })
@@ -268,11 +278,163 @@ pub fn start(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
         .limit
         .with_context(|| format!("nitty {id} is not at a limit"))?;
     let seed = seed(&ctx.store, &n, &hit.limit);
-    let shown = run::is_shown(ctx, id)?;
     let child = create::create_kind(&ctx.store, Some(id), &n.title, &seed, Some(id), n.kind.clone())?;
     run::open(ctx, child.id, layer)?;
-    if shown {
+    // Only now: the user may have gone elsewhere while it started.
+    if run::is_shown(ctx, id)? {
         run::show(ctx, child.id, true)?;
     }
     Ok(child.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tmux::Tmux;
+    use crate::domain::clock::Timestamp;
+    use crate::domain::limit::LimitKind;
+    use crate::domain::nitty::Session;
+
+    const CONFIG: &str = "harness = \"claude\"\n[fallback]\nharness = \"pi\"\nllm = \"xai/grok-4.7\"\n";
+
+    fn ctx(config: &str) -> (tempfile::TempDir, Ctx) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, config).unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        let tmux = Tmux::for_project(dir.path());
+        let ctx = Ctx::with(store, tmux, Some(path), "n8s".into()).unwrap();
+        (dir, ctx)
+    }
+
+    fn limit(kind: LimitKind, from_now: u64) -> UsageLimit {
+        UsageLimit {
+            kind,
+            resets: seconds() + from_now,
+        }
+    }
+
+    /// A chat on `harness` whose last turn failed on `limit`.
+    fn stopped_on(ctx: &Ctx, harness: Harness, limit: UsageLimit) -> Nitty {
+        let n = ctx.store.create(None, "Parsers", "about parsers").unwrap();
+        let n = ctx
+            .store
+            .start(n.id, Session::on(harness, "S".parse().unwrap()))
+            .unwrap();
+        hit(&n, limit);
+        n
+    }
+
+    fn hit(n: &Nitty, limit: UsageLimit) {
+        let live = Live {
+            limit: Some(Hit {
+                limit,
+                at: Timestamp::now(),
+            }),
+            ..Live::default()
+        };
+        live.save(&n.dir).unwrap();
+    }
+
+    fn asked(ctx: &Ctx) -> Option<Offer> {
+        offer(&ctx.store, &ctx.fallback().unwrap(), &ctx.store.all().unwrap())
+    }
+
+    #[test]
+    fn it_asks_only_with_a_fallback_and_only_for_claude() {
+        let five = limit(LimitKind::FiveHour, 3600);
+        let (_d, without) = ctx("harness = \"claude\"\n");
+        stopped_on(&without, Harness::Claude, five);
+        assert_eq!(asked(&without), None);
+
+        let (_d, on_pi) = ctx(CONFIG);
+        stopped_on(&on_pi, Harness::Pi, five);
+        assert_eq!(asked(&on_pi), None, "a limit on the fallback");
+
+        let (_d, over) = ctx(CONFIG);
+        stopped_on(&over, Harness::Claude, UsageLimit { resets: 5, ..five });
+        assert_eq!(asked(&over), None, "it has reset");
+
+        let (_d, c) = ctx(CONFIG);
+        stopped_on(&c, Harness::Claude, five);
+        let o = asked(&c).unwrap();
+        assert_eq!((o.limit, o.to.as_str()), (five, "pi (xai/grok-4.7)"));
+    }
+
+    #[test]
+    fn a_yes_moves_every_stopped_chat_once() {
+        let (_d, c) = ctx(CONFIG);
+        let a = stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
+        let b = stopped_on(&c, Harness::Claude, limit(LimitKind::Weekly, 90_000));
+        assert!(due(&c).unwrap().is_empty(), "not before the answer");
+        let o = asked(&c).unwrap();
+        assert_eq!(o.limit.kind, LimitKind::Weekly, "one question, for the longest");
+        answer(&c.store, &o, true).unwrap();
+        assert_eq!(asked(&c), None);
+        assert_eq!(due(&c).unwrap(), [a.id, b.id]);
+
+        let text = seed(&c.store, &a, &limit(LimitKind::FiveHour, 3600));
+        c.store.create(Some(a.id), "Parsers", &text).unwrap();
+        assert_eq!(due(&c).unwrap(), [b.id], "a child goes on already");
+    }
+
+    #[test]
+    fn a_no_holds_for_its_limit_and_not_for_another() {
+        let (_d, c) = ctx(CONFIG);
+        let n = stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
+        answer(&c.store, &asked(&c).unwrap(), false).unwrap();
+        assert_eq!(asked(&c), None);
+        assert!(due(&c).unwrap().is_empty());
+        assert_eq!(c.launch_settings().unwrap().harness, Harness::Claude);
+        stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
+        assert_eq!(asked(&c), None, "another chat, the same limit");
+        hit(&n, limit(LimitKind::Weekly, 90_000));
+        assert!(asked(&c).is_some());
+    }
+
+    #[test]
+    fn new_chats_start_on_the_fallback_until_the_reset() {
+        let (_d, c) = ctx(CONFIG);
+        let five = limit(LimitKind::FiveHour, 3600);
+        let given = |limit| {
+            let o = Offer {
+                limit,
+                to: String::new(),
+                all: vec![limit],
+            };
+            fs::remove_file(c.store.dir().join(ANSWERS)).ok();
+            answer(&c.store, &o, true).unwrap();
+            let s = c.launch_settings().unwrap();
+            (s.harness, s.llm, c.switched().unwrap())
+        };
+        let (harness, llm, until) = given(five);
+        assert_eq!((harness, until), (Harness::Pi, Some(five.resets)));
+        assert_eq!(llm.as_deref(), Some("xai/grok-4.7"));
+        let (harness, _, until) = given(UsageLimit { resets: 5, ..five });
+        assert_eq!((harness, until), (Harness::Claude, None));
+    }
+
+    #[test]
+    fn the_child_is_told_its_worktree_and_the_line_that_was_stopped() {
+        let (_d, c) = ctx(CONFIG);
+        let five = limit(LimitKind::FiveHour, 3600);
+        let n = stopped_on(&c, Harness::Claude, five);
+        let text = seed(&c.store, &n, &five);
+        assert!(text.contains("without a worktree that n8s knows of"), "{text}");
+        assert!(text.contains("stopped mid-turn at claude's 5-hour limit"), "{text}");
+        assert!(text.ends_with(&format!("{STOPPED}\n\nabout parsers")), "{text}");
+
+        let trees = c.store.dir().join("worktrees");
+        fs::create_dir_all(trees.join("7/src")).unwrap();
+        let edit = |p: &str| {
+            let input = serde_json::json!({ "file_path": p });
+            serde_json::json!({"message":{"content":[{"type":"tool_use","name":"Edit","input":input}]}}).to_string()
+        };
+        let file = trees.join("7/src/a.rs").display().to_string();
+        let files = edited(&[edit(&file), edit("/x/b.rs"), edit(&file)].join("\n"));
+        assert_eq!(files, [PathBuf::from(&file), "/x/b.rs".into()], "the latest first");
+        assert_eq!(worktree(&c.store, &n, &files), trees.join("7"));
+        fs::create_dir_all(trees.join(n.id.to_string())).unwrap();
+        assert_eq!(worktree(&c.store, &n, &files), trees.join(n.id.to_string()));
+    }
 }

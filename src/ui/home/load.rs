@@ -3,6 +3,7 @@
 use super::Home;
 use super::known::{ChatSnapshot, Host, overlay};
 use crate::app::ctx::Ctx;
+use crate::app::fallback;
 use crate::app::shift;
 use crate::app::target::{self, Target};
 use crate::domain::activity::Phase;
@@ -82,6 +83,14 @@ impl Home {
         }
         self.known = known;
         self.mode = ctx.launch_settings()?.permission_mode;
+        self.switched = ctx.switched()?;
+        let since = self.offer.take();
+        self.offer = fallback::offer(&ctx.store, &ctx.fallback()?, &all).map(|o| {
+            let since = since
+                .filter(|(old, _)| old.reads_as(&o))
+                .map_or_else(Instant::now, |s| s.1);
+            (o, since)
+        });
         self.app.chats = self
             .known
             .values()

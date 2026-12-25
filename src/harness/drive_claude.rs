@@ -10,7 +10,7 @@
 
 use crate::domain::clock::Timestamp;
 use crate::domain::entry::fold;
-use crate::domain::limit::{Hit, UsageLimit};
+use crate::domain::limit::UsageLimit;
 use crate::harness::driver::{Answer, Ask, Driver, Event, Job, Question, command};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -46,15 +46,14 @@ fn hit_limit(v: &Value) -> bool {
 
 /// The limit that the transcript's last message failed on, not before
 /// `since`. `end` may start in the middle of a line.
-pub fn last_limit(end: &str, since: Timestamp) -> Option<Hit> {
+pub fn last_limit(end: &str, since: Timestamp) -> Option<UsageLimit> {
     let last = end
         .lines()
         .rev()
         .filter_map(|l| serde_json::from_str::<Value>(l).ok())
         .find(|v| (v["type"] == "assistant" || v["type"] == "user") && v["isSidechain"] != true)?;
     let at: Timestamp = last["timestamp"].as_str()?.parse().ok()?;
-    let limit = limit_of(&last).filter(|_| hit_limit(&last) && at >= since)?;
-    Some(Hit { limit, at })
+    limit_of(&last).filter(|_| hit_limit(&last) && at >= since)
 }
 
 impl Claude {
@@ -458,10 +457,7 @@ mod tests {
         let since = |t: &str| t.parse::<Timestamp>().unwrap();
         let before = since("2026-12-24T16:26:00Z");
         let text = format!("half a line}}\n{failed}\n{{\"type\":\"system\"}}\n");
-        assert_eq!(
-            last_limit(&text, before).map(|h| h.limit),
-            UsageLimit::from_info(&info())
-        );
+        assert_eq!(last_limit(&text, before), UsageLimit::from_info(&info()));
         assert_eq!(
             last_limit(&text, since("2026-12-24T16:27:00Z")),
             None,

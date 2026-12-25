@@ -88,6 +88,10 @@ headless = true      # n8s's own input and timeline, not the harness's screen
 warn = 70000         # tokens
 cut = 100000         # 0 turns the cut off
 
+[fallback]           # offered when claude is at its 5-hour or weekly limit
+harness = "pi"       # only with `headless = true`; without it n8s never asks
+llm = "xai/grok-4.7"
+
 [shift]
 same_above = 0.35    # higher opens new chats more often
 

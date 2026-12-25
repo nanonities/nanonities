@@ -16,7 +16,7 @@
 use crate::domain::clock::Timestamp;
 use crate::domain::config;
 use crate::domain::entry::Entry;
-use crate::domain::limit::Hit;
+use crate::domain::limit::{Hit, UsageLimit};
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, RESUMED, WAITING};
 use crate::harness::Harness;
@@ -210,6 +210,16 @@ impl Session {
         }
     }
 
+    /// The limit, with the time of the user's line: a turn the harness starts
+    /// by itself later fails on it again, and is the same hit.
+    fn hit(&self, limit: UsageLimit) -> Hit {
+        let line = self.live.turn.as_ref().and_then(|t| t.at);
+        Hit {
+            limit,
+            at: line.unwrap_or_else(Timestamp::now),
+        }
+    }
+
     /// Sends the next queued line, when no turn runs.
     fn next(&mut self) -> Vec<String> {
         while self.ready && !self.held && !self.live.busy {
@@ -359,13 +369,10 @@ impl Session {
             } => {
                 self.over();
                 self.writing = false;
+                self.failed = (error.is_some() && limit.is_none()).then(Instant::now);
+                self.live.limit = limit.map(|l| self.hit(l));
                 if let Some(e) = error {
                     self.live.note = e;
-                    self.live.limit = limit.map(|limit| Hit {
-                        limit,
-                        at: Timestamp::now(),
-                    });
-                    self.failed = limit.is_none().then(Instant::now);
                 }
                 // A cut turn waits for the user too, but it did not end.
                 self.mark = Some(Some(if interrupted { RESUMED } else { "" }));
@@ -467,7 +474,7 @@ fn late_limit(s: &mut Session, transcript: Option<&Path>) {
     let since = s.live.turn.as_ref().and_then(|t| t.at);
     let end = transcript.and_then(|p| tail(p, 64 * 1024));
     if let (Some(end), Some(since)) = (end, since) {
-        s.live.limit = crate::harness::drive_claude::last_limit(&end, since);
+        s.live.limit = crate::harness::drive_claude::last_limit(&end, since).map(|l| s.hit(l));
     }
     if s.live.limit.is_some() || at.elapsed() > LATE {
         s.failed = None;
@@ -657,6 +664,7 @@ fn leave(mut s: Session, dir: &Path, why: Option<String>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::limit::LimitKind;
     use crate::harness::driver::Question;
     use crate::store::Store;
 
@@ -729,6 +737,15 @@ mod tests {
                         })
                         .collect(),
                 ),
+                // On a limit that resets then.
+                ("limited", resets) => Event::Ended {
+                    interrupted: false,
+                    error: Some("at the limit".into()),
+                    limit: Some(UsageLimit {
+                        kind: LimitKind::FiveHour,
+                        resets: resets.parse().unwrap(),
+                    }),
+                },
                 (_, word) => Event::Ended {
                     interrupted: !word.is_empty(),
                     error: None,
@@ -741,6 +758,25 @@ mod tests {
 
     fn session() -> Session {
         session_in(&store()).0
+    }
+
+    #[test]
+    fn a_limit_is_of_the_users_line_and_ends_with_a_turn_that_goes_well() {
+        let mut s = session();
+        s.read("ready");
+        s.request(Request::Line("a".into()));
+        s.next();
+        s.read("limited 9");
+        let hit = s.live.limit.unwrap();
+        assert_eq!((hit.limit.resets, Some(hit.at)), (9, s.live.turn.as_ref().unwrap().at));
+        // A turn that claude starts by itself fails on it again.
+        std::thread::sleep(Duration::from_millis(2));
+        s.read("began");
+        s.read("limited 9");
+        assert_eq!(s.live.limit, Some(hit));
+        s.read("began");
+        s.read("end");
+        assert_eq!(s.live.limit, None);
     }
 
     fn store() -> Store {

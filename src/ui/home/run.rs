@@ -3,6 +3,7 @@
 use super::Home;
 use super::input::Action;
 use crate::app::ctx::Ctx;
+use crate::app::fallback;
 use crate::app::home_pane;
 use crate::app::mode;
 use crate::app::monitor;
@@ -190,6 +191,11 @@ impl<'a> Pane<'a> {
         if moved || news.is_some() || self.loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
             // A failed read shows the last one; the next may succeed.
             let _ = self.home.load(self.ctx, &mut self.reader);
+            // The switch to the fallback changes it, and its end.
+            if let Ok(default) = self.ctx.default_harness() {
+                self.harnesses = (default, default.other());
+                self.home.editor.default_harness = default;
+            }
             self.loaded = Some(Instant::now());
         } else {
             self.home.poll(false);
@@ -268,6 +274,11 @@ impl<'a> Pane<'a> {
                 run::show(ctx, id, true).map(drop)
             }
             Action::Step(id) => run::show(ctx, id, false).map(drop),
+            Action::Fallback(offer, yes) => {
+                // Read again: the answer changes what new chats start on.
+                self.loaded = None;
+                fallback::answer(&ctx.store, &offer, yes)
+            }
             Action::Mode => {
                 self.home.status = mode::toggle(ctx)?;
                 self.home.mode = ctx.launch_settings()?.permission_mode;

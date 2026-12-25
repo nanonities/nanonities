@@ -3,14 +3,17 @@ use super::draw::{HELD, LAST, one_line};
 use super::input::Action;
 use super::known::{ChatSnapshot, Host, overlay};
 use super::*;
+use crate::app::fallback::{self, Offer};
 use crate::app::headless::CONFIRM;
 use crate::app::home_pane::Report;
 use crate::app::monitor;
 use crate::app::target::{self, Target};
 use crate::domain::activity::Doing;
-use crate::domain::clock::Timestamp;
+use crate::domain::clock::{Timestamp, seconds};
+use crate::domain::config::FallbackCfg;
 use crate::domain::entry::Entry;
 use crate::domain::harness::Harness;
+use crate::domain::limit::{Hit, LimitKind, UsageLimit};
 use crate::domain::nitty::{NittyId, Session};
 use crate::domain::shift::WAIT;
 use crate::domain::text::whole;
@@ -1464,4 +1467,116 @@ fn only_a_shown_chat_becomes_the_target() {
     for action in [Action::None, Action::Close(id), Action::Send(String::new())] {
         assert_eq!(action.chosen(), None);
     }
+}
+
+/// A home where claude is at its limit, with a fallback, read as the pane does.
+fn limited(live: Live) -> (Home, Option<Offer>, tempfile::TempDir) {
+    let (mut h, d) = home(live);
+    let limit = UsageLimit {
+        kind: LimitKind::FiveHour,
+        resets: seconds() + 3600,
+    };
+    let n = h.known[&NittyId(1)].nitty.clone();
+    let at = Timestamp::now();
+    let live = Live {
+        limit: Some(Hit { limit, at }),
+        ..Live::default()
+    };
+    live.save(&n.dir).unwrap();
+    let cfg = FallbackCfg {
+        harness: Some(Harness::Pi),
+        llm: Some("xai/grok-4.7".into()),
+    };
+    let offer = fallback::offer(&Store::init(d.path()).unwrap(), &cfg, &[n]);
+    h.offer = offer.clone().map(|o| (o, Instant::now()));
+    (h, offer, d)
+}
+
+#[test]
+fn the_switch_to_the_fallback_is_asked_and_only_its_keys_answer() {
+    let (mut h, offer, _d) = limited(Live::default());
+    let offer = offer.unwrap();
+    let s = screen(&mut h);
+    let words = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(words.contains("! claude: 5-hour limit, resets "), "{s}");
+    assert!(words.contains("Should I switch to pi (xai/grok-4.7)?"), "{s}");
+    assert!(h.tips()[0].contains("switch to pi"), "{:?}", h.tips());
+
+    // Typed, it is a line like any other.
+    press(&mut h, 'y', KeyModifiers::NONE);
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(h.key(enter, Instant::now() + SEEN), Action::Send("y".into()));
+
+    let alt = |c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT);
+    assert_eq!(h.key(alt('y'), Instant::now()), Action::None, "too soon");
+    assert!(h.switch().is_some());
+    let both = [('y', true), ('n', false)];
+    for (c, yes) in both {
+        h.offer = Some((offer.clone(), Instant::now()));
+        assert_eq!(
+            press(&mut h, c, KeyModifiers::ALT),
+            Action::Fallback(offer.clone(), yes)
+        );
+        assert_eq!(press(&mut h, c, KeyModifiers::ALT), Action::None, "answered once");
+    }
+    assert!(!screen(&mut h).contains("Should I switch"));
+
+    // From the menu and with a click.
+    h.offer = Some((offer.clone(), Instant::now()));
+    press(&mut h, '?', KeyModifiers::NONE);
+    assert_eq!(
+        h.key(enter, Instant::now() + SEEN),
+        Action::Fallback(offer.clone(), true)
+    );
+    h.offer = Some((offer.clone(), Instant::now()));
+    press(&mut h, '?', KeyModifiers::NONE);
+    h.offer = None;
+    assert_eq!(h.key(enter, Instant::now() + SEEN), Action::None);
+    assert!(h.status.contains("nothing was answered"), "{}", h.status);
+    h.offer = Some((offer.clone(), Instant::now()));
+    let s = screen(&mut h);
+    let row = s.lines().position(|l| l.contains("alt+n  no")).expect(&s);
+    let click = MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 5,
+        row: row as u16,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert_eq!(h.mouse(click, Instant::now() + SEEN), Action::Fallback(offer, false));
+}
+
+#[test]
+fn what_a_chat_asks_comes_before_the_switch() {
+    let (mut h, _, _d) = limited(Live {
+        busy: true,
+        turn: turn(Vec::new()),
+        asks: vec![Ask {
+            id: "R".into(),
+            ..bash("ls")
+        }],
+        ..Live::default()
+    });
+    assert!(h.offer.is_some());
+    assert!(!screen(&mut h).contains("Should I switch"));
+    let now = Instant::now() + SEEN;
+    let yes = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT);
+    assert!(matches!(h.key(yes, now), Action::Tell(_)));
+    // The same key again was meant for the permission.
+    assert!(screen(&mut h).contains("Should I switch"));
+    assert_eq!(h.key(yes, now), Action::None);
+    assert!(matches!(h.key(yes, now + SEEN), Action::Fallback(_, true)));
+}
+
+#[test]
+fn a_new_chat_says_that_it_starts_on_the_fallback() {
+    let (mut h, _d) = home(Live::default());
+    h.switched = Some(seconds() + 3600);
+    h.set_target(Target::New { other: false });
+    let title = h.title((Harness::Pi, Harness::Claude));
+    assert!(
+        title.starts_with(" → new chat · pi · on the fallback until "),
+        "{title}"
+    );
+    h.set_target(Target::New { other: true });
+    assert_eq!(h.title((Harness::Pi, Harness::Claude)), " → new chat · claude ");
 }
