@@ -142,7 +142,7 @@ impl IdleCfg {
 /// The subject cut. `same_above`, `place_above`, `join_above` and
 /// `answer_above` were measured on real transcripts; the rest are starting
 /// values.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShiftCfg {
     pub min_words: Option<usize>,
@@ -164,21 +164,6 @@ pub struct ShiftCfg {
     /// A line is split only between parts less similar than this, to each
     /// other and to what the session is about; 0 turns the split off.
     pub split_below: Option<f32>,
-}
-
-impl Default for ShiftCfg {
-    fn default() -> Self {
-        Self {
-            min_words: None,
-            same_above: None,
-            same_above_over_budget: None,
-            window: None,
-            place_above: None,
-            join_above: None,
-            answer_above: None,
-            split_below: None,
-        }
-    }
 }
 
 impl ShiftCfg {

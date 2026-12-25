@@ -21,7 +21,7 @@ fn three_in_parallel_close_continue_reopen() {
     }
     let mut panes = Vec::new();
     for id in 1..=3 {
-        let (opened, w) = run::open(&ctx, id, Layer::default()).unwrap();
+        let (opened, w) = run::open(ctx, id, Layer::default()).unwrap();
         assert_eq!(opened, Opened::Started);
         panes.push(w);
     }
@@ -36,29 +36,29 @@ fn three_in_parallel_close_continue_reopen() {
     assert_eq!(store.get(1).unwrap().meta.state, State::Open);
 
     // A live session is never started twice.
-    let (opened, w) = run::open(&ctx, 1, Layer::default()).unwrap();
+    let (opened, w) = run::open(ctx, 1, Layer::default()).unwrap();
     assert_eq!((opened, &w), (Opened::Live, &panes[0]));
 
     // One closes with the return its session was asked for. Until that is
     // written its turn is running, so it does not close.
-    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::Busy);
+    assert_eq!(run::close(ctx, 1, false).unwrap(), Closed::Busy);
     ctx.tmux.type_line(&panes[0], "write the return").unwrap();
     wait_for("the return", || store.get(1).unwrap().file(RETURN).exists());
-    assert_eq!(run::close(&ctx, 1, false).unwrap(), Closed::Done);
+    assert_eq!(run::close(ctx, 1, false).unwrap(), Closed::Done);
     assert_eq!(store.get(1).unwrap().meta.state, State::Closed);
     assert!(!ctx.tmux.live().unwrap().contains_key(&1));
 
     // A new one continues from it.
     let next = store.continue_from(1, None).unwrap();
     assert_eq!((next.id, next.parent()), (4, Some(1)));
-    run::open(&ctx, 4, Layer::default()).unwrap();
+    run::open(ctx, 4, Layer::default()).unwrap();
     wait_for("the continuation", || !args(store, 4).is_empty());
     assert!(args(store, 4).join("\n").contains("- Decided: fake 1"));
 
     // Another closes in the middle of a turn, with a collected return, and
     // reopens its own session.
     let session = store.get(2).unwrap().meta.session.unwrap();
-    assert_eq!(run::close(&ctx, 2, true).unwrap(), Closed::Done);
+    assert_eq!(run::close(ctx, 2, true).unwrap(), Closed::Done);
     assert!(
         store
             .get(2)
@@ -69,7 +69,7 @@ fn three_in_parallel_close_continue_reopen() {
             .contains("Seed of two.")
     );
     fs::remove_file(args_file(store, 2)).unwrap();
-    let (opened, _) = run::open(&ctx, 2, Layer::default()).unwrap();
+    let (opened, _) = run::open(ctx, 2, Layer::default()).unwrap();
     assert_eq!(opened, Opened::Resumed);
     wait_for("the resume", || !args(store, 2).is_empty());
     let a = args(store, 2);
@@ -79,7 +79,7 @@ fn three_in_parallel_close_continue_reopen() {
 
     // A session whose process ended resumes too.
     ctx.tmux.kill(&panes[2]).unwrap();
-    assert_eq!(run::open(&ctx, 3, Layer::default()).unwrap().0, Opened::Resumed);
+    assert_eq!(run::open(ctx, 3, Layer::default()).unwrap().0, Opened::Resumed);
 
     // A harness cannot change under a started session.
     let claude = Layer {
@@ -87,5 +87,5 @@ fn three_in_parallel_close_continue_reopen() {
         ..Layer::default()
     };
     ctx.tmux.kill(&ctx.tmux.pane_of(3).unwrap().unwrap().id).unwrap();
-    assert!(run::open(&ctx, 3, claude).is_err());
+    assert!(run::open(ctx, 3, claude).is_err());
 }

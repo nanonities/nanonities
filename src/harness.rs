@@ -4,9 +4,6 @@
 use anyhow::{Result, bail};
 use std::path::Path;
 
-/// The fixed instructions appended to every session's system prompt. The
-/// same text for every nitty, so the prefix can be cached across nitties.
-
 /// How the prompt n8s typed on close used to start, before it collected the
 /// return itself. The timeline still finds it in older transcripts.
 pub const CLOSING_PREFIX: &str = "Close this nitty:";

@@ -168,9 +168,7 @@ pub fn summary(store: &Store, n: &Nitty) -> String {
     if chain.is_empty() {
         return String::new();
     }
-    let mut out = format!(
-        "This chat goes on from other sessions, nearest first; the user sees them and this one as a single conversation. What the user wrote there, shortened, and the whole conversation as a file:\n"
-    );
+    let mut out = "This chat goes on from other sessions, nearest first; the user sees them and this one as a single conversation. What the user wrote there, shortened, and the whole conversation as a file:\n".to_string();
     for (i, c) in chain.iter().enumerate() {
         let file = c.file(CONVERSATION);
         let place = if file.exists() {

@@ -942,6 +942,9 @@ impl App {
     }
 }
 
+/// A transcript's size and time when it was read, and its turns.
+type Seen = (u64, Option<SystemTime>, Rc<Vec<Turn>>);
+
 /// The transcripts as last read: a file is read again only when its size or
 /// time changed.
 #[derive(Default)]
@@ -949,7 +952,7 @@ pub(crate) struct Reader {
     /// Slash commands and what they printed are part of the story.
     pub(crate) commands: bool,
     paths: HashMap<u32, PathBuf>,
-    seen: HashMap<u32, (u64, Option<SystemTime>, Rc<Vec<Turn>>)>,
+    seen: HashMap<u32, Seen>,
 }
 
 impl Reader {

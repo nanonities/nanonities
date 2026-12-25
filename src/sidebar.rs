@@ -197,8 +197,8 @@ pub(crate) fn urgency(mark: &str) -> usize {
 fn sections(rows: &[Item]) -> [Vec<usize>; 2] {
     let when = |k: usize| (rows[k].wrote, rows[k].id);
     let mut heads: BTreeMap<u32, usize> = BTreeMap::new();
-    for k in 0..rows.len() {
-        let head = heads.entry(rows[k].flow).or_insert(k);
+    for (k, row) in rows.iter().enumerate() {
+        let head = heads.entry(row.flow).or_insert(k);
         if when(k) > when(*head) {
             *head = k;
         }
@@ -265,7 +265,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 State::Open => Run::Ended,
                 _ => Run::None,
             };
-            let usage = crate::usage::of(&ctx.store.root, &n);
+            let usage = crate::usage::of(&ctx.store.root, n);
             let live = (n.meta.state == State::Open && crate::drive::driven(n)).then(|| crate::drive::Live::load(n));
             let ask = live.as_ref().and_then(|l| l.asks.first());
             let asks = ask.is_some() || pane.is_some_and(|p| run == Run::Running && asking(ctx, n, &p.id));
@@ -655,8 +655,8 @@ impl App {
             KeyCode::Up | KeyCode::Char('k') => return self.step(rows, -1),
             KeyCode::Enter | KeyCode::Right => return sel.map_or(Action::None, |s| Action::Show(s.id)),
             KeyCode::Char('n') => return Action::Compose { other: false },
-            KeyCode::Char('m') => match sel {
-                Some(s) => {
+            KeyCode::Char('m') => {
+                if let Some(s) = sel {
                     let label = if s.parent.is_none() {
                         "to topic (empty: new)"
                     } else {
@@ -664,8 +664,7 @@ impl App {
                     };
                     self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
                 }
-                None => {}
-            },
+            }
             KeyCode::Char('t') => {
                 if let Some((topic, title)) = sel.and_then(|s| s.topic) {
                     let mut input = self.fresh(Kind::Rename(topic), "Rename topic");

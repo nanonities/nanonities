@@ -96,7 +96,7 @@ pub fn rows(all: &[Nitty], topics: Option<&Topics>) -> Vec<Row> {
                     .iter()
                     .skip(1)
                     .copied()
-                    .chain((n.ancestors.first().is_some()).then_some(n.id))
+                    .chain((!n.ancestors.is_empty()).then_some(n.id))
                 {
                     crumb.push_str(&format!(" › {id}"));
                 }
@@ -355,8 +355,7 @@ mod tests {
         store.create(None, "pasta", "").unwrap();
         store.create(None, "rust lexer", "").unwrap();
         store.create(Some(1), "errors", "").unwrap();
-        let mut ch = Topics::default();
-        ch.list = vec![
+        let list = vec![
             crate::topics::Topic {
                 id: crate::topics::Id::Local(1),
                 title: None,
@@ -368,6 +367,7 @@ mod tests {
                 nitties: vec![2],
             },
         ];
+        let ch = Topics { list };
         let rows = rows(&store.all().unwrap(), Some(&ch));
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 4, 3, 2]);
         assert_eq!(
