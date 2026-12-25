@@ -1,4 +1,4 @@
-use super::input::Ask;
+use super::input::Action;
 use super::layout::{Kind, Steps, body, folded, steps};
 use super::*;
 use crate::app::create;
@@ -6,7 +6,7 @@ use crate::domain::activity::Doing;
 use crate::domain::clock::Timestamp;
 use crate::domain::entry::Entry;
 use crate::domain::nitty::NittyId;
-use crate::domain::text::cut;
+use crate::domain::text::truncate;
 use crate::domain::turn::Turn;
 use crate::store::Store;
 use crate::store::flow::Flows;
@@ -204,12 +204,12 @@ fn a_folded_chat_is_one_line_that_a_click_opens_at_the_bottom() {
         a.rows[3].line()
     );
     assert_eq!(
-        [(36, 3), (37, 3), (39, 3), (40, 3), (38, 0), (38, 4)].map(|(x, y)| a.cross(x, y)),
+        [(36, 3), (37, 3), (39, 3), (40, 3), (38, 0), (38, 4)].map(|(x, y)| a.close_button_at(x, y)),
         [None, Some(NittyId(2)), Some(NittyId(2)), None, None, None]
     );
     a.fold(NittyId(2));
     assert_eq!(
-        (a.rows[2].kind, a.rows[2].key.0, a.cross(38, 2)),
+        (a.rows[2].kind, a.rows[2].key.0, a.close_button_at(38, 2)),
         (Kind::Folded, NittyId(2), None)
     );
     a.unfold(NittyId(2));
@@ -403,7 +403,7 @@ fn a_conversation_is_one_flow_without_a_divider_inside() {
     );
     let heading = a.rows.iter().rposition(|r| r.kind == Kind::Divider).unwrap() as u16;
     assert_eq!(
-        (a.cross(42, heading), a.click(heading)),
+        (a.close_button_at(42, heading), a.click(heading)),
         (Some(NittyId(1)), Some(NittyId(3)))
     );
     assert_eq!(a.open, [NittyId(1)].into(), "the other conversation folds");
@@ -461,11 +461,11 @@ fn an_older_chat_goes_on_in_its_own_place() {
 #[test]
 fn a_prompt_is_cut_by_columns() {
     assert_eq!(
-        (cut("a  b\nc", 5), cut("abcdef", 5), cut("abc", 0)),
+        (truncate("a  b\nc", 5), truncate("abcdef", 5), truncate("abc", 0)),
         ("a b c".into(), "abcd…".into(), String::new())
     );
-    assert_eq!(cut("日本語", 5), "日本…");
-    assert_eq!(cut("日本語", 4), "日…");
+    assert_eq!(truncate("日本語", 5), "日本…");
+    assert_eq!(truncate("日本語", 4), "日…");
     let f = folded(NittyId(7), &chat("t", true), &"日本語".repeat(20), 30);
     assert!(f.width() <= 30, "{f}");
 }
@@ -668,17 +668,17 @@ fn a_key_scrolls_or_asks_for_the_main_area() {
     let end = a.top;
     let mut key = |code, m| (a.key(KeyEvent::new(code, m)), a.top, a.follow);
     let none = KeyModifiers::NONE;
-    assert_eq!(key(KeyCode::Up, none), (Ask::None, end - 1, false));
-    assert_eq!(key(KeyCode::Home, none), (Ask::None, 0, false));
-    assert_eq!(key(KeyCode::Down, none), (Ask::None, 1, false));
+    assert_eq!(key(KeyCode::Up, none), (Action::None, end - 1, false));
+    assert_eq!(key(KeyCode::Home, none), (Action::None, 0, false));
+    assert_eq!(key(KeyCode::Down, none), (Action::None, 1, false));
     // What is typed is for the main area, but no shortcut is.
-    assert_eq!(key(KeyCode::Char('é'), none).0, Ask::Type('é'));
-    assert_eq!(key(KeyCode::Char('c'), KeyModifiers::CONTROL).0, Ask::None);
-    assert_eq!(key(KeyCode::Char('m'), KeyModifiers::ALT).0, Ask::None);
-    assert_eq!(key(KeyCode::Enter, none).0, Ask::Main);
-    assert_eq!(key(KeyCode::Esc, none), (Ask::Main, 1, false));
+    assert_eq!(key(KeyCode::Char('é'), none).0, Action::Type('é'));
+    assert_eq!(key(KeyCode::Char('c'), KeyModifiers::CONTROL).0, Action::None);
+    assert_eq!(key(KeyCode::Char('m'), KeyModifiers::ALT).0, Action::None);
+    assert_eq!(key(KeyCode::Enter, none).0, Action::Main);
+    assert_eq!(key(KeyCode::Esc, none), (Action::Main, 1, false));
     assert!(key(KeyCode::End, none).2);
     let mut release = KeyEvent::new(KeyCode::Enter, none);
     release.kind = KeyEventKind::Release;
-    assert_eq!(a.key(release), Ask::None);
+    assert_eq!(a.key(release), Action::None);
 }

@@ -1,10 +1,10 @@
 //! The rows of the scroll: what each turn, divider and folded line looks like.
 
-use super::{App, CROSS, Chat, Key};
+use super::{App, CLOSE, Chat, Key};
 use crate::domain::activity::Doing;
 use crate::domain::entry::Entry;
 use crate::domain::nitty::NittyId;
-use crate::domain::text::{cut, wrap};
+use crate::domain::text::{truncate, wrap};
 use crate::domain::turn::{ASKED, Turn};
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -140,9 +140,9 @@ pub(super) fn body(t: &Turn, width: usize, show: Steps) -> (Vec<Line<'static>>, 
     (out, toggle)
 }
 
-/// `── 50 · new chat · # topic · title ─────`, and `✕` at the end if `cross`.
-fn divider(id: NittyId, chat: &Chat, width: usize, cross: bool) -> Line<'static> {
-    let end = if cross { CROSS } else { "" };
+/// `── 50 · new chat · # topic · title ─────`, and `✕` at the end if `closable`.
+fn divider(id: NittyId, chat: &Chat, width: usize, closable: bool) -> Line<'static> {
+    let end = if closable { CLOSE } else { "" };
     let width = width.saturating_sub(end.chars().count());
     let what = chat
         .parent
@@ -183,7 +183,7 @@ pub(super) fn folded(id: NittyId, chat: &Chat, prompt: &str, width: usize) -> Li
     let head = format!("{mark} {id} · ");
     let used =
         Span::raw(head.as_str()).width() + Span::raw(state.as_str()).width() + if state.is_empty() { 0 } else { 2 };
-    let prompt = cut(prompt, width.saturating_sub(used));
+    let prompt = truncate(prompt, width.saturating_sub(used));
     let gap = " "
         .repeat(width.saturating_sub(used + Span::raw(prompt.as_str()).width()) + if state.is_empty() { 0 } else { 2 });
     let calls = matches!(chat.doing, Doing::Running | Doing::Background | Doing::Asks);

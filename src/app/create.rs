@@ -78,8 +78,8 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
     let mut dir = store.nitties_dir();
     let mut summaries = Vec::new();
     let mut sections = String::new();
-    // The topic's file, then the ancestors' (Shared knowledge point 8).
-    // Only a talk reads the topic's file whole (Closing point 16).
+    // The topic's file, then the ancestors'. Only a talk reads the topic's
+    // file whole.
     if let Some(rel) = crate::store::topics::agents_of(store, n) {
         let path = store.root.join(rel);
         let text = if n.kind.is_talk() {

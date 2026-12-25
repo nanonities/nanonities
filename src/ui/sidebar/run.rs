@@ -8,7 +8,7 @@ use crate::app::closing;
 use crate::app::ctx::Ctx;
 use crate::app::feedback;
 use crate::app::finished::Finished;
-use crate::app::home_pane::{self, Told};
+use crate::app::home_pane::{self, Report};
 use crate::app::idle::{Idle, Memory};
 use crate::app::lock;
 use crate::app::monitor::Sampler;
@@ -113,7 +113,7 @@ struct Pane<'a> {
     selected: Option<Option<NittyId>>,
     opened: Instant,
     /// The start of `n8s` this pane goes on with.
-    began: Option<u64>,
+    last_start: Option<u64>,
 }
 
 impl<'a> Pane<'a> {
@@ -139,7 +139,7 @@ impl<'a> Pane<'a> {
             sent: Default::default(),
             selected: None,
             opened: Instant::now(),
-            began: None,
+            last_start: None,
         }
     }
 
@@ -160,14 +160,14 @@ impl<'a> Pane<'a> {
     fn start_over(&mut self) {
         let store = &self.ctx.store;
         let start = target::started(store).map(|s| s.at);
-        if start == self.began {
+        if start == self.last_start {
             return;
         }
-        self.began = start;
+        self.last_start = start;
         // One that starts over in the middle keeps the chat shown.
         let new = matches!(target::target(store), Some(Target::New { .. }));
         if new && self.ctx.launch_settings().is_ok_and(|s| s.headless) {
-            self.app.begin();
+            self.app.start_empty();
             self.loaded = None;
         }
     }
@@ -261,21 +261,21 @@ impl<'a> Pane<'a> {
         // A close tells it itself.
         right &= !matches!(action, Action::Close(_));
         if action == Action::None {
-            self.tell(right);
+            self.report(right);
             self.start_due();
         } else {
             if let Err(e) = perform(self.ctx, &mut self.app, action) {
                 self.app.status = format!("{e:#}");
             }
-            self.tell(right);
+            self.report(right);
             self.loaded = None;
         }
         Ok(())
     }
 
-    fn tell(&self, right: bool) {
+    fn report(&self, right: bool) {
         if right && !self.app.status.is_empty() {
-            let _ = home_pane::tell(self.ctx, &Told::Note(self.app.status.clone()));
+            let _ = home_pane::report(self.ctx, &Report::Note(self.app.status.clone()));
         }
     }
 

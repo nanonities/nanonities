@@ -1,0 +1,124 @@
+# Architecture
+
+How the code of nanonities (`n8s`) is laid out, for someone who opens it for
+the first time. What the program does is in `README.md`; why it is designed
+this way is in `nanonities/topics/n8s/AGENTS.md`.
+
+The code calls a chat a **nitty**: a node of the tree, with at most one session
+of a **harness** (pi or Claude Code). Its **seed** is the text its session
+starts from, its **return** the text it leaves when it closes.
+
+## Processes
+
+There is no daemon. n8s runs its own tmux server (`tmux -L n8s`) with one tmux
+session per project, and every part is the same binary under another command:
+
+- the sidebar, on the left. Its loop also does whatever is due by time or by
+  the end of a turn, so those things happen only while the workspace is open;
+- one pane per running chat, with the harness and its own screen. The chat you
+  look at is swapped into the right side, the others wait in hidden windows;
+- with `headless = true`, `n8s drive` runs the harness in that pane without a
+  screen, and the right side is n8s's own timeline and prompt;
+- short calls from the harness's hooks.
+
+They share no memory. What one tells another is a file in `.nanonities/`, which
+is the only truth: the panes read it again and draw it.
+
+## Layers
+
+A module uses its own layer and the ones above it in this table;
+`tests/layers.rs` fails otherwise.
+
+| Layer | What it holds |
+| --- | --- |
+| `domain` | Types and rules: a nitty and its states, a held line, the relay, the verdict on a line, the configuration's layers. It runs nothing. |
+| `store` | The files under `.nanonities/`, read into the domain's types, and the local embedding model. |
+| `harness` | What is particular to pi and Claude Code: launch commands, hooks, transcripts, token counts, and driving them without a screen. |
+| `app` | What the user can do: open, send, close, move. It joins the store, tmux and the harnesses. |
+| `ui` | The panes. In the big ones the state, `input.rs`, `draw.rs` and the loop in `run.rs` are apart. |
+| `cli` | The `n8s` binary: arguments, one function per command, Claude Code's hooks. |
+
+## A chat's states
+
+`Lifecycle`, in `src/domain/nitty.rs`:
+
+```
+Proposed --start--> Open(session) --close--> Closed(session)
+                         ^                         |
+                         +---------reopen----------+
+```
+
+Each state holds only what is valid in it. A transition consumes the nitty and
+returns the new one, or `WrongState`. Reopening resumes the same session.
+
+A chat is a folder, `.nanonities/nitties/1/4/9/` for chat 9 under 4 under 1.
+Its `nitty.md` has the metadata and the seed; the header of
+`src/domain/nitty.rs` lists the other files. The position in the tree is for
+the user: it does not put a parent's context into its child.
+
+## The main flows
+
+### A line is sent
+
+In a harness's own screen, its submit hook judges the line (for Claude Code,
+`shift::claude_submit`). n8s's own prompt calls `submit` in
+`src/app/submit.rs`:
+
+1. `/feedback` opens its popup.
+2. A new prompt opens a chat, or several when it holds several subjects
+   (`shift::new_prompt`).
+3. If the chat's harness shows its own screen, the line is pasted there, and
+   the hook judges it when it is submitted.
+4. Otherwise `shift::judge` compares it with the chat's recent lines. `Same`
+   sends it to the harness; `Shift`, `Split` and `Budget` hold it back.
+
+A chat without a screen is driven by `src/harness/drive.rs`. It reads what the
+user asks for from `drive.in` and writes the running turn to `drive.json`,
+which the timeline shows. A `Driver` per harness translates its protocol.
+
+### The subject changes
+
+1. `shift::offer` writes the line to the chat's folder, as a `SubjectShift`
+   (`src/domain/shift.rs`, `src/store/held.rs`).
+2. It waits for one second. In that time Alt+Shift+s sends it to the chat it
+   was written for (`shift::keep_here`).
+3. Then the sidebar calls `shift::accept`, which opens a new chat with it, or
+   one for each new subject in it.
+
+### The context is over budget, between turns
+
+The line is on the same subject, but the context is too long. It waits as
+above; then the session is asked for a handoff, and the line goes on waiting.
+Once `handoff.md` is written, `shift::commit_handoff` opens a child seeded with
+the handoff and the line. The parent stays open.
+
+### The context is over budget, inside a turn
+
+This is the relay (`src/app/relay.rs`, with its states in
+`src/domain/relay.rs`), built on Claude Code's tool hooks:
+
+1. After a tool call over `[budget] relay` tokens, the session is asked, once a
+   turn, to commit and write a handoff.
+2. Over `[budget] stop`, every tool that those two steps do not need is refused.
+3. When the turn ends and the handoff leaves work, the sidebar calls
+   `relay::start`: a child goes on with it, in the same worktree if there is
+   one.
+
+### A chat closes, and a build starts
+
+`submit::ask_close` closes a chat (with `headless`, the whole conversation it is
+in); while a turn runs it asks to be called again. For each chat, `run::end`
+collects the return from the transcript unless the session wrote one, closes
+the nitty and ends the harness.
+
+A return the session wrote with a last section `## Next` holds a task the user
+agreed to. When that turn ends, the sidebar finds it (`closing::builds_ready`)
+and calls `closing::start_build`: it closes the chat and opens a child, seeded
+with the return and the task.
+
+## Tests
+
+`cargo test` needs tmux but no real harness: `tests/common/` has a fake one and
+a private tmux server. Unit tests are beside the code. `tests/formats.rs` loads
+sample files in today's format, so a change that would break existing projects
+fails there.

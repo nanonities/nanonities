@@ -1,6 +1,5 @@
 //! Topics: groups of top-level nitties that the embedding makes by
-//! similarity (composer point 4). A topic is not a nitty: no session,
-//! no seed.
+//! similarity. A topic is not a nitty: no session, no seed.
 //!
 //! A topic with decisions of its own is shared: it is a folder in git,
 //! `nanonities/topics/<name>/AGENTS.md` from the project's root, its name
@@ -9,10 +8,10 @@
 //! number. Which chats a topic holds is local too, as the chats are:
 //! `.nanonities/topics.toml`, which git ignores.
 //!
-//! The groups stay still (composer proposed point 6): a new top-level
-//! nitty joins the nearest topic when it is close enough, or opens a new
-//! one; nothing regroups by itself; a nitty moves by hand (`n8s topic
-//! move`). A local topic takes the title of its first nitty until renamed.
+//! The groups stay still: a new top-level nitty joins the nearest topic when
+//! it is close enough, or opens a new one; nothing regroups by itself; a
+//! nitty moves by hand (`n8s topic move`). A local topic takes the title of
+//! its first nitty until renamed.
 
 use crate::domain::classify;
 use crate::domain::nitty::NittyId;

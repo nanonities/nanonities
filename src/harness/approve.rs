@@ -1,5 +1,5 @@
-//! Which permissions n8s answers itself (The composer, point 16): under a
-//! chat's auto-yes, or by a kind of command approved for the whole project.
+//! Which permissions n8s answers itself: under a chat's auto-yes, or by a
+//! kind of command approved for the whole project.
 //!
 //! It reads the text of a command as a shell would split it, no more. That
 //! catches accidents; it is not a security barrier. Two readings, one for

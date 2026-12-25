@@ -7,7 +7,7 @@
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{ASKING, Nitty, WAITING};
 use crate::domain::relay::Relay;
-use crate::domain::shift::{Cut, HandingOff, Offer, SubjectShift};
+use crate::domain::shift::{HandingOff, HoldReason, Offer, SubjectShift};
 use crate::domain::split::BadPlan;
 use crate::store::Store;
 use crate::store::error::{Error, OnFile, Result};
@@ -110,16 +110,16 @@ fn parse_offer(text: &str) -> Result<Option<Offer>, BadOffer> {
     let Some((head, line)) = text.split_once('\n') else {
         return Ok(None);
     };
-    let (since, cut) = head.split_once(' ').unwrap_or((head, ""));
-    let cut = match cut.split_once(' ') {
-        _ if cut == "budget" => Cut::Budget,
-        Some(("split", plan)) => Cut::Split(plan.parse()?),
-        _ => Cut::NewSubject,
+    let (since, reason) = head.split_once(' ').unwrap_or((head, ""));
+    let reason = match reason.split_once(' ') {
+        _ if reason == "budget" => HoldReason::Budget,
+        Some(("split", plan)) => HoldReason::Split(plan.parse()?),
+        _ => HoldReason::NewSubject,
     };
     Ok(Some(Offer {
         since: since.parse().map_err(|_| BadOffer::NotATime(since.to_string()))?,
         line: line.to_string(),
-        cut,
+        reason,
     }))
 }
 
@@ -132,13 +132,13 @@ pub fn offer(n: &Nitty) -> Result<Option<Offer>> {
 
 /// Holds a line; it replaces the one on offer, and no line is let through any more.
 pub fn hold(n: &Nitty, offer: &Offer) -> Result<()> {
-    let cut = match &offer.cut {
-        Cut::NewSubject => String::new(),
-        Cut::Budget => " budget".into(),
-        Cut::Split(plan) => format!(" split {plan}"),
+    let reason = match &offer.reason {
+        HoldReason::NewSubject => String::new(),
+        HoldReason::Budget => " budget".into(),
+        HoldReason::Split(plan) => format!(" split {plan}"),
     };
     let path = n.file(SHIFT);
-    fs::write(&path, format!("{}{cut}\n{}", offer.since, offer.line)).on("writing", &path)?;
+    fs::write(&path, format!("{}{reason}\n{}", offer.since, offer.line)).on("writing", &path)?;
     remove(&n.file(PASS))
 }
 

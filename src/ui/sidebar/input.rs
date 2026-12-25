@@ -49,7 +49,7 @@ pub enum Action {
     Detach,
     /// The waiting subject cut stays in this session; a new prompt about to
     /// be split stays one chat.
-    Stay(Option<NittyId>),
+    KeepHere(Option<NittyId>),
     /// To the harness's own screen of the shown chat, or back; `now` cuts a
     /// running turn.
     Screen {
@@ -168,12 +168,12 @@ impl App {
                     } else {
                         "(empty: top level)"
                     };
-                    self.input = Some(self.fresh(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
+                    self.input = Some(self.new_input(Kind::Move(s.id), &format!("Move {} {label}", s.id)));
                 }
             }
             KeyCode::Char('t') => {
                 if let Some((topic, title)) = sel.and_then(|s| s.topic) {
-                    let mut input = self.fresh(Kind::Rename(topic), "Rename topic");
+                    let mut input = self.new_input(Kind::Rename(topic), "Rename topic");
                     input.text = title;
                     self.input = Some(input);
                 }
@@ -205,7 +205,7 @@ impl App {
     /// when it is not shown, it opens on the other harness.
     pub(super) fn global(&mut self, c: char, rows: &[Item], now: Instant) -> Action {
         if c == 's' {
-            return Action::Stay(rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor));
+            return Action::KeepHere(rows.iter().find(|r| r.shown).map(|r| r.id).or(self.cursor));
         }
         if c == 'r' && self.input.is_none() {
             self.status.clear();

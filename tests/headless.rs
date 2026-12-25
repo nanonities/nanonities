@@ -194,7 +194,7 @@ fn chats_run_headless_under_one_input() {
     );
     wait_for("the turn's end", || waiting(NittyId(2)));
     shift::offer(store, NittyId(2), "stay with it").unwrap();
-    assert!(shift::stay(ctx, NittyId(2)).unwrap());
+    assert!(shift::keep_here(ctx, NittyId(2)).unwrap());
     sees(&env, "you said stay with it");
     assert!(!store.get(NittyId(2)).unwrap().file(held::PASS).exists());
     let recent = || {

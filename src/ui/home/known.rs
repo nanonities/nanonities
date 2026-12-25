@@ -24,14 +24,14 @@ pub(super) enum Host {
 
 /// One chat as last read: the nitty, its transcript's turns, what runs its
 /// harness, and, when it is driven, what its driver says.
-pub(super) struct Known {
+pub(super) struct ChatSnapshot {
     pub(super) nitty: Nitty,
     pub(super) base: Rc<Vec<Turn>>,
     pub(super) host: Host,
     pub(super) live: Option<Live>,
     pub(super) stamp: Option<SystemTime>,
 }
-impl Known {
+impl ChatSnapshot {
     pub(super) fn doing(&self) -> Doing {
         activity::doing(self.seen())
     }

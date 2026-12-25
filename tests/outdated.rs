@@ -1,5 +1,5 @@
-//! What an older n8s left in the workspace is repaired when it is opened
-//! (The composer, point 13), on a private tmux server.
+//! What an older n8s left in the workspace is repaired when it is opened, on
+//! a private tmux server.
 
 mod common;
 

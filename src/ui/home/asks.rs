@@ -138,7 +138,7 @@ impl Home {
     /// The input's title says so.
     pub(super) fn typing(&self) -> Option<NittyId> {
         let (id, _) = self.ask().filter(|_| self.question().is_some())?;
-        (self.aim() == Target::Chat(id) || self.target == Some(Target::Chat(id))).then_some(id)
+        (self.destination() == Target::Chat(id) || self.target == Some(Target::Chat(id))).then_some(id)
     }
 }
 

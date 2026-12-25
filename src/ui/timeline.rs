@@ -1,22 +1,22 @@
-//! `n8s timeline`: every chat in one scroll, in the order the user wrote
-//! (The composer, point 1), read-only, above the main area.
+//! `n8s timeline`: every chat in one scroll, in the order the user wrote,
+//! read-only, above the main area.
 //!
 //! A turn is one line of the user and all that followed it. Each conversation
-//! (`flow.rs`) is one block, under a divider that names it, placed by its last
-//! turn; inside it nothing tells its chats apart (point 18), and their turns
-//! stand in the order the user wrote. A chat still running above the last
-//! block folds its running turn to a live line. The pane follows the chat
-//! the sidebar selects, and a new turn scrolls to the end. A click on a
-//! divider gives that chat the keyboard, in the main area; what is typed
-//! here goes to the main area too.
+//! (`flow.rs`) is one block, under a divider that names it, placed by its
+//! last turn; inside it nothing tells its chats apart, and their turns stand
+//! in the order the user wrote. A chat still running above the last block
+//! folds its running turn to a live line. The pane follows the chat the
+//! sidebar selects, and a new turn scrolls to the end. A click on a divider
+//! gives that chat the keyboard, in the main area; what is typed here goes to
+//! the main area too.
 //!
 //! Once a turn has its answer, the steps to it (tool calls, and what the
 //! harness said between them) hide behind one grey line; a click shows them.
 //!
-//! With `headless` on, `home.rs` draws the same scroll as an accordion (The
-//! composer, point 12): a conversation that is not open is one line, and a
-//! scroll bar stands on the right edge. There the conversations stand by when
-//! the user last opened them (point 21).
+//! With `headless` on, `home.rs` draws the same scroll as an accordion: a
+//! conversation that is not open is one line, and a scroll bar stands on the
+//! right edge. There the conversations stand by when the user last opened
+//! them.
 
 mod draw;
 mod input;
@@ -41,10 +41,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 /// Closes the chat whose heading, or input box, it stands on.
-pub(crate) const CROSS: &str = " ✕ ";
+pub(crate) const CLOSE: &str = " ✕ ";
 
 /// Its columns, all of which take the click.
-pub(crate) const CROSS_WIDTH: u16 = 3;
+pub(crate) const CLOSE_WIDTH: u16 = 3;
 
 /// What a divider or a folded line says of a chat.
 #[derive(Debug, Clone, PartialEq)]
@@ -89,7 +89,7 @@ pub struct App {
     /// Which chats are one conversation.
     pub flows: Flows,
     /// The chats whose conversations are here, the others being hidden whole;
-    /// none hides nothing (The composer, point 20).
+    /// none hides nothing.
     pub visible: Option<BTreeSet<NittyId>>,
     /// Conversations fold to one line; those in `open` do not.
     pub accordion: bool,

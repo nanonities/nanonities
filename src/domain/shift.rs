@@ -20,7 +20,7 @@ impl SubjectShift {
     /// Whether it is held for the size of the context, not for its subject.
     pub fn over_budget(&self) -> bool {
         match self {
-            SubjectShift::Offered(offer) => offer.cut == Cut::Budget,
+            SubjectShift::Offered(offer) => offer.reason == HoldReason::Budget,
             SubjectShift::HandingOff(_) => true,
         }
     }
@@ -39,12 +39,12 @@ pub struct Offer {
     /// In milliseconds since the epoch.
     pub since: u64,
     pub line: String,
-    pub cut: Cut,
+    pub reason: HoldReason,
 }
 
 /// Why a line is held.
 #[derive(Debug, PartialEq, Eq)]
-pub enum Cut {
+pub enum HoldReason {
     NewSubject,
     /// The same subject, in a session whose context is over budget.
     Budget,
@@ -69,10 +69,10 @@ impl Offer {
     }
 
     pub fn accept(self) -> Accepted {
-        match self.cut {
-            Cut::NewSubject => Accepted::NewSubject(self.line),
-            Cut::Budget => Accepted::HandingOff(HandingOff { line: self.line }),
-            Cut::Split(plan) => Accepted::Split(self.line, plan),
+        match self.reason {
+            HoldReason::NewSubject => Accepted::NewSubject(self.line),
+            HoldReason::Budget => Accepted::HandingOff(HandingOff { line: self.line }),
+            HoldReason::Split(plan) => Accepted::Split(self.line, plan),
         }
     }
 }
@@ -100,17 +100,17 @@ impl HandingOff {
 mod tests {
     use super::*;
 
-    fn offer(cut: Cut) -> Offer {
+    fn offer(reason: HoldReason) -> Offer {
         Offer {
             since: 5_000,
             line: "go on".into(),
-            cut,
+            reason,
         }
     }
 
     #[test]
     fn an_offer_is_due_after_its_wait() {
-        let o = offer(Cut::NewSubject);
+        let o = offer(HoldReason::NewSubject);
         assert_eq!(
             [0, 5_000, 5_999, 6_000].map(|now| o.is_due(now)),
             [false, false, false, true]
@@ -120,20 +120,23 @@ mod tests {
     #[test]
     fn only_a_budget_cut_waits_for_a_handoff() {
         let plan: Plan = "0|1".parse().unwrap();
-        assert_eq!(offer(Cut::NewSubject).accept(), Accepted::NewSubject("go on".into()));
         assert_eq!(
-            offer(Cut::Split(plan.clone())).accept(),
+            offer(HoldReason::NewSubject).accept(),
+            Accepted::NewSubject("go on".into())
+        );
+        assert_eq!(
+            offer(HoldReason::Split(plan.clone())).accept(),
             Accepted::Split("go on".into(), plan)
         );
         let handing_off = HandingOff { line: "go on".into() };
-        assert_eq!(offer(Cut::Budget).accept(), Accepted::HandingOff(handing_off));
+        assert_eq!(offer(HoldReason::Budget).accept(), Accepted::HandingOff(handing_off));
     }
 
     #[test]
     fn a_refused_line_is_given_back_in_every_state() {
         for (shift, over_budget) in [
-            (SubjectShift::Offered(offer(Cut::NewSubject)), false),
-            (SubjectShift::Offered(offer(Cut::Budget)), true),
+            (SubjectShift::Offered(offer(HoldReason::NewSubject)), false),
+            (SubjectShift::Offered(offer(HoldReason::Budget)), true),
             (SubjectShift::HandingOff(HandingOff { line: "go on".into() }), true),
         ] {
             assert_eq!(shift.over_budget(), over_budget);

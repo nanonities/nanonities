@@ -1,8 +1,7 @@
-//! Conversations (The composer, points 18 and 19): the chats whose lines
-//! were typed one after the other, whatever their place in the tree. A chat
-//! knows the one its line was typed in (`from`); chats linked this way are
-//! one conversation, named by its first chat's id, also when the chat left
-//! still waits for an answer.
+//! Conversations: the chats whose lines were typed one after the other,
+//! whatever their place in the tree. A chat knows the one its line was typed
+//! in (`from`); chats linked this way are one conversation, named by its
+//! first chat's id, also when the chat left still waits for an answer.
 
 use crate::domain::nitty::Nitty;
 use crate::domain::nitty::NittyId;

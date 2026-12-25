@@ -1,7 +1,7 @@
 //! The loop of the pane.
 
 use super::App;
-use super::input::Ask;
+use super::input::Action;
 use super::reader::Reader;
 use crate::app::ctx::Ctx;
 use crate::app::run;
@@ -66,9 +66,9 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
             // tmux may refuse, for a pane that just went away.
             match event::read()? {
                 Event::Key(k) => match app.key(k) {
-                    Ask::None => {}
-                    Ask::Main => drop(to_main(ctx, |_| Ok(()))),
-                    Ask::Type(c) => drop(to_main(ctx, |main| ctx.tmux.literal(main, &c.to_string()))),
+                    Action::None => {}
+                    Action::Main => drop(to_main(ctx, |_| Ok(()))),
+                    Action::Type(c) => drop(to_main(ctx, |main| ctx.tmux.literal(main, &c.to_string()))),
                 },
                 Event::Paste(s) => drop(to_main(ctx, |main| ctx.tmux.paste(main, &s))),
                 Event::Mouse(m) => match m.kind {

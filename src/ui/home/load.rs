@@ -1,7 +1,7 @@
 //! Reads the store, the transcripts and what the drivers write into the state.
 
 use super::Home;
-use super::known::{Host, Known, overlay};
+use super::known::{ChatSnapshot, Host, overlay};
 use crate::app::ctx::Ctx;
 use crate::app::target::{self, Target};
 use crate::domain::activity::Phase;
@@ -67,7 +67,7 @@ impl Home {
             } else {
                 Host::Screen(Phase::Runs)
             };
-            let k = Known {
+            let k = ChatSnapshot {
                 nitty: n.clone(),
                 base: reader.turns(&ctx.store, n),
                 host,
@@ -89,7 +89,7 @@ impl Home {
         self.app.turns.retain(|id, _| self.known.contains_key(id));
         self.app.flows = Flows::new(self.known.values().map(|k| &k.nitty));
         // The time of the last line is only for chats of before it was kept.
-        let line = |k: &Known| k.base.last().and_then(|t| t.at);
+        let line = |k: &ChatSnapshot| k.base.last().and_then(|t| t.at);
         self.app.opened = self
             .known
             .values()
@@ -187,7 +187,7 @@ impl Home {
         if changed {
             self.app.relayout();
             // Where the user writes is never folded.
-            if let Target::Chat(id) = self.aim() {
+            if let Target::Chat(id) = self.destination() {
                 self.app.unfold(id);
             }
         }

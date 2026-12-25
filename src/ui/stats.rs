@@ -1,5 +1,5 @@
 //! The numbers on the status bar and at the foot of the sidebar: the shown
-//! nitty's, and the global ones over every nitty (UI points 15–19).
+//! nitty's, and the global ones over every nitty.
 //!
 //! The bar is tmux's pane border (`pane-border-status bottom`). The shown
 //! nitty's line is the pane option `@n8s_stats`, so it moves with the pane

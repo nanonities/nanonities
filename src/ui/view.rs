@@ -1,4 +1,4 @@
-//! `n8s view`: the composer's first step, read-only (The composer, point 5).
+//! `n8s view`: every chat's prompts, read-only.
 //!
 //! A column of collapsed prompts, one per nitty, flat as in Slack, each
 //! indented by its depth (at most 3 steps, then `↳N`). Enter opens one in

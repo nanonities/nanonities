@@ -1,25 +1,24 @@
 //! `n8s home`: the right side of the workspace when `headless` is on: the
-//! timeline of all chats, and under it one input that names its target
-//! (The composer, point 1).
+//! timeline of all chats, and under it one input that names its target.
 //!
-//! The timeline is an accordion (point 12) of conversations (point 18): only
-//! the one the input writes to is open. A line the user sends folds every
-//! other one, and so does choosing one, with a click, with Alt+Shift+↑/↓ or in
-//! the left pane. A line goes to the conversation's latest chat, whichever of
-//! its chats was chosen; a subject cut goes on in the same flow.
+//! The timeline is an accordion of conversations: only the one the input
+//! writes to is open. A line the user sends folds every other one, and so
+//! does choosing one, with a click, with Alt+Shift+↑/↓ or in the left pane. A
+//! line goes to the conversation's latest chat, whichever of its chats was
+//! chosen; a subject cut goes on in the same flow.
 //!
 //! The conversation comes from the transcripts, as in the timeline alone; the
 //! turn that runs now comes from its driver (`drive.json`), which has a reply
 //! while it is written.
 //!
-//! What the harnesses ask is one queue over all chats (point 16), shown above
-//! the input one at a time, the oldest first, whichever chat the input names.
-//! It is answered with Alt keys, so that no typed line can allow anything; a
-//! typed line answers a question only when the input's title says so. A
-//! permission is asked in plain words, with what would be done on one line;
-//! alt+v opens all of it in the timeline's place, over the answers, and alt+l
-//! the list of all that waits. What is answered without the user, under
-//! auto-yes or a lasting approval, is up to each chat's driver.
+//! What the harnesses ask is one queue over all chats, shown above the input
+//! one at a time, the oldest first, whichever chat the input names. It is
+//! answered with Alt keys, so that no typed line can allow anything; a typed
+//! line answers a question only when the input's title says so. A permission
+//! is asked in plain words, with what would be done on one line; alt+v opens
+//! all of it in the timeline's place, over the answers, and alt+l the list of
+//! all that waits. What is answered without the user, under auto-yes or a
+//! lasting approval, is up to each chat's driver.
 //!
 //! Alt+Shift+m shows the map (`map.rs`) in a band above the timeline;
 //! a click on the left pane's foot shows the statistics (`stats_box.rs`) there.
@@ -36,9 +35,9 @@ mod tests;
 pub use self::run::run;
 
 use self::asks::Key;
-use self::input::Hit;
-use self::known::Known;
-use crate::app::home_pane::Told;
+use self::input::AskButton;
+use self::known::ChatSnapshot;
+use crate::app::home_pane::Report;
 use crate::app::monitor;
 use crate::app::submit::Sent;
 use crate::app::target::Target;
@@ -58,11 +57,11 @@ pub struct Home {
     app: timeline::App,
     editor: Editor,
     /// None: the last block's chat. The chat that was chosen; the line goes
-    /// where [`Home::aim`] says.
+    /// where [`Home::destination`] says.
     target: Option<Target>,
     /// When a line was held for a new chat.
-    cut: Option<Instant>,
-    known: BTreeMap<NittyId, Known>,
+    held_since: Option<Instant>,
+    known: BTreeMap<NittyId, ChatSnapshot>,
     /// What the chats at work do now, as the sidebar read it.
     readings: BTreeMap<NittyId, monitor::Reading>,
     usage: HashMap<NittyId, u8>,
@@ -71,9 +70,9 @@ pub struct Home {
     mode: Option<String>,
     /// What a close or an Alt+Shift key came to, from either pane, until the
     /// next key or click here.
-    report: Option<(Told, Instant)>,
+    report: Option<(Report, Instant)>,
     /// The `✕` of the input box, and the chat it closes.
-    cross: Option<(Rect, NittyId)>,
+    close_button: Option<(Rect, NittyId)>,
     /// The ask on screen, since when, and the replies to its first questions.
     asked: Option<(Key, Instant, Vec<String>)>,
     /// Answered, and not taken off by their drivers yet.
@@ -84,7 +83,7 @@ pub struct Home {
     sending: bool,
     /// A line was sent since the start.
     wrote: bool,
-    ask_rows: Vec<(u16, Hit)>,
+    ask_rows: Vec<(u16, AskButton)>,
     /// The ask whose full text is open, and its first line on screen.
     full: Option<(Key, usize)>,
     /// The list of all that waits is open: its first line on screen.
@@ -104,7 +103,7 @@ pub struct Home {
 impl Home {
     /// Where the next line goes: a conversation's latest chat. A proposal is
     /// chosen to be started.
-    fn aim(&self) -> Target {
+    fn destination(&self) -> Target {
         match self.target.or(self.app.last_chat().map(Target::Chat)) {
             Some(Target::Chat(id)) if self.known.get(&id).is_none_or(|k| k.nitty.state() != State::Proposed) => {
                 Target::Chat(self.app.flows.latest(id))
@@ -113,8 +112,8 @@ impl Home {
         }
     }
 
-    fn chat(&self) -> Option<&Known> {
-        match self.aim() {
+    fn chat(&self) -> Option<&ChatSnapshot> {
+        match self.destination() {
             Target::Chat(id) => self.known.get(&id),
             Target::New { .. } => None,
         }
@@ -155,8 +154,8 @@ impl Home {
 
     /// `n8s` started again while this pane was running: nothing is shown, but
     /// for what the chats ask. The text in the input stays.
-    fn begin(&mut self) {
-        self.set(Target::New { other: false });
+    fn start_empty(&mut self) {
+        self.set_target(Target::New { other: false });
         self.app.visible = Some(BTreeSet::new());
         self.app.fold_all_but(None);
         (self.full, self.list, self.picked) = (None, None, None);
@@ -165,11 +164,11 @@ impl Home {
 
     /// The input's target, chosen by the user or by the sidebar, or moved by
     /// a subject cut, which stays in its conversation.
-    fn set(&mut self, t: Target) {
+    fn set_target(&mut self, t: Target) {
         self.target = Some(t);
         self.status.clear();
         self.report = None;
-        self.cut = None;
+        self.held_since = None;
         if let Target::Chat(id) = t {
             self.app.bring(id);
             self.app.fold_all_but(Some(id));
@@ -181,8 +180,8 @@ impl Home {
     }
 
     /// Something was told, here or in the left pane.
-    fn reported(&mut self, told: Told, now: Instant) {
-        if let Told::Closed(id) = told
+    fn reported(&mut self, report: Report, now: Instant) {
+        if let Report::Closed(id) = report
             && !self
                 .known
                 .values()
@@ -190,7 +189,7 @@ impl Home {
         {
             self.app.fold(id);
         }
-        self.report = Some((told, now));
+        self.report = Some((report, now));
     }
 
     /// A line leaves the input: every chat folds but the one it is for.
@@ -198,9 +197,9 @@ impl Home {
         self.sending = true;
         self.wrote = true;
         self.report = None;
-        self.cut = None;
+        self.held_since = None;
         self.status.clear();
-        let id = if let Target::Chat(id) = self.aim() {
+        let id = if let Target::Chat(id) = self.destination() {
             Some(id)
         } else {
             None
@@ -217,9 +216,9 @@ impl Home {
     /// What became of the line that was on its way.
     fn arrived(&mut self, text: &str, sent: Result<Sent>, now: Instant) {
         self.sending = false;
-        self.cut = matches!(sent, Ok(Sent::Cut)).then_some(now);
+        self.held_since = matches!(sent, Ok(Sent::NewSubject)).then_some(now);
         self.status = match sent {
-            Ok(Sent::Here | Sent::New(_) | Sent::Cut | Sent::Feedback) => String::new(),
+            Ok(Sent::Here | Sent::New(_) | Sent::NewSubject | Sent::Feedback) => String::new(),
             Ok(Sent::Split) => "several subjects: each opens a chat; alt+shift+s keeps one chat".into(),
             Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; alt+shift+s keeps it here".into(),
             Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),

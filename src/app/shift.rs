@@ -27,7 +27,7 @@ use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{AGENTS, NITTY, Nitty, without_header};
 use crate::domain::relay::Relay;
-use crate::domain::shift::{Accepted, Cut, HandingOff, Offer, SubjectShift, WAIT};
+use crate::domain::shift::{Accepted, HandingOff, HoldReason, Offer, SubjectShift, WAIT};
 use crate::domain::split::{self, Plan};
 use crate::domain::text::{self, title_of};
 use crate::domain::turn;
@@ -253,24 +253,24 @@ fn reply_texts<'a>(entries: &'a [crate::domain::entry::Entry], prompt: &str) -> 
 
 /// Holds `message` for [`WAIT`]. A second offer replaces the first.
 pub fn offer(store: &Store, id: NittyId, message: &str) -> Result<()> {
-    hold(store, id, message, Cut::NewSubject)
+    hold(store, id, message, HoldReason::NewSubject)
 }
 
 /// Holds `message` for [`WAIT`], then asks for a handoff.
 pub fn offer_budget(store: &Store, id: NittyId, message: &str) -> Result<()> {
-    hold(store, id, message, Cut::Budget)
+    hold(store, id, message, HoldReason::Budget)
 }
 
 /// Holds `message` for [`WAIT`], then sends its parts where `plan` says.
 pub fn offer_split(store: &Store, id: NittyId, message: &str, plan: &Plan) -> Result<()> {
-    hold(store, id, message, Cut::Split(plan.clone()))
+    hold(store, id, message, HoldReason::Split(plan.clone()))
 }
 
-fn hold(store: &Store, id: NittyId, message: &str, cut: Cut) -> Result<()> {
+fn hold(store: &Store, id: NittyId, message: &str, reason: HoldReason) -> Result<()> {
     let offer = Offer {
         since: clock::millis(),
         line: message.to_string(),
-        cut,
+        reason,
     };
     Ok(held::hold(&store.get(id)?, &offer)?)
 }
@@ -280,7 +280,7 @@ pub fn waiting_ids(store: &Store) -> Result<Vec<(NittyId, bool)>> {
     let all = store.all()?;
     let offered = all.iter().filter_map(|n| {
         let offer = held::offer(n).ok()??;
-        Some((n.id, offer.cut == Cut::Budget))
+        Some((n.id, offer.reason == HoldReason::Budget))
     });
     let handing_off = all.iter().filter(|n| held::is_handing_off(&n.dir));
     Ok(offered.chain(handing_off.map(|n| (n.id, true))).collect())
@@ -343,8 +343,8 @@ pub fn handoffs_ready(store: &Store) -> Result<Vec<NittyId>> {
 }
 
 /// The budget cut's child: under the same nitty, on the same harness, of the
-/// same kind,
-/// seeded with the handoff and then the user's line. The parent stays open.
+/// same kind, seeded with the handoff and then the user's line. The parent
+/// stays open.
 pub fn commit_handoff(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
     let waits = held::handing_off(&n)?.with_context(|| format!("nitty {id}: no line waits for a handoff"))?;
@@ -358,7 +358,7 @@ pub fn commit_handoff(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
 
 /// Sends the waiting line back into its session, typed into its pane. The
 /// hook (pi's or claude's) lets it through once.
-pub fn stay(ctx: &Ctx, id: NittyId) -> Result<bool> {
+pub fn keep_here(ctx: &Ctx, id: NittyId) -> Result<bool> {
     let n = ctx.store.get(id)?;
     let Some(shift) = held::shift(&n)? else {
         return Ok(false);

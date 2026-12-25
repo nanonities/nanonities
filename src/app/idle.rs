@@ -1,8 +1,8 @@
-//! Ends the harness process of a chat left idle (open point 6): after
-//! `[idle] after` minutes, or sooner, the longest idle first, while more
-//! than `[idle] cap` processes live. Only the process ends: the chat stays
-//! open, its pane keeps the last screen, and writing there resumes the
-//! session. Whatever is unclear keeps the process.
+//! Ends the harness process of a chat left idle: after `[idle] after`
+//! minutes, or sooner, the longest idle first, while more than `[idle] cap`
+//! processes live. Only the process ends: the chat stays open, its pane keeps
+//! the last screen, and writing there resumes the session. Whatever is
+//! unclear keeps the process.
 //!
 //! The harness gets a SIGTERM, on which claude and pi restore the terminal
 //! and exit. One that ignores it is left alone.

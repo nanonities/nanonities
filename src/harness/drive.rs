@@ -341,14 +341,14 @@ impl Session {
                 self.live.jobs = jobs;
             }
             Event::Unasked(id) => self.live.asks.retain(|a| a.id != id),
-            Event::Ended { cut, error } => {
+            Event::Ended { interrupted, error } => {
                 self.over();
                 self.writing = false;
                 if let Some(e) = error {
                     self.live.note = e;
                 }
                 // A cut turn waits for the user too, but it did not end.
-                self.mark = Some(Some(if cut { RESUMED } else { "" }));
+                self.mark = Some(Some(if interrupted { RESUMED } else { "" }));
             }
         }
         Vec::new()
@@ -678,8 +678,8 @@ mod tests {
                         })
                         .collect(),
                 ),
-                (_, cut) => Event::Ended {
-                    cut: !cut.is_empty(),
+                (_, word) => Event::Ended {
+                    interrupted: !word.is_empty(),
                     error: None,
                 },
             };

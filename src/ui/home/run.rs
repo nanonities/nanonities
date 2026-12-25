@@ -1,7 +1,7 @@
 //! The loop of the pane: reads, draws, and does what the input asks for.
 
 use super::Home;
-use super::input::Act;
+use super::input::Action;
 use crate::app::ctx::Ctx;
 use crate::app::home_pane;
 use crate::app::mode;
@@ -38,11 +38,11 @@ impl Home {
 }
 
 /// A line on its way: what was written, and what became of it.
-type Way = Receiver<(String, Result<Sent>)>;
+type InFlight = Receiver<(String, Result<Sent>)>;
 
 /// Judging may load the model, and starting takes a moment: not on the
 /// thread that draws.
-pub(super) fn send(store: &Store, t: Target, text: String) -> Way {
+pub(super) fn send(store: &Store, t: Target, text: String) -> InFlight {
     let (tx, rx) = mpsc::channel();
     let root = store.root.clone();
     std::thread::spawn(move || {
@@ -97,15 +97,15 @@ struct Pane<'a> {
     /// The harness of a new chat, and the other one.
     harnesses: (Harness, Harness),
     /// The target both panes know, as last read.
-    told: Option<Target>,
+    shared_target: Option<Target>,
     /// When the chats were last read; None: read them now.
     loaded: Option<Instant>,
-    way: Option<Way>,
+    in_flight: Option<InFlight>,
     closing: Option<JoinHandle<()>>,
-    /// The last thing told that was shown here.
-    heard: Option<String>,
+    /// The stamp of the last report shown here.
+    last_report: Option<String>,
     /// The start this pane goes on with.
-    began: Option<u64>,
+    last_start: Option<u64>,
 }
 
 impl<'a> Pane<'a> {
@@ -129,12 +129,12 @@ impl<'a> Pane<'a> {
             reader,
             draft,
             harnesses: (default, default.other()),
-            told: None,
+            shared_target: None,
             loaded: None,
-            way: None,
+            in_flight: None,
             closing: None,
-            heard: home_pane::last_told(&ctx.store).map(|t| t.0),
-            began: start(ctx),
+            last_report: home_pane::last_report(&ctx.store).map(|t| t.0),
+            last_start: start(ctx),
         }
     }
 
@@ -152,25 +152,25 @@ impl<'a> Pane<'a> {
     /// A pane that starts over goes on with the start it finds.
     fn start_over(&mut self) {
         let at = start(self.ctx);
-        if at != self.began {
-            self.began = at;
-            self.home.begin();
+        if at != self.last_start {
+            self.last_start = at;
+            self.home.start_empty();
             // Read again after this, as if just chosen here.
-            (self.told, self.loaded) = (self.home.target, None);
+            (self.shared_target, self.loaded) = (self.home.target, None);
         }
     }
 
-    /// The target, the chats and what was told, as they are now.
+    /// The target, the chats and what was reported, as they are now.
     fn read(&mut self) {
         let store = &self.ctx.store;
         // Before the target, which a close writes first.
-        let news = home_pane::last_told(store).filter(|t| Some(&t.0) != self.heard.as_ref());
+        let news = home_pane::last_report(store).filter(|t| Some(&t.0) != self.last_report.as_ref());
         let now = target::target(store);
-        let moved = now != self.told;
+        let moved = now != self.shared_target;
         // Chosen here: it is in its place already.
         let here = now == self.home.target;
         if moved {
-            self.told = now;
+            self.shared_target = now;
             self.home.target = now;
         }
         if moved || news.is_some() || self.loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
@@ -185,18 +185,18 @@ impl<'a> Pane<'a> {
             && !here
             && let Some(t) = now
         {
-            self.home.set(t);
+            self.home.set_target(t);
         }
-        if let Some((at, told)) = news {
-            self.heard = Some(at);
-            self.home.reported(told, Instant::now());
+        if let Some((at, report)) = news {
+            self.last_report = Some(at);
+            self.home.reported(report, Instant::now());
         }
     }
 
     /// What became of the line on its way, once it is known.
     fn arrived(&mut self) {
-        if let Some((text, sent)) = self.way.as_ref().and_then(|w| w.try_recv().ok()) {
-            self.way = None;
+        if let Some((text, sent)) = self.in_flight.as_ref().and_then(|w| w.try_recv().ok()) {
+            self.in_flight = None;
             self.loaded = None;
             self.home.arrived(&text, sent, Instant::now());
         }
@@ -208,15 +208,15 @@ impl<'a> Pane<'a> {
         let mut wait = TICK;
         while event::poll(wait)? {
             wait = Duration::ZERO;
-            let act = self.home.event(event::read()?, Instant::now());
-            let chosen = act.chosen();
-            if let Err(e) = self.perform(act) {
+            let action = self.home.event(event::read()?, Instant::now());
+            let chosen = action.chosen();
+            if let Err(e) = self.perform(action) {
                 self.home.status = format!("{e:#}");
             }
             // Shown in its own screen, or not at all: the input stays with
             // the target both panes know.
             if chosen.is_some_and(|id| target::target(&self.ctx.store) != Some(Target::Chat(id))) {
-                self.home.target = self.told;
+                self.home.target = self.shared_target;
             }
         }
         if self.home.editor.text() != before {
@@ -225,35 +225,35 @@ impl<'a> Pane<'a> {
         Ok(())
     }
 
-    fn perform(&mut self, act: Act) -> Result<()> {
+    fn perform(&mut self, action: Action) -> Result<()> {
         let ctx = self.ctx;
-        match act {
-            Act::None => Ok(()),
-            Act::Send(text) => self.send(text),
-            Act::Tell(all) => self.home.tell(&all),
+        match action {
+            Action::None => Ok(()),
+            Action::Send(text) => self.send(text),
+            Action::Tell(all) => self.home.tell(&all),
             // Approved for good or not, this one was allowed.
-            Act::Approve(kinds, id, r) => {
+            Action::Approve(kinds, id, r) => {
                 let saved = approve::add(&ctx.store, &kinds);
                 self.home.tell(&[(id, r)]).and(saved)
             }
             // A chat with a screen of its own is shown there.
-            Act::Aim(id) => run::show(ctx, id, true).map(drop),
-            Act::Open(id) => {
+            Action::Focus(id) => run::show(ctx, id, true).map(drop),
+            Action::Open(id) => {
                 ctx.store.opened(id)?;
                 run::show(ctx, id, true).map(drop)
             }
-            Act::Step(id) => run::show(ctx, id, false).map(drop),
-            Act::Mode => {
+            Action::Step(id) => run::show(ctx, id, false).map(drop),
+            Action::Mode => {
                 self.home.status = mode::toggle(ctx)?;
                 self.home.mode = ctx.launch_settings()?.permission_mode;
                 Ok(())
             }
-            Act::Map => {
+            Action::Map => {
                 band::toggle_map(&ctx.store)?;
                 self.home.follow_band(&ctx.store);
                 Ok(())
             }
-            Act::Close(id) => {
+            Action::Close(id) => {
                 if self.closing.as_ref().is_none_or(JoinHandle::is_finished) {
                     self.closing = Some(close(&ctx.store, id));
                 }
@@ -265,8 +265,8 @@ impl<'a> Pane<'a> {
     fn send(&mut self, text: String) -> Result<()> {
         let store = &self.ctx.store;
         self.home.sent();
-        let to = self.home.aim();
-        self.way = Some(send(store, to, text));
+        let to = self.home.destination();
+        self.in_flight = Some(send(store, to, text));
         // The left pane follows; a stay is for the chat shown.
         if let Target::Chat(id) = to {
             store.opened(id)?;

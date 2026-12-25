@@ -1,13 +1,13 @@
 //! What a key, a click or the scroll bar does to the state.
 
 use super::layout::Kind;
-use super::{App, CROSS_WIDTH};
+use super::{App, CLOSE_WIDTH};
 use crate::domain::nitty::NittyId;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 /// What a key asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Ask {
+pub(super) enum Action {
     None,
     /// The keyboard goes to the main area.
     Main,
@@ -17,12 +17,12 @@ pub(super) enum Ask {
 
 impl App {
     /// The chat whose heading's `✕` is there.
-    pub(crate) fn cross(&self, x: u16, y: u16) -> Option<NittyId> {
+    pub(crate) fn close_button_at(&self, x: u16, y: u16) -> Option<NittyId> {
         let row = self
             .rows
             .get(self.top + usize::from(y))
             .filter(|_| usize::from(y) < self.height)?;
-        let from = self.width.checked_sub(usize::from(CROSS_WIDTH))?;
+        let from = self.width.checked_sub(usize::from(CLOSE_WIDTH))?;
         (self.accordion && row.kind == Kind::Divider && (from..self.width).contains(&usize::from(x)))
             .then_some(row.key.0)
     }
@@ -125,7 +125,7 @@ impl App {
     }
 
     /// Scrolls, or goes to the main area.
-    pub(super) fn key(&mut self, k: KeyEvent) -> Ask {
+    pub(super) fn key(&mut self, k: KeyEvent) -> Action {
         let page = self.height.saturating_sub(2) as isize;
         match k.code {
             _ if k.kind == KeyEventKind::Release => {}
@@ -135,12 +135,12 @@ impl App {
             KeyCode::PageDown => self.scroll(page),
             KeyCode::Home => self.scroll(isize::MIN + 1),
             KeyCode::End => self.follow = true,
-            KeyCode::Esc | KeyCode::Enter => return Ask::Main,
+            KeyCode::Esc | KeyCode::Enter => return Action::Main,
             KeyCode::Char(c) if !k.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
-                return Ask::Type(c);
+                return Action::Type(c);
             }
             _ => {}
         }
-        Ask::None
+        Action::None
     }
 }

@@ -169,7 +169,7 @@ fn continue_from(store: &Store, id: NittyId, title: Option<&str>) -> Result<()> 
 }
 
 fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<()> {
-    moves::to(store, id, parent)?;
+    moves::move_to(store, id, parent)?;
     match parent {
         Some(p) => println!("{id} is under {p}"),
         None => println!("{id} is a top-level chat"),

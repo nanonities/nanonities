@@ -10,8 +10,7 @@ pub const DEFAULT_FOCUS_KEY: &str = "M-s";
 /// in every pane, so the sidebar and the panes read the same file.
 pub const CONFIG_ENV: &str = "N8S_CONFIG";
 
-/// What `n8s` shows on the right when it starts, with `headless` on (The
-/// composer, point 20).
+/// What `n8s` shows on the right when it starts, with `headless` on.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Start {
@@ -68,10 +67,10 @@ pub struct Layer {
     pub claude: ClaudeCfg,
 }
 
-/// What every claude session carries in its first request. Measured on
-/// claude 2.1.358 (nitty 130), of about 29.7k tokens: the claude.ai
-/// connectors take 2.2k, the `Skill` tool with its list 7.2k, the
-/// scheduling tools 1.6k. A skill typed as `/name` still loads.
+/// What every claude session carries in its first request. Measured on claude
+/// 2.1.358, of about 29.7k tokens: the claude.ai connectors take 2.2k, the
+/// `Skill` tool with its list 7.2k, the scheduling tools 1.6k. A skill typed
+/// as `/name` still loads.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ClaudeCfg {
@@ -94,12 +93,11 @@ impl ClaudeCfg {
     ];
 }
 
-/// The context sizes, in tokens, where a nitty's row warns and where the
-/// next line is cut with a handoff. Tokens and not percent: the cost goes
-/// with the size of the context, and past 200k the window is taken as 1M,
-/// so a percent would never be reached. Measured on 442 claude transcripts
-/// (nitty 62): a cut at 100k saves about 44% of the context sent. A cut of
-/// 0 turns the cut off.
+/// The context sizes, in tokens, where a nitty's row warns and where the next
+/// line is cut with a handoff. Tokens and not percent: the cost goes with the
+/// size of the context, and past 200k the window is taken as 1M, so a percent
+/// would never be reached. Measured on 442 claude transcripts: a cut at 100k
+/// saves about 44% of the context sent. A cut of 0 turns the cut off.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BudgetCfg {
@@ -114,7 +112,7 @@ pub struct BudgetCfg {
 impl BudgetCfg {
     pub const WARN: u64 = 70_000;
     pub const CUT: u64 = 100_000;
-    /// Replayed on 37 sessions (nitty 135): a lower relay costs more than it saves.
+    /// Replayed on 37 sessions: a lower relay costs more than it saves.
     pub const RELAY: u64 = 120_000;
     pub const STOP: u64 = 150_000;
 }
@@ -221,19 +219,19 @@ pub struct ShiftCfg {
 
 impl ShiftCfg {
     pub const MIN_WORDS: usize = 4;
-    /// Measured on 94 claude transcripts (nitty 62): it cuts 61% of the
-    /// lines of their own session, real changes of subject included, and
-    /// keeps 12% of the lines of another session of the project.
+    /// Measured on 94 claude transcripts: it cuts 61% of the lines of their
+    /// own session, real changes of subject included, and keeps 12% of the
+    /// lines of another session of the project.
     pub const SAME_ABOVE: f32 = 0.35;
-    /// Decided from one case (nitty 104): a new subject that scored 0.37.
+    /// Decided from one case: a new subject that scored 0.37.
     pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.55;
     pub const WINDOW: usize = 8;
-    /// 7% of the lines of other projects still find a parent (nitty 62).
+    /// 7% of the lines of other projects still find a parent.
     pub const PLACE_ABOVE: f32 = 0.45;
-    /// 4% of the lines of other projects join a topic (nitty 62).
+    /// 4% of the lines of other projects join a topic.
     pub const JOIN_ABOVE: f32 = 0.40;
-    /// Measured on this project's own chats (nitty 54): 2% of the lines
-    /// paired with an unrelated reply reach it.
+    /// Measured on this project's own chats: 2% of the lines paired with an
+    /// unrelated reply reach it.
     pub const ANSWER_ABOVE: f32 = 0.45;
     pub const SPLIT_BELOW: f32 = 0.30;
     /// Starting values: a longer line is taken as a paste, and so is a

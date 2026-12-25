@@ -1,10 +1,10 @@
 use super::asks::SEEN;
-use super::draw::{CUT, LAST, one_line};
-use super::input::Act;
-use super::known::{Host, Known, overlay};
+use super::draw::{HELD, LAST, one_line};
+use super::input::Action;
+use super::known::{ChatSnapshot, Host, overlay};
 use super::*;
 use crate::app::headless::CONFIRM;
-use crate::app::home_pane::Told;
+use crate::app::home_pane::Report;
 use crate::app::monitor;
 use crate::app::target::{self, Target};
 use crate::domain::activity::Doing;
@@ -54,7 +54,7 @@ fn home(live: Live) -> (Home, tempfile::TempDir) {
     h.app.turns.insert(NittyId(1), overlay(&n, &base, &live));
     h.known.insert(
         NittyId(1),
-        Known {
+        ChatSnapshot {
             nitty: n,
             base,
             host: Host::Driver { question: false },
@@ -84,11 +84,11 @@ fn screen(h: &mut Home) -> String {
         .collect()
 }
 
-fn tell(id: NittyId, r: Request) -> Act {
-    Act::Tell(vec![(id, r)])
+fn tell(id: NittyId, r: Request) -> Action {
+    Action::Tell(vec![(id, r)])
 }
 
-fn press(h: &mut Home, c: char, m: KeyModifiers) -> Act {
+fn press(h: &mut Home, c: char, m: KeyModifiers) -> Action {
     h.key(KeyEvent::new(KeyCode::Char(c), m), Instant::now() + SEEN)
 }
 
@@ -278,10 +278,10 @@ fn a_permission_needs_an_alt_key_and_shows_all_it_would_do() {
     });
     let s = screen(&mut h);
     assert!(s.contains("! 1 wants to run a command. Allow it?\n  Clean\n  $ rm -r build\n  alt+y") && s.contains("alt+a  yes to all in 1, until its turn ends\n  alt+g  yes to `rm …` in every chat, from now on\n  alt+n  no"), "{s}");
-    assert_eq!(press(&mut h, 'y', KeyModifiers::NONE), Act::None);
+    assert_eq!(press(&mut h, 'y', KeyModifiers::NONE), Action::None);
     assert_eq!(h.editor.text(), "y", "a typed letter is text");
     let soon = h.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), Instant::now());
-    assert_eq!(soon, Act::None, "not read yet");
+    assert_eq!(soon, Action::None, "not read yet");
     assert_eq!(
         press(&mut h, 'y', KeyModifiers::ALT),
         tell(
@@ -292,7 +292,7 @@ fn a_permission_needs_an_alt_key_and_shows_all_it_would_do() {
             }
         )
     );
-    assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), Act::None, "answered once");
+    assert_eq!(press(&mut h, 'y', KeyModifiers::ALT), Action::None, "answered once");
 }
 
 #[test]
@@ -304,8 +304,8 @@ fn alt_m_switches_the_mode_which_is_always_shown() {
     assert!(foot(&mut h).ends_with(" auto (alt+m)"));
     h.status = "something long to tell the user, which is more than what fits on it".into();
     assert!(foot(&mut h).ends_with(" auto (alt+m)"), "beside what is told");
-    assert_eq!(press(&mut h, 'm', KeyModifiers::ALT), Act::Mode);
-    assert_eq!(press(&mut h, 'm', KeyModifiers::NONE), Act::None);
+    assert_eq!(press(&mut h, 'm', KeyModifiers::ALT), Action::Mode);
+    assert_eq!(press(&mut h, 'm', KeyModifiers::NONE), Action::None);
     assert_eq!(h.editor.text(), "m", "a typed letter is text");
 }
 
@@ -330,7 +330,7 @@ fn asking(ask: Ask) -> (Home, tempfile::TempDir) {
     })
 }
 
-fn mouse(h: &mut Home, kind: MouseEventKind, row: usize) -> Act {
+fn mouse(h: &mut Home, kind: MouseEventKind, row: usize) -> Action {
     h.mouse(
         MouseEvent {
             kind,
@@ -354,7 +354,7 @@ fn a_long_command_is_cut_says_so_and_opens_with_alt_v() {
     assert!(s.contains("! waits for your answer: run a command · Clean"), "{s}");
     assert_eq!(s.matches("step-1 ").count(), 1, "not in the timeline: {s}");
 
-    assert_eq!(press(&mut h, 'v', KeyModifiers::ALT), Act::None);
+    assert_eq!(press(&mut h, 'v', KeyModifiers::ALT), Action::None);
     let s = screen(&mut h);
     assert!(
         s.contains("all that 1 asks for") && s.contains("\necho step-2\n") && s.contains("(alt+v closes)"),
@@ -371,7 +371,7 @@ fn a_long_command_is_cut_says_so_and_opens_with_alt_v() {
     assert!(s.contains("\necho step-60\n") && !s.contains("more lines"), "{s}");
     assert_eq!(
         h.key(KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT), Instant::now()),
-        Act::None,
+        Action::None,
         "the guard holds while it is open"
     );
     press(&mut h, 'v', KeyModifiers::ALT);
@@ -391,14 +391,14 @@ fn a_long_command_is_cut_says_so_and_opens_with_alt_v() {
     assert!(s.contains("\necho step-4\n") && !s.contains("\necho step-3\n"), "{s}");
     assert_eq!(
         h.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now()),
-        Act::None
+        Action::None
     );
     assert!(screen(&mut h).contains("(alt+v shows all)"));
     press(&mut h, 'v', KeyModifiers::ALT);
     let s = screen(&mut h);
-    let act = mouse(&mut h, MouseEventKind::Down(MouseButton::Left), row(&s, "alt+n  no"));
+    let action = mouse(&mut h, MouseEventKind::Down(MouseButton::Left), row(&s, "alt+n  no"));
     assert_eq!(
-        act,
+        action,
         tell(
             NittyId(1),
             Request::Answer {
@@ -475,12 +475,12 @@ fn questions_are_answered_one_after_the_other() {
         ..Live::default()
     });
     assert!(screen(&mut h).contains("alt+2  Coffee: strong"));
-    assert_eq!(press(&mut h, '2', KeyModifiers::ALT), Act::None);
+    assert_eq!(press(&mut h, '2', KeyModifiers::ALT), Action::None);
     assert!(screen(&mut h).contains("(2/2): Again?"));
     h.editor.insert("water");
-    let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
+    let action = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
     assert_eq!(
-        act,
+        action,
         tell(
             NittyId(1),
             Request::Answer {
@@ -500,13 +500,13 @@ fn a_new_chat_names_its_harness_and_a_chat_its_state() {
     });
     let s = screen(&mut h);
     assert!(s.contains("gone (not sent yet: and then)"), "{s}");
-    h.set(Target::New { other: false });
+    h.set_target(Target::New { other: false });
     assert!(screen(&mut h).contains("→ new chat · claude"));
     press(&mut h, 'h', KeyModifiers::ALT);
     assert!(screen(&mut h).contains("→ new chat · pi"));
     h.editor.insert("hello");
-    let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now());
-    assert_eq!((act, h.editor.text()), (Act::Send("hello".into()), String::new()));
+    let action = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now());
+    assert_eq!((action, h.editor.text()), (Action::Send("hello".into()), String::new()));
 }
 
 fn close(h: &mut Home, id: NittyId) {
@@ -537,7 +537,7 @@ fn three(live: Live) -> (Home, tempfile::TempDir) {
             .insert(NittyId(id), Chat::of(&n, &[], &Topics::default(), Doing::Waiting));
         h.known.insert(
             NittyId(id),
-            Known {
+            ChatSnapshot {
                 nitty: n,
                 base,
                 host: Host::Driver { question: id == 2 },
@@ -553,7 +553,7 @@ fn three(live: Live) -> (Home, tempfile::TempDir) {
     (h, d)
 }
 
-fn arrow(h: &mut Home, code: KeyCode, m: KeyModifiers) -> Act {
+fn arrow(h: &mut Home, code: KeyCode, m: KeyModifiers) -> Action {
     h.key(KeyEvent::new(code, m), Instant::now())
 }
 
@@ -573,18 +573,18 @@ fn a_sent_line_or_a_chosen_chat_folds_the_others() {
         s.contains("3 · new chat") && s.contains("reply 3"),
         "the last one is where the input writes: {s}"
     );
-    h.set(Target::Chat(NittyId(2)));
+    h.set_target(Target::Chat(NittyId(2)));
     assert_eq!(h.app.open, [NittyId(2)].into(), "one at a time");
     h.sent();
     assert_eq!(h.app.open, [NittyId(2)].into());
-    h.set(Target::Chat(NittyId(3)));
+    h.set_target(Target::Chat(NittyId(3)));
     assert_eq!(
         h.app.open,
         [NittyId(3)].into(),
         "another conversation, chosen after a line"
     );
     // A new prompt has no block yet.
-    h.set(Target::New { other: false });
+    h.set_target(Target::New { other: false });
     h.sent();
     h.poll(true);
     assert!(h.app.open.is_empty() && screen(&mut h).contains("✓ 3 · prompt 3"));
@@ -593,7 +593,7 @@ fn a_sent_line_or_a_chosen_chat_folds_the_others() {
 #[test]
 fn a_cross_on_the_box_and_on_open_headings_closes() {
     let (mut h, _d) = three(Live::default());
-    h.set(Target::Chat(NittyId(2)));
+    h.set_target(Target::Chat(NittyId(2)));
     h.app.unfold(NittyId(3));
     let s = screen(&mut h);
     let at = |s: &str| -> Vec<(u16, u16)> {
@@ -605,25 +605,25 @@ fn a_cross_on_the_box_and_on_open_headings_closes() {
     // The headings of 2 and 3, and the box; 1 is folded.
     let all = at(&s);
     assert_eq!(
-        all.iter().map(|&(x, y)| h.cross(x, y)).collect::<Vec<_>>(),
+        all.iter().map(|&(x, y)| h.close_button_at(x, y)).collect::<Vec<_>>(),
         [Some(NittyId(2)), Some(NittyId(3)), Some(NittyId(2))],
         "{s}"
     );
     let (_, y) = all[1];
     assert_eq!(
-        (h.cross(5, y), h.click(y)),
-        (None, Act::Aim(NittyId(3))),
+        (h.close_button_at(5, y), h.click(y)),
+        (None, Action::Focus(NittyId(3))),
         "elsewhere, a heading still aims the input"
     );
 
     // 3 closed: its line, and a new prompt, whose box has no ✕.
     close(&mut h, NittyId(3));
-    h.set(Target::New { other: false });
+    h.set_target(Target::New { other: false });
     h.poll(true);
-    h.reported(Told::Closed(NittyId(3)), Instant::now());
+    h.reported(Report::Closed(NittyId(3)), Instant::now());
     h.poll(true);
     let s = screen(&mut h);
-    assert_eq!(h.aim(), Target::New { other: false });
+    assert_eq!(h.destination(), Target::New { other: false });
     assert!(
         s.contains("  3 · prompt 3") && !s.contains("reply 3") && s.contains("3 closed"),
         "{s}"
@@ -633,14 +633,14 @@ fn a_cross_on_the_box_and_on_open_headings_closes() {
     press(&mut h, 'a', KeyModifiers::NONE);
     assert!(screen(&mut h).contains("↵ send  alt+↵ new line"));
     // Aimed at again, it opens and can be written in.
-    h.set(Target::Chat(NittyId(3)));
+    h.set_target(Target::Chat(NittyId(3)));
     assert!(screen(&mut h).contains("closed, writing reopens it"));
     // "Again" goes away when it would no longer cut the turn.
-    h.reported(Told::Running(NittyId(1)), Instant::now());
+    h.reported(Report::Running(NittyId(1)), Instant::now());
     assert!(screen(&mut h).contains("1: a turn is running: again to cut it and close"));
     h.report = Instant::now()
         .checked_sub(CONFIRM)
-        .map(|t| (Told::Running(NittyId(1)), t));
+        .map(|t| (Report::Running(NittyId(1)), t));
     assert!(!screen(&mut h).contains("again to cut"));
 }
 
@@ -666,12 +666,12 @@ fn a_line_goes_to_the_latest_chat_whichever_was_chosen() {
             .all(|t| s.contains(t)),
         "{s}"
     );
-    h.set(Target::Chat(NittyId(1)));
+    h.set_target(Target::Chat(NittyId(1)));
     assert!(screen(&mut h).contains("→ Chat 3"));
     h.editor.insert("go on");
     assert_eq!(
         h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now()),
-        Act::Send("go on".into())
+        Action::Send("go on".into())
     );
     h.sent();
     assert_eq!(
@@ -680,14 +680,14 @@ fn a_line_goes_to_the_latest_chat_whichever_was_chosen() {
     );
     // The hint of a cut, for as long as the line waits.
     h.sending = false;
-    h.cut = Some(Instant::now());
-    assert!(screen(&mut h).contains(CUT));
-    h.cut = Instant::now().checked_sub(WAIT);
+    h.held_since = Some(Instant::now());
+    assert!(screen(&mut h).contains(HELD));
+    h.held_since = Instant::now().checked_sub(WAIT);
     let s = screen(&mut h);
     assert!(!s.contains("new context") && s.contains("↵ send"), "{s}");
     // One of it closed: the rest goes on.
     close(&mut h, NittyId(1));
-    h.reported(Told::Closed(NittyId(1)), Instant::now());
+    h.reported(Report::Closed(NittyId(1)), Instant::now());
     assert_eq!(h.app.open, [NittyId(1)].into());
 }
 
@@ -714,13 +714,13 @@ fn an_older_chats_question_can_be_answered_by_typing() {
     let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
     assert_eq!(
         mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y),
-        Act::Open(NittyId(1))
+        Action::Open(NittyId(1))
     );
     assert!(screen(&mut h).contains("→ your answer to 1's question · Parsers"));
     h.editor.insert("water");
-    let act = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
+    let action = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now() + SEEN);
     assert_eq!(
-        act,
+        action,
         tell(
             NittyId(1),
             Request::Answer {
@@ -735,7 +735,7 @@ fn an_older_chats_question_can_be_answered_by_typing() {
     h.app.fold_all_but(None);
     let s = screen(&mut h);
     let y = s.lines().position(|l| l.starts_with("! 3 · prompt 3")).expect(&s);
-    assert_eq!(h.click(y as u16), Act::Open(NittyId(1)));
+    assert_eq!(h.click(y as u16), Action::Open(NittyId(1)));
 }
 
 #[test]
@@ -752,7 +752,7 @@ fn a_folded_chat_says_that_it_waits_for_an_answer() {
         .lines()
         .position(|l| l.starts_with("! 1 · about parsers") && l.trim_end().ends_with("waits for your answer"))
         .expect(&s);
-    assert_eq!(h.click(y as u16), Act::Open(NittyId(1)));
+    assert_eq!(h.click(y as u16), Action::Open(NittyId(1)));
     let s = screen(&mut h);
     assert!(
         s.contains("! 1 wants to run a command") && !s.contains("reply 3"),
@@ -792,7 +792,7 @@ fn allow(id: NittyId) -> (NittyId, Request) {
 #[test]
 fn one_queue_for_all_chats_the_oldest_first() {
     let (mut h, _d) = asking_three([bash("one"), bash("two"), bash("three")]);
-    h.set(Target::New { other: false });
+    h.set_target(Target::New { other: false });
     h.editor.insert("a draft");
     let s = screen(&mut h);
     assert!(
@@ -804,13 +804,17 @@ fn one_queue_for_all_chats_the_oldest_first() {
     // The same id in every chat: the answer goes to the one that asked.
     let t = Instant::now() + SEEN;
     let key = |h: &mut Home, c, at| h.key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::ALT), at);
-    assert_eq!(key(&mut h, 'y', t), Act::Tell(vec![allow(NittyId(2))]));
+    assert_eq!(key(&mut h, 'y', t), Action::Tell(vec![allow(NittyId(2))]));
     let s = screen(&mut h);
     assert!(
         s.contains("! 3 wants to run a command") && s.contains("$ three") && s.contains("2 wait"),
         "{s}"
     );
-    assert_eq!(key(&mut h, 'y', t), Act::None, "a second press was for the one before");
+    assert_eq!(
+        key(&mut h, 'y', t),
+        Action::None,
+        "a second press was for the one before"
+    );
     assert_eq!(
         key(&mut h, 'n', t + SEEN),
         tell(
@@ -823,11 +827,11 @@ fn one_queue_for_all_chats_the_oldest_first() {
     );
     assert!(screen(&mut h).contains("! 1 wants") && !screen(&mut h).contains("alt+l"));
     assert_eq!(
-        (h.aim(), h.editor.text()),
+        (h.destination(), h.editor.text()),
         (Target::New { other: false }, "a draft".into()),
         "neither moves"
     );
-    assert_eq!(key(&mut h, 'y', t + SEEN * 2), Act::Tell(vec![allow(NittyId(1))]));
+    assert_eq!(key(&mut h, 'y', t + SEEN * 2), Action::Tell(vec![allow(NittyId(1))]));
     assert!(h.ask().is_none() && !screen(&mut h).contains("Allow it?"));
     // Taken off by the driver, the same id may be asked again.
     for on in [false, true] {
@@ -841,14 +845,14 @@ fn one_queue_for_all_chats_the_oldest_first() {
 #[test]
 fn the_list_shows_all_that_waits_and_a_click_picks_one() {
     let (mut h, _d) = asking_three([bash("one"), bash("two"), bash("three")]);
-    assert_eq!(press(&mut h, 'l', KeyModifiers::ALT), Act::None);
+    assert_eq!(press(&mut h, 'l', KeyModifiers::ALT), Action::None);
     let s = screen(&mut h);
     assert!(
         s.contains("── 3 wait for an answer") && s.contains("$ one") && s.contains("$ three"),
         "{s}"
     );
     let y = s.lines().position(|l| l.contains("$ one")).unwrap();
-    assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Act::None);
+    assert_eq!(mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y), Action::None);
     let s = screen(&mut h);
     assert!(
         s.contains("! 1 wants") && !s.contains("── 3 wait") && s.contains("$ one"),
@@ -875,18 +879,18 @@ fn auto_yes_for_one_chat_or_for_all_that_run() {
             && !s.contains("alt+g"),
         "{s}"
     );
-    assert_eq!(press(&mut h, 'g', KeyModifiers::ALT), Act::None);
+    assert_eq!(press(&mut h, 'g', KeyModifiers::ALT), Action::None);
     assert_eq!(
         press(&mut h, 'a', KeyModifiers::ALT),
-        Act::Tell(vec![(NittyId(2), Request::Auto(true)), allow(NittyId(2))])
+        Action::Tell(vec![(NittyId(2), Request::Auto(true)), allow(NittyId(2))])
     );
     assert!(!screen(&mut h).contains("$ git push"), "the next one comes up");
     let later = Instant::now() + SEEN * 3;
     h.known.get_mut(&NittyId(1)).unwrap().live.as_mut().unwrap().busy = false;
-    let act = h.key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::ALT), later);
+    let action = h.key(KeyEvent::new(KeyCode::Char('A'), KeyModifiers::ALT), later);
     assert_eq!(
-        act,
-        Act::Tell(vec![
+        action,
+        Action::Tell(vec![
             (NittyId(2), Request::Auto(true)),
             (NittyId(3), Request::Auto(true)),
             allow(NittyId(3))
@@ -895,7 +899,7 @@ fn auto_yes_for_one_chat_or_for_all_that_run() {
     );
     // Shown on the chat, and turned off by a key.
     h.known.get_mut(&NittyId(2)).unwrap().live.as_mut().unwrap().auto = true;
-    h.set(Target::Chat(NittyId(2)));
+    h.set_target(Target::Chat(NittyId(2)));
     h.poll(true);
     let s = screen(&mut h);
     assert!(
@@ -918,7 +922,7 @@ fn alt_g_offers_only_new_kinds_or_says_why_not() {
     let s = screen(&mut h);
     assert!(s.contains("alt+g  yes to `cargo test …` in every chat"), "{s}");
     assert!(
-        matches!(press(&mut h, 'g', KeyModifiers::ALT), Act::Approve(kinds, NittyId(1), Request::Answer { answer: Answer::Allow, .. }) if kinds == ["cargo test"])
+        matches!(press(&mut h, 'g', KeyModifiers::ALT), Action::Approve(kinds, NittyId(1), Request::Answer { answer: Answer::Allow, .. }) if kinds == ["cargo test"])
     );
     let (mut h, _d) = asking(Ask {
         no_kind: Some("`$X` is a variable or a substitution".into()),
@@ -941,7 +945,7 @@ fn alt_g_approves_the_kinds_it_shows() {
     assert!(s.contains("alt+g  yes to `cd …`, `cargo test …` in every chat"), "{s}");
     assert_eq!(
         h.key(KeyEvent::new(KeyCode::Char('g'), KeyModifiers::ALT), Instant::now()),
-        Act::None,
+        Action::None,
         "not read yet"
     );
     let yes = Request::Answer {
@@ -950,12 +954,12 @@ fn alt_g_approves_the_kinds_it_shows() {
     };
     assert_eq!(
         press(&mut h, 'g', KeyModifiers::ALT),
-        Act::Approve(vec!["cd".into(), "cargo test".into()], NittyId(1), yes)
+        Action::Approve(vec!["cd".into(), "cargo test".into()], NittyId(1), yes)
     );
     let (mut h, _d) = asking(bash("ls $X"));
     assert!(!screen(&mut h).contains("alt+g"));
-    assert_eq!(press(&mut h, 'g', KeyModifiers::ALT), Act::None);
-    assert!(h.ask().is_some() && h.told().contains("cannot be approved for good"));
+    assert_eq!(press(&mut h, 'g', KeyModifiers::ALT), Action::None);
+    assert!(h.ask().is_some() && h.status_text().contains("cannot be approved for good"));
 }
 
 #[test]
@@ -971,7 +975,7 @@ fn a_typed_line_answers_a_question_only_when_the_title_says_so() {
     };
     let (mut h, _d) = asking_three([q("Drink?"), q("Eat?"), q("Sleep?")]);
     // 2 asks first, and the input names 3, which asks too.
-    assert_eq!(h.aim(), Target::Chat(NittyId(3)));
+    assert_eq!(h.destination(), Target::Chat(NittyId(3)));
     let s = screen(&mut h);
     assert!(
         s.contains("! 2 asks (1/1): Eat?")
@@ -981,14 +985,14 @@ fn a_typed_line_answers_a_question_only_when_the_title_says_so() {
     );
     let enter = |h: &mut Home, at| h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), at);
     h.editor.insert("a line");
-    assert_eq!(enter(&mut h, Instant::now() + SEEN), Act::Send("a line".into()));
+    assert_eq!(enter(&mut h, Instant::now() + SEEN), Action::Send("a line".into()));
     // Going to a chat brings up what it asks.
     let y = s.lines().position(|l| l.contains("click here to type")).unwrap();
     assert_eq!(
         mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y),
-        Act::Open(NittyId(2))
+        Action::Open(NittyId(2))
     );
-    h.set(Target::Chat(NittyId(1)));
+    h.set_target(Target::Chat(NittyId(1)));
     let s = screen(&mut h);
     assert!(
         s.contains("! 1 asks (1/1): Drink?") && s.contains("→ your answer to 1's question"),
@@ -999,7 +1003,7 @@ fn a_typed_line_answers_a_question_only_when_the_title_says_so() {
         "whole, at the chat's end: {s}"
     );
     h.editor.insert("water");
-    assert_eq!(enter(&mut h, Instant::now()), Act::None);
+    assert_eq!(enter(&mut h, Instant::now()), Action::None);
     assert_eq!(h.editor.text(), "water", "too soon: kept");
     assert_eq!(
         enter(&mut h, Instant::now() + SEEN),
@@ -1018,22 +1022,22 @@ fn a_typed_line_answers_a_question_only_when_the_title_says_so() {
 fn alt_shift_arrows_walk_the_chats_and_plain_ones_scroll() {
     let (mut h, _d) = three(Live::default());
     let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
-    assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::None, "3 is the last");
+    assert_eq!(arrow(&mut h, KeyCode::Down, both), Action::None, "3 is the last");
     // Two at once: each one counts.
-    assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(2)));
-    assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(1)));
+    assert_eq!(arrow(&mut h, KeyCode::Up, both), Action::Step(NittyId(2)));
+    assert_eq!(arrow(&mut h, KeyCode::Up, both), Action::Step(NittyId(1)));
     assert_eq!(
-        (h.aim(), h.app.open.clone()),
+        (h.destination(), h.app.open.clone()),
         (Target::Chat(NittyId(1)), [NittyId(1)].into())
     );
-    assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::None);
-    assert_eq!(arrow(&mut h, KeyCode::Down, both), Act::Step(NittyId(2)));
-    assert_eq!(arrow(&mut h, KeyCode::Down, KeyModifiers::NONE), Act::None);
-    assert_eq!(h.aim(), Target::Chat(NittyId(2)));
-    h.set(Target::New { other: false });
+    assert_eq!(arrow(&mut h, KeyCode::Up, both), Action::None);
+    assert_eq!(arrow(&mut h, KeyCode::Down, both), Action::Step(NittyId(2)));
+    assert_eq!(arrow(&mut h, KeyCode::Down, KeyModifiers::NONE), Action::None);
+    assert_eq!(h.destination(), Target::Chat(NittyId(2)));
+    h.set_target(Target::New { other: false });
     assert_eq!(
         arrow(&mut h, KeyCode::Up, both),
-        Act::Step(NittyId(3)),
+        Action::Step(NittyId(3)),
         "from a new prompt, the last chat"
     );
 }
@@ -1053,7 +1057,7 @@ fn opening_moves_a_chat_to_the_bottom_and_stepping_does_not() {
     let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
     assert_eq!(
         (arrow(&mut h, KeyCode::Up, both), arrow(&mut h, KeyCode::Up, both)),
-        (Act::Step(NittyId(2)), Act::Step(NittyId(1)))
+        (Action::Step(NittyId(2)), Action::Step(NittyId(1)))
     );
     assert_eq!(order(&h), [NittyId(1), NittyId(2), NittyId(3)]);
     // A click on the heading of the chat stepped to only aims.
@@ -1061,7 +1065,7 @@ fn opening_moves_a_chat_to_the_bottom_and_stepping_does_not() {
     let y = at(&mut h, "1 · new chat");
     assert_eq!(
         (h.click(y), order(&h)),
-        (Act::Aim(NittyId(1)), vec![NittyId(1), NittyId(2), NittyId(3)])
+        (Action::Focus(NittyId(1)), vec![NittyId(1), NittyId(2), NittyId(3)])
     );
     // A line written there moves it, at once.
     h.sent();
@@ -1074,16 +1078,16 @@ fn opening_moves_a_chat_to_the_bottom_and_stepping_does_not() {
     let y = at(&mut h, "2 · prompt 2");
     assert_eq!(
         (h.click(y), order(&h)),
-        (Act::Open(NittyId(2)), vec![NittyId(3), NittyId(1), NittyId(2)])
+        (Action::Open(NittyId(2)), vec![NittyId(3), NittyId(1), NittyId(2)])
     );
     // A choice in the left pane that only steps, as its arrows do.
-    h.set(Target::Chat(NittyId(3)));
+    h.set_target(Target::Chat(NittyId(3)));
     assert_eq!(
-        (order(&h), h.aim()),
+        (order(&h), h.destination()),
         (vec![NittyId(3), NittyId(1), NittyId(2)], Target::Chat(NittyId(3)))
     );
     // Writing a new prompt moves nothing.
-    h.set(Target::New { other: false });
+    h.set_target(Target::New { other: false });
     h.sent();
     assert_eq!(order(&h), [NittyId(3), NittyId(1), NittyId(2)]);
 }
@@ -1097,8 +1101,8 @@ fn a_start_empties_the_right_side_but_for_what_is_asked_and_typed() {
         ..Live::default()
     });
     h.editor.insert("half a line");
-    h.set(Target::Chat(NittyId(2)));
-    h.begin();
+    h.set_target(Target::Chat(NittyId(2)));
+    h.start_empty();
     h.poll(true);
     let s = screen(&mut h);
     assert!(
@@ -1112,29 +1116,29 @@ fn a_start_empties_the_right_side_but_for_what_is_asked_and_typed() {
     assert!(s.contains(LAST), "{s}");
     assert_eq!(
         press(&mut h, 'y', KeyModifiers::ALT),
-        Act::Tell(vec![allow(NittyId(1))])
+        Action::Tell(vec![allow(NittyId(1))])
     );
     assert_eq!(
-        (h.aim(), h.editor.text().as_str()),
+        (h.destination(), h.editor.text().as_str()),
         (Target::New { other: false }, "half a line")
     );
     // Esc has no chat to go back to.
     assert_eq!(
         h.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE), Instant::now()),
-        Act::None
+        Action::None
     );
     // The last conversation comes in, alone, and the offer goes.
     let both = KeyModifiers::ALT | KeyModifiers::SHIFT;
-    assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(3)));
+    assert_eq!(arrow(&mut h, KeyCode::Up, both), Action::Step(NittyId(3)));
     let s = screen(&mut h);
     assert!(
         s.contains("reply 3") && !s.contains("prompt 2") && !s.contains(LAST),
         "{s}"
     );
-    assert_eq!(arrow(&mut h, KeyCode::Up, both), Act::Step(NittyId(2)));
+    assert_eq!(arrow(&mut h, KeyCode::Up, both), Action::Step(NittyId(2)));
     assert!(screen(&mut h).contains("✓ 3 · prompt 3"), "it folds as any other");
     // A line that is on its way takes the offer off too.
-    h.begin();
+    h.start_empty();
     h.sent();
     assert!(!screen(&mut h).contains(LAST));
 }
@@ -1150,7 +1154,7 @@ fn the_map_is_a_band_above_the_timeline() {
             press(&mut h, 'm', both),
             press(&mut h, 'm', KeyModifiers::ALT)
         ),
-        (Act::Map, Act::Map, Act::Mode)
+        (Action::Map, Action::Map, Action::Mode)
     );
     let tall = |h: &mut Home| -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(70, 40)).unwrap();
@@ -1173,7 +1177,7 @@ fn the_map_is_a_band_above_the_timeline() {
     assert!(band::toggle_map(&store).unwrap() && band::has_map(&store));
     h.follow_band(&store);
     // Hidden by a start, a chat is still on the map; a click brings it in.
-    h.begin();
+    h.start_empty();
     h.poll(true);
     let s = tall(&mut h);
     assert_eq!(s[1], "✓ Parsers ─── ◆ Chat 2 ─── ✓ Chat 3", "{s:?}");
@@ -1190,7 +1194,7 @@ fn the_map_is_a_band_above_the_timeline() {
             Instant::now(),
         )
     };
-    assert_eq!(click(&mut h, x, 1), Act::Open(NittyId(2)));
+    assert_eq!(click(&mut h, x, 1), Action::Open(NittyId(2)));
     let s = tall(&mut h);
     assert!(
         s.join("\n").contains("reply 2") && s.join("\n").contains("→ Chat 3"),
@@ -1199,12 +1203,12 @@ fn the_map_is_a_band_above_the_timeline() {
     // What is below the band is clicked where it is seen.
     let y = s.iter().position(|l| l.ends_with('✕')).unwrap() as u16;
     assert!(
-        y > 2 && h.cross(68, y).is_some() && h.cross(68, y - 3).is_none(),
+        y > 2 && h.close_button_at(68, y).is_some() && h.close_button_at(68, y - 3).is_none(),
         "{s:?}"
     );
     assert_eq!(
         click(&mut h, 5, y),
-        Act::Aim(NittyId(3)),
+        Action::Focus(NittyId(3)),
         "the heading aims at the latest"
     );
     assert!(!screen(&mut h).contains("MAP"), "too low");
@@ -1255,18 +1259,18 @@ fn the_statistics_take_the_maps_band() {
     let s = lines(&mut h, 40);
     assert!(s[0].contains("STATISTICS") && !s.concat().contains("MAP"), "{s:#?}");
     for _ in 0..20 {
-        assert_eq!(mouse(&mut h, MouseEventKind::ScrollDown, 5), Act::None);
+        assert_eq!(mouse(&mut h, MouseEventKind::ScrollDown, 5), Action::None);
     }
     let s = lines(&mut h, 40);
     assert!(s[10].contains("5.0M  Chat 2"), "{s:#?}");
     assert_eq!(
         mouse(&mut h, MouseEventKind::Down(MouseButton::Left), 10),
-        Act::Open(NittyId(2))
+        Action::Open(NittyId(2))
     );
     // What is below the band is clicked where it is seen.
     let s = lines(&mut h, 40);
     let y = s.iter().position(|l| l.trim_end().ends_with('✕')).unwrap() as u16;
-    assert!(y >= 12 && h.cross(68, y).is_some(), "{s:#?}");
+    assert!(y >= 12 && h.close_button_at(68, y).is_some(), "{s:#?}");
     band::toggle_stats(&store).unwrap();
     h.follow_band(&store);
     let s = lines(&mut h, 40);
@@ -1280,7 +1284,7 @@ fn a_first_start_offers_no_last_conversation() {
         ..Home::default()
     };
     h.app.accordion = true;
-    h.begin();
+    h.start_empty();
     assert!(!screen(&mut h).contains(LAST));
 }
 
@@ -1326,7 +1330,7 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
         (Sent::Here, None, ""),
         (Sent::New(NittyId(2)), None, ""),
         (Sent::Feedback, None, ""),
-        (Sent::Cut, Some(now), ""),
+        (Sent::NewSubject, Some(now), ""),
         (
             Sent::Split,
             None,
@@ -1346,13 +1350,13 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
         h.sent();
         assert!(h.sending);
         h.arrived("a line", Ok(sent), now);
-        assert_eq!((h.sending, h.cut, h.status.as_str()), (false, cut, status));
+        assert_eq!((h.sending, h.held_since, h.status.as_str()), (false, cut, status));
         assert_eq!(h.editor.text(), "", "it went out");
     }
     h.sent();
     h.editor.insert("typed since");
     h.arrived("a line", Err(anyhow::anyhow!("no model")), now);
-    assert_eq!((h.sending, h.cut, h.status.as_str()), (false, None, "no model"));
+    assert_eq!((h.sending, h.held_since, h.status.as_str()), (false, None, "no model"));
     assert_eq!(h.editor.text(), "a line\ntyped since");
 }
 
@@ -1360,33 +1364,33 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
 fn an_event_changes_the_state_or_asks_for_something() {
     let (mut h, _d) = home(Live::default());
     let now = Instant::now();
-    assert_eq!(h.event(Event::FocusGained, now), Act::None);
+    assert_eq!(h.event(Event::FocusGained, now), Action::None);
     assert!(h.editor.focused);
-    assert_eq!(h.event(Event::FocusLost, now), Act::None);
+    assert_eq!(h.event(Event::FocusLost, now), Action::None);
     assert!(!h.editor.focused);
     // Pasted lines are text: none is sent.
-    assert_eq!(h.event(Event::Paste("one\ntwo".into()), now), Act::None);
+    assert_eq!(h.event(Event::Paste("one\ntwo".into()), now), Action::None);
     assert_eq!(h.editor.text(), "one\ntwo");
-    assert_eq!(h.event(Event::Resize(80, 24), now), Act::None);
+    assert_eq!(h.event(Event::Resize(80, 24), now), Action::None);
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(h.event(Event::Key(enter), now), Act::Send("one\ntwo".into()));
-    h.cross = Some((Rect::new(5, 5, 1, 1), NittyId(1)));
+    assert_eq!(h.event(Event::Key(enter), now), Action::Send("one\ntwo".into()));
+    h.close_button = Some((Rect::new(5, 5, 1, 1), NittyId(1)));
     let click = MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
         column: 5,
         row: 5,
         modifiers: KeyModifiers::NONE,
     };
-    assert_eq!(h.event(Event::Mouse(click), now), Act::Close(NittyId(1)));
+    assert_eq!(h.event(Event::Mouse(click), now), Action::Close(NittyId(1)));
 }
 
 #[test]
 fn only_a_shown_chat_becomes_the_target() {
     let id = NittyId(1);
-    for act in [Act::Aim(id), Act::Open(id), Act::Step(id)] {
-        assert_eq!(act.chosen(), Some(id));
+    for action in [Action::Focus(id), Action::Open(id), Action::Step(id)] {
+        assert_eq!(action.chosen(), Some(id));
     }
-    for act in [Act::None, Act::Close(id), Act::Send(String::new())] {
-        assert_eq!(act.chosen(), None);
+    for action in [Action::None, Action::Close(id), Action::Send(String::new())] {
+        assert_eq!(action.chosen(), None);
     }
 }

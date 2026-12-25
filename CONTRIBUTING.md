@@ -26,7 +26,8 @@ git config blame.ignoreRevsFile .git-blame-ignore-revs
 
 ## Where things are
 
-`AGENTS.md` holds the terms and the rules that hold everywhere;
+`ARCHITECTURE.md` describes the code: the layers, a chat's states and the main
+flows. `AGENTS.md` holds the terms and the rules that hold everywhere;
 `nanonities/topics/n8s/AGENTS.md` how n8s is designed, and why. If a change goes
 against a decision written there, say so in the issue.
 
