@@ -4,14 +4,14 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
-use nanonities::ctx;
-use nanonities::drive;
-use nanonities::entry;
-use nanonities::headless;
-use nanonities::held;
-use nanonities::nitty::{State, WAITING};
-use nanonities::run;
-use nanonities::thread;
+use nanonities::app::ctx;
+use nanonities::app::headless;
+use nanonities::app::run;
+use nanonities::domain::entry;
+use nanonities::domain::nitty::{State, WAITING};
+use nanonities::harness::drive;
+use nanonities::harness::thread;
+use nanonities::store::held;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 
@@ -139,7 +139,7 @@ fn pi_chats_run_headless_too() {
         nanonities::store::Store {
             root: env.ctx.store.root.clone(),
         },
-        nanonities::tmux::Tmux {
+        nanonities::app::tmux::Tmux {
             socket: env.ctx.tmux.socket.clone(),
             session: env.ctx.tmux.session.clone(),
         },
@@ -285,17 +285,17 @@ fn pi_chats_run_headless_too() {
 
     // Left idle, its process ends; the next line resumes it.
     assert!(!file(1, held::PASS).exists());
-    let limits = nanonities::config::IdleLimits {
+    let limits = nanonities::domain::config::IdleLimits {
         after: 60.0,
         cap: 0,
         quiet: 0.0,
     };
-    let now = nanonities::clock::seconds();
-    let mut idle = nanonities::idle::Idle::default();
+    let now = nanonities::domain::clock::seconds();
+    let mut idle = nanonities::app::idle::Idle::default();
     let mut tick = |now| {
         idle.tick(
             ctx,
-            &nanonities::rows::gather(ctx).unwrap(),
+            &nanonities::app::rows::gather(ctx).unwrap(),
             &Default::default(),
             limits,
             now,

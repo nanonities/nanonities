@@ -4,8 +4,8 @@
 mod common;
 
 use common::{Env, wait_for};
-use nanonities::run;
-use nanonities::tmux::{BUILD, Pane, ROLE, build_of};
+use nanonities::app::run;
+use nanonities::app::tmux::{BUILD, Pane, ROLE, build_of};
 use std::process::Command;
 
 fn tmux(env: &Env, args: &[&str]) -> String {

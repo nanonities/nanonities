@@ -5,7 +5,7 @@
 mod common;
 
 use common::wait_for;
-use nanonities::run;
+use nanonities::app::run;
 use std::path::Path;
 
 fn turns(line: &str) -> bool {

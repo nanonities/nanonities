@@ -83,7 +83,7 @@ cut = 100000         # 0 turns the cut off
 same_above = 0.35    # higher opens new chats more often
 ```
 
-The other keys are described in [`src/config.rs`](src/config.rs).
+The other keys are described in [`src/domain/config.rs`](src/domain/config.rs).
 
 ## Contribute
 

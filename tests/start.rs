@@ -4,14 +4,14 @@
 mod common;
 
 use common::{Env, Server, wait_for};
-use nanonities::drive;
-use nanonities::nitty::WAITING;
-use nanonities::run;
-use nanonities::selected;
+use nanonities::app::run;
+use nanonities::app::submit;
+use nanonities::app::target;
+use nanonities::app::tmux;
+use nanonities::domain::nitty::WAITING;
+use nanonities::harness::drive;
 use nanonities::store::Store;
-use nanonities::submit;
-use nanonities::target;
-use nanonities::tmux;
+use nanonities::store::selected;
 use std::fs;
 use std::process::Command;
 
@@ -200,7 +200,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     t.type_line(&home, "Third talk").unwrap();
     shows(&env, &["→ Third talk", "3 · new chat"], &[LAST, "2 · ", "1 · "]);
     let third = store.get(3).unwrap();
-    assert_eq!((third.parent(), nanonities::flow::from(&third)), (None, None));
+    assert_eq!((third.parent(), nanonities::store::flow::from(&third)), (None, None));
 
     // `start = "last"`: as it was left.
     let config = env.ctx.global_path.as_ref().unwrap();

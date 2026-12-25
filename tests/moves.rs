@@ -4,10 +4,10 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
-use nanonities::config::Layer;
-use nanonities::launch::Opened;
-use nanonities::nitty::{LOG, RETURN, State, WAITING};
-use nanonities::run::{self, Closed};
+use nanonities::app::launch::Opened;
+use nanonities::app::run::{self, Closed};
+use nanonities::domain::config::Layer;
+use nanonities::domain::nitty::{LOG, RETURN, State, WAITING};
 use std::fs;
 use std::path::Path;
 use std::process::Command;

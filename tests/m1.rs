@@ -4,11 +4,11 @@
 mod common;
 
 use common::{args, args_file, wait_for};
-use nanonities::config::Layer;
-use nanonities::create;
-use nanonities::launch::Opened;
-use nanonities::nitty::{RETURN, State};
-use nanonities::run::{self, Closed};
+use nanonities::app::create;
+use nanonities::app::launch::Opened;
+use nanonities::app::run::{self, Closed};
+use nanonities::domain::config::Layer;
+use nanonities::domain::nitty::{RETURN, State};
 use std::fs;
 
 #[test]
