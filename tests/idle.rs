@@ -4,9 +4,9 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
-use nanonities::held::HANDOFF_WAIT;
-use nanonities::nitty::{State, WAITING};
-use nanonities::run;
+use nanonities::app::run;
+use nanonities::domain::nitty::{State, WAITING};
+use nanonities::store::held::HANDOFF_WAIT;
 use std::fs;
 use std::io::Write;
 use std::time::Duration;
@@ -80,13 +80,15 @@ fn an_idle_process_ends_and_its_chat_goes_on() {
     assert_eq!(store.get(idle).unwrap().meta.state, State::Open);
     // The oldest of six: below the lines the sidebar shows.
     let row = || {
-        nanonities::rows::gather(&env.ctx)
+        nanonities::app::rows::gather(&env.ctx)
             .unwrap()
             .into_iter()
             .find(|r| r.id == idle)
             .unwrap()
     };
-    wait_for("the ended process", || row().run == nanonities::activity::Run::Ended);
+    wait_for("the ended process", || {
+        row().run == nanonities::domain::activity::Run::Ended
+    });
     assert_eq!(row().mark(), "✓", "it stays finished");
 
     // Writing there resumes the session; out of the main area, the other ends.

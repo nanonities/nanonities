@@ -1,6 +1,15 @@
 //! Harness adapters: how each agent CLI starts and resumes a session.
 //! Flags checked against `pi --help` (pi 1.9.1) and `claude --help`.
 
+pub mod approve;
+pub mod drive;
+pub mod drive_claude;
+pub mod drive_pi;
+pub mod driver;
+pub mod hooks;
+pub mod thread;
+pub mod usage;
+
 use anyhow::{Result, bail};
 use std::path::Path;
 
@@ -49,7 +58,7 @@ pub struct Launch<'a> {
     pub resume: bool,
     pub name: &'a str,
     /// Fixed text appended to the system prompt, the same for every nitty
-    /// of a kind ([`crate::kind::instructions`]).
+    /// of a kind ([`crate::domain::kind::instructions`]).
     pub protocol: &'a str,
     /// Given to the session as `N8S_NITTY`, for hooks.
     pub nitty: u32,

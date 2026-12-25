@@ -4,14 +4,14 @@
 mod common;
 
 use common::{Env, Server, wait_for};
-use nanonities::drive;
-use nanonities::nitty::WAITING;
-use nanonities::run;
-use nanonities::selected;
+use nanonities::app::run;
+use nanonities::app::submit;
+use nanonities::app::target;
+use nanonities::app::tmux;
+use nanonities::domain::nitty::WAITING;
+use nanonities::harness::drive;
 use nanonities::store::Store;
-use nanonities::submit;
-use nanonities::target;
-use nanonities::tmux;
+use nanonities::store::selected;
 use std::fs;
 use std::process::Command;
 
@@ -53,6 +53,13 @@ impl Terminals<'_> {
         ];
         assert!(Command::new("tmux").args(args).status().unwrap().success());
         wait_for("the workspace in a terminal", || self.clients() == before + 1);
+    }
+
+    /// Presses `keys` in the terminal opened last, as the user does.
+    fn press(&self, keys: &[&str]) {
+        let args = ["-S", &self.server.0, "send-keys"];
+        let status = Command::new("tmux").args(args).args(keys).status().unwrap();
+        assert!(status.success());
     }
 
     fn clients(&self) -> usize {
@@ -122,6 +129,22 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     t.literal(&home, "half a line").unwrap();
     shows(&env, &["> half a line"], &[]);
 
+    // Finished and read, 2 stays at the end of "Recent chats", below 1.
+    let rows = || t.capture(&ws.sidebar).unwrap();
+    let below = |high: &str, low: &str| {
+        let rows = rows();
+        matches!((rows.find(high), rows.find(low)), (Some(a), Some(b)) if a < b)
+    };
+    wait_for("2 at the end of Recent chats", || {
+        below("First talk", "Second talk") && !rows().contains("CLOSED CHATS")
+    });
+    // The user's keys are known, to the second.
+    let key = t.last_key().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    terms.press(&["x", "BSpace"]);
+    wait_for("the key's time", || t.last_key().unwrap() > key);
+    shows(&env, &["> half a line"], &["> half a linex"]);
+
     // The next one: empty, but for what 1 asks and the text in the input. The
     // same panes, no row selected, the keyboard in the input.
     terms.leave();
@@ -138,7 +161,8 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
         ],
         &["2 · ", "1 · "],
     );
-    let rows = || t.capture(&ws.sidebar).unwrap();
+    wait_for("2 in Closed chats", || below("CLOSED CHATS", "Second talk"));
+    assert!(below("First talk", "CLOSED CHATS"), "1 asks, so it stays");
     wait_for("no row selected", || {
         selected().is_empty() && !rows().lines().any(|l| l.starts_with('›'))
     });
@@ -200,7 +224,7 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     t.type_line(&home, "Third talk").unwrap();
     shows(&env, &["→ Third talk", "3 · new chat"], &[LAST, "2 · ", "1 · "]);
     let third = store.get(3).unwrap();
-    assert_eq!((third.parent(), nanonities::flow::from(&third)), (None, None));
+    assert_eq!((third.parent(), nanonities::store::flow::from(&third)), (None, None));
 
     // `start = "last"`: as it was left.
     let config = env.ctx.global_path.as_ref().unwrap();

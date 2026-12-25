@@ -3,8 +3,8 @@
 mod common;
 
 use common::wait_for;
-use nanonities::lock::waiting;
-use nanonities::run;
+use nanonities::app::lock::waiting;
+use nanonities::app::run;
 use nanonities::store::Store;
 use std::fs;
 use std::os::unix::process::CommandExt;

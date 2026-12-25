@@ -9,7 +9,7 @@ readme = "README.md"
 
 [[bin]]
 name = "n8s"
-path = "src/main.rs"
+path = "src/cli/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"

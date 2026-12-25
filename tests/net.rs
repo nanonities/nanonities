@@ -4,7 +4,7 @@
 mod common;
 
 use common::wait_for;
-use nanonities::run;
+use nanonities::app::run;
 use std::io::Write;
 use std::net::TcpListener;
 use std::process::Command;

@@ -6,10 +6,10 @@
 
 mod environment;
 
-use nanonities::ctx::Ctx;
-use nanonities::nitty::RETURN;
+use nanonities::app::ctx::Ctx;
+use nanonities::app::tmux::{Socket, Tmux, session_name};
+use nanonities::domain::nitty::RETURN;
 use nanonities::store::Store;
-use nanonities::tmux::{Socket, Tmux, session_name};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
