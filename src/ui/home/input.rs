@@ -10,9 +10,7 @@ use crate::harness::drive::Request;
 use crate::harness::driver::Answer;
 use crate::ui::compose::EditorAction;
 use crate::ui::keys::asked;
-use ratatui::crossterm::event::{
-    Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind,
-};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use std::time::Instant;
 
 const WHEEL: isize = 3;

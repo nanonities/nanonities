@@ -3,8 +3,8 @@
 
 use crate::app::tmux::Tmux;
 use crate::domain::config::{self, CONFIG_ENV, Layer, Settings};
-use crate::domain::keys::Keys;
 use crate::domain::harness::Harness;
+use crate::domain::keys::Keys;
 use crate::domain::nitty::{Nitty, State};
 use crate::store::Store;
 use crate::store::config_file;

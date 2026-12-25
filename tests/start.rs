@@ -8,11 +8,8 @@ use nanonities::app::run;
 use nanonities::app::submit;
 use nanonities::app::target;
 use nanonities::app::tmux;
-<<<<<<< HEAD
 use nanonities::domain::keys::Verb;
-=======
 use nanonities::domain::nitty::NittyId;
->>>>>>> main
 use nanonities::domain::nitty::WAITING;
 use nanonities::harness::drive;
 use nanonities::store::Store;
@@ -44,16 +41,8 @@ fn every_run_of_n8s_starts_on_an_empty_right_side() {
     let Some(env) = common::setup() else { return };
     let (env, _) = common::headless(env);
     let (store, t) = (&env.ctx.store, &env.ctx.tmux);
-<<<<<<< HEAD
     let terms = Terminals::new(&env);
-    let waiting = |id: u32| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
-=======
-    let terms = Terminals {
-        env: &env,
-        server: Server(env.dir.path().join("terminals.sock").display().to_string()),
-    };
     let waiting = |id: NittyId| store.get(id).is_ok_and(|n| n.file(WAITING).exists());
->>>>>>> main
     let selected = || fs::read_to_string(selected::selected_path(store)).unwrap_or_default();
     const LAST: &str = "alt+↑ last conversation";
 

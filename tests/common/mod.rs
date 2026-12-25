@@ -7,12 +7,8 @@
 mod environment;
 
 use nanonities::app::ctx::Ctx;
-<<<<<<< HEAD
 use nanonities::app::tmux::{self, Socket, Tmux, session_name};
-=======
-use nanonities::app::tmux::{Socket, Tmux, session_name};
 use nanonities::domain::nitty::NittyId;
->>>>>>> main
 use nanonities::domain::nitty::RETURN;
 use nanonities::store::Store;
 use std::fs;

@@ -6,6 +6,7 @@ use crate::app::rows::tests::item;
 use crate::app::rows::{Item, speaks};
 use crate::domain::activity::Run;
 use crate::domain::clock::Timestamp;
+use crate::domain::keys::{Keys, Verb};
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::search::Doc;
 use crate::domain::text::wide;
@@ -15,7 +16,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::style::Modifier;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
 fn key(c: char) -> KeyEvent {
@@ -44,16 +45,8 @@ fn sign(v: Verb) -> KeyEvent {
 }
 
 /// The list's ids.
-<<<<<<< merged
 fn ids(rows: &[Item]) -> Vec<u32> {
     listed(rows).into_iter().map(|k| rows[k].id.0).collect()
-||||||| base
-fn ids(rows: &[Item]) -> Vec<u32> {
-    listed(rows).into_iter().map(|k| rows[k].id).collect()
-=======
-fn ids(rows: &[Item]) -> Vec<NittyId> {
-    listed(rows).into_iter().map(|k| rows[k].id).collect()
->>>>>>> ours
 }
 
 fn screen(app: &mut App, rows: &[Item], height: u16) -> Vec<String> {
@@ -86,19 +79,9 @@ fn after_an_empty_start_no_row_is_selected_until_one_is_chosen() {
     app.settle(&rows);
     assert_eq!(app.cursor, None);
     assert!(!screen(&mut app, &rows, 24).iter().any(|l| l.starts_with('›')));
-<<<<<<< merged
-    assert_eq!(app.key(key('x'), &rows, Instant::now()), Action::None);
+    assert_eq!(app.key(alt('x'), &rows, Instant::now()), Action::None);
     assert_eq!(app.step(&rows, 1), Action::Preview(NittyId(2)), "the first row");
     app.start_empty();
-||||||| base
-    assert_eq!(app.key(key('x'), &rows, Instant::now()), Action::None);
-    assert_eq!(app.step(&rows, 1), Action::Preview(2), "the first row");
-    app.begin();
-=======
-    assert_eq!(app.key(alt('x'), &rows, Instant::now()), Action::None);
-    assert_eq!(app.step(&rows, 1), Action::Preview(2), "the first row");
-    app.begin();
->>>>>>> ours
     app.settle(&rows);
     // Chosen on the right side.
     rows[0].shown = true;
@@ -734,55 +717,23 @@ fn the_new_prompt_is_on_the_right_and_its_topic_is_told_once() {
     let mut app = App::default();
     app.settle(&[]);
     assert!(app.input.is_none(), "the first prompt is written in the main area");
-<<<<<<< merged
-    assert_eq!(app.key(key('n'), &[], t), Action::Compose { other: false });
-    let mut rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
-||||||| base
-    assert_eq!(app.key(key('n'), &[], t), Action::Compose { other: false });
-    let mut rows = vec![item(1, None, 1, State::Open, 0)];
-=======
     assert_eq!(app.key(ctrl('n'), &[], t), Action::Compose { other: false });
-    let mut rows = vec![item(1, None, 1, State::Open, 0)];
->>>>>>> ours
+    let mut rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
     rows[0].shown = true;
     rows[0].topic = Some((Id::Local(1), "rust".into()));
     app.settle(&rows);
-<<<<<<< merged
     assert_eq!((app.cursor, app.status.as_str()), (Some(NittyId(1)), "1 → # rust"));
-    assert_eq!(
-        app.key(key('N'), &rows, t),
-        Action::None,
-        "there is no new topic by hand"
-    );
-||||||| base
-    assert_eq!((app.cursor, app.status.as_str()), (Some(1), "1 → # rust"));
-    assert_eq!(
-        app.key(key('N'), &rows, t),
-        Action::None,
-        "there is no new topic by hand"
-    );
-=======
-    assert_eq!((app.cursor, app.status.as_str()), (Some(1), "1 → # rust"));
     assert_eq!(app.key(alt('h'), &rows, t), Action::Compose { other: true });
->>>>>>> ours
     app.settle(&rows);
     assert_eq!(app.status, "");
 }
 
 #[test]
-<<<<<<< merged
-fn m_moves_a_chat_and_t_renames_its_topic() {
+fn a_chat_moves_and_its_topic_is_renamed() {
     let mut rows = vec![
         item(NittyId(1), None, 1, State::Open, 0),
         item(NittyId(2), Some(NittyId(1)), 2, State::Open, 0),
     ];
-||||||| base
-fn m_moves_a_chat_and_t_renames_its_topic() {
-    let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
-=======
-fn a_chat_moves_and_its_topic_is_renamed() {
-    let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
->>>>>>> ours
     rows[0].topic = Some((Id::Local(3), "rust".into()));
     let t = Instant::now();
     let mut app = App {
@@ -807,9 +758,8 @@ fn a_chat_moves_and_its_topic_is_renamed() {
             title: "rusty".into()
         }
     );
-<<<<<<< merged
     app.cursor = Some(NittyId(2));
-    app.key(key('m'), &rows, t);
+    app.key(alt('t'), &rows, t);
     assert_eq!(
         app.key(enter(), &rows, t),
         Action::MoveUnder {
@@ -817,15 +767,6 @@ fn a_chat_moves_and_its_topic_is_renamed() {
             parent: None
         }
     );
-||||||| base
-    app.cursor = Some(2);
-    app.key(key('m'), &rows, t);
-    assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
-=======
-    app.cursor = Some(2);
-    app.key(alt('t'), &rows, t);
-    assert_eq!(app.key(enter(), &rows, t), Action::MoveUnder { id: 2, parent: None });
->>>>>>> ours
     for (id, typed, want) in [
         (
             2,
@@ -854,19 +795,9 @@ fn a_chat_moves_and_its_topic_is_renamed() {
         (2, "rust", Action::None),
         (1, ">x", Action::None),
     ] {
-<<<<<<< merged
         app.cursor = Some(NittyId(id));
-        app.key(key('m'), &rows, t);
-        app.paste(typed);
-||||||| base
-        app.cursor = Some(id);
-        app.key(key('m'), &rows, t);
-        app.paste(typed);
-=======
-        app.cursor = Some(id);
         app.key(alt('t'), &rows, t);
         app.paste(typed, &rows);
->>>>>>> ours
         assert_eq!(app.key(enter(), &rows, t), want, "{typed}");
         assert_eq!(app.status.is_empty(), want != Action::None, "{typed}");
     }
@@ -882,133 +813,54 @@ fn the_cursor_walks_the_list_and_follows_a_new_shown_nitty() {
     let mut app = App::default();
     app.settle(&rows);
     // 1, then 2 among the closed ones.
-<<<<<<< merged
     assert_eq!(app.cursor, Some(NittyId(1)));
-    assert_eq!(app.key(key('k'), &rows, t), Action::None, "at the top");
-    assert_eq!(app.key(key('j'), &rows, t), Action::Preview(NittyId(2)));
-    assert_eq!(app.key(key('j'), &rows, t), Action::None, "at the end");
-    assert_eq!(app.key(key('c'), &rows, t), Action::None);
-||||||| base
-    assert_eq!(app.cursor, Some(1));
-    assert_eq!(app.key(key('k'), &rows, t), Action::None, "at the top");
-    assert_eq!(app.key(key('j'), &rows, t), Action::Preview(2));
-    assert_eq!(app.key(key('j'), &rows, t), Action::None, "at the end");
-    assert_eq!(app.key(key('c'), &rows, t), Action::None);
-=======
-    assert_eq!(app.cursor, Some(1));
     assert_eq!(app.key(code(KeyCode::Up), &rows, t), Action::None, "at the top");
-    assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::Preview(2));
+    assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::Preview(NittyId(2)));
     assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::None, "at the end");
     assert_eq!(app.key(alt('c'), &rows, t), Action::None);
->>>>>>> ours
     rows[1].has_return = true;
-<<<<<<< merged
-    assert_eq!(app.key(key('c'), &rows, t), Action::Continue(NittyId(2)));
+    assert_eq!(app.key(alt('c'), &rows, t), Action::Continue(NittyId(2)));
     assert_eq!(app.key(enter(), &rows, t), Action::Show(NittyId(2)));
-||||||| base
-    assert_eq!(app.key(key('c'), &rows, t), Action::Continue(2));
-    assert_eq!(app.key(enter(), &rows, t), Action::Show(2));
-=======
-    assert_eq!(app.key(alt('c'), &rows, t), Action::Continue(2));
-    assert_eq!(app.key(enter(), &rows, t), Action::Show(2));
->>>>>>> ours
 
     rows.push(item(NittyId(3), Some(NittyId(1)), 2, State::Open, 3));
     rows[2].shown = true;
     app.settle(&rows);
-<<<<<<< merged
     assert_eq!(app.cursor, Some(NittyId(3)), "a cut's reply takes the cursor");
-    app.key(key('j'), &rows, t);
-||||||| base
-    assert_eq!(app.cursor, Some(3), "a cut's reply takes the cursor");
-    app.key(key('j'), &rows, t);
-=======
-    assert_eq!(app.cursor, Some(3), "a cut's reply takes the cursor");
     app.key(code(KeyCode::Down), &rows, t);
->>>>>>> ours
     app.settle(&rows);
     assert_eq!(app.cursor, Some(NittyId(1)), "and it stays where the user moves it");
 }
 
 #[test]
-<<<<<<< merged
-fn alt_shift_keys_act_on_the_shown_nitty() {
+fn a_sign_acts_on_the_shown_chat_and_a_key_on_the_one_under_the_cursor() {
     let mut rows = vec![
         item(NittyId(1), None, 1, State::Open, 0),
         item(NittyId(2), Some(NittyId(1)), 2, State::Open, 0),
     ];
-||||||| base
-fn alt_shift_keys_act_on_the_shown_nitty() {
-    let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
-=======
-fn a_sign_acts_on_the_shown_chat_and_a_key_on_the_one_under_the_cursor() {
-    let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, Some(1), 2, State::Open, 0)];
->>>>>>> ours
     rows[1].shown = true;
     let t = Instant::now();
     let mut app = App {
         cursor: Some(NittyId(1)),
         ..App::default()
     };
-<<<<<<< merged
-
-    assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false });
-    assert_eq!(app.key(alt('H'), &rows, t), Action::Compose { other: true });
-    // Alt never types, nor leaves an input being typed.
-    app.cursor = Some(NittyId(1));
-    app.key(key('m'), &rows, t);
-||||||| base
-
-    assert_eq!(app.key(alt('N'), &rows, t), Action::Compose { other: false });
-    assert_eq!(app.key(alt('H'), &rows, t), Action::Compose { other: true });
-    // Alt never types, nor leaves an input being typed.
-    app.cursor = Some(1);
-    app.key(key('m'), &rows, t);
-=======
-    assert_eq!(app.key(alt('x'), &rows, t), Action::Close(1));
-    assert_eq!(app.key(sign(Verb::Close), &rows, t), Action::Close(2));
-    assert_eq!(app.cursor, Some(2));
+    assert_eq!(app.key(alt('x'), &rows, t), Action::Close(NittyId(1)));
+    assert_eq!(app.key(sign(Verb::Close), &rows, t), Action::Close(NittyId(2)));
+    assert_eq!(app.cursor, Some(NittyId(2)));
     assert_eq!(app.key(sign(Verb::New), &rows, t), Action::Compose { other: false });
     // A key never types a letter of its own, nor leaves what is typed.
-    app.cursor = Some(1);
+    app.cursor = Some(NittyId(1));
     app.key(alt('t'), &rows, t);
->>>>>>> ours
     app.key(key('h'), &rows, t);
     for c in [alt('x'), ctrl('n'), ctrl('k'), alt('h')] {
         assert_eq!(app.key(c, &rows, t), Action::None);
     }
-<<<<<<< merged
-    assert_eq!(app.input.take().unwrap().text, "h");
-
-    app.cursor = Some(NittyId(1));
-    assert_eq!(app.key(alt('X'), &rows, t), Action::Close(NittyId(2)));
-    app.cursor = Some(NittyId(1));
-    assert_eq!(app.key(key('x'), &rows, t), Action::Close(NittyId(1)));
-||||||| base
-    assert_eq!(app.input.take().unwrap().text, "h");
-
-    app.cursor = Some(1);
-    assert_eq!(app.key(alt('X'), &rows, t), Action::Close(2));
-    app.cursor = Some(1);
-    assert_eq!(app.key(key('x'), &rows, t), Action::Close(1));
-=======
     app.key(key('?'), &rows, t);
     assert_eq!(app.input.take().unwrap().text, "h?");
->>>>>>> ours
 
     rows[1].state = State::Closed;
     rows[1].has_return = true;
-<<<<<<< merged
     app.cursor = Some(NittyId(1));
-    assert_eq!(app.key(alt('C'), &rows, t), Action::Continue(NittyId(2)));
-    assert_eq!(app.key(alt('Q'), &rows, t), Action::None);
-||||||| base
-    app.cursor = Some(1);
-    assert_eq!(app.key(alt('C'), &rows, t), Action::Continue(2));
-    assert_eq!(app.key(alt('Q'), &rows, t), Action::None);
-=======
-    app.cursor = Some(1);
-    assert_eq!(app.key(sign(Verb::Continue), &rows, t), Action::Continue(2));
+    assert_eq!(app.key(sign(Verb::Continue), &rows, t), Action::Continue(NittyId(2)));
     // In a new prompt no chat is meant.
     rows[1].shown = false;
     assert_eq!(app.key(sign(Verb::Continue), &rows, t), Action::None);
@@ -1016,21 +868,27 @@ fn a_sign_acts_on_the_shown_chat_and_a_key_on_the_one_under_the_cursor() {
 
     // Twice cuts the turn, whichever pane asked.
     rows[0].shown = true;
-    app.cursor = Some(1);
+    app.cursor = Some(NittyId(1));
     app.pending_r = Some(t);
     for now in [true, false] {
-        assert_eq!(app.key(alt('r'), &rows, t), Action::Screen { id: Some(1), now });
+        assert_eq!(
+            app.key(alt('r'), &rows, t),
+            Action::Screen {
+                id: Some(NittyId(1)),
+                now
+            }
+        );
     }
 }
 
 #[test]
 fn what_the_right_side_has_typed_here_gives_the_keyboard_back() {
-    let mut rows = vec![item(1, None, 1, State::Open, 0)];
+    let mut rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
     rows[0].shown = true;
     rows[0].topic = Some((Id::Local(3), "rust".into()));
     let t = Instant::now();
     let mut app = App {
-        cursor: Some(1),
+        cursor: Some(NittyId(1)),
         ..App::default()
     };
     let esc = code(KeyCode::Esc);
@@ -1049,11 +907,14 @@ fn what_the_right_side_has_typed_here_gives_the_keyboard_back() {
 
 #[test]
 fn the_menu_acts_and_goes_back_to_who_opened_it() {
-    let mut rows = vec![item(1, None, 1, State::Open, 0), item(2, None, 1, State::Open, 1)];
+    let mut rows = vec![
+        item(NittyId(1), None, 1, State::Open, 0),
+        item(NittyId(2), None, 1, State::Open, 1),
+    ];
     rows[0].shown = true;
     let t = Instant::now();
     let mut app = App {
-        cursor: Some(1),
+        cursor: Some(NittyId(1)),
         ..App::default()
     };
     let (esc, mark, down) = (code(KeyCode::Esc), key('?'), code(KeyCode::Down));
@@ -1068,11 +929,11 @@ fn the_menu_acts_and_goes_back_to_who_opened_it() {
 
     app.key(mark, &rows, t);
     app.key(down, &rows, t);
-    assert_eq!(app.key(enter(), &rows, t), Action::Close(1));
+    assert_eq!(app.key(enter(), &rows, t), Action::Close(NittyId(1)));
     assert!(!app.give_back);
     app.key(sign(Verb::Menu), &rows, t);
     app.key(down, &rows, t);
-    assert_eq!(app.key(enter(), &rows, t), Action::Close(1));
+    assert_eq!(app.key(enter(), &rows, t), Action::Close(NittyId(1)));
     assert!(app.give_back);
     // A shortcut acts at once.
     app.key(mark, &rows, t);
@@ -1081,15 +942,21 @@ fn the_menu_acts_and_goes_back_to_who_opened_it() {
 
     app.waits = true;
     app.key(mark, &rows, t);
-    assert_eq!(app.key(enter(), &rows, t), Action::KeepHere(Some(1)), "first what waits");
+    assert_eq!(
+        app.key(enter(), &rows, t),
+        Action::KeepHere(Some(NittyId(1))),
+        "first what waits"
+    );
 }
 
 #[test]
 fn back_forward_and_the_next_that_waits() {
-    let mut rows: Vec<Item> = (1..=4).map(|i| item(i, None, 1, State::Open, u64::from(i))).collect();
+    let mut rows: Vec<Item> = (1..=4)
+        .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
+        .collect();
     let t = Instant::now();
     let mut app = App::default();
-    let show = |rows: &mut Vec<Item>, id| rows.iter_mut().for_each(|r| r.shown = r.id == id);
+    let show = |rows: &mut Vec<Item>, id| rows.iter_mut().for_each(|r| r.shown = r.id == NittyId(id));
     let long = t + STOP;
     for id in [1, 2, 3] {
         show(&mut rows, id);
@@ -1103,11 +970,11 @@ fn back_forward_and_the_next_that_waits() {
     app.stops(&rows, long);
     app.stops(&rows, long + STOP);
     let arrow = |c| KeyEvent::new(c, KeyModifiers::ALT);
-    assert_eq!(app.key(arrow(KeyCode::Left), &rows, t), Action::Preview(3));
+    assert_eq!(app.key(arrow(KeyCode::Left), &rows, t), Action::Preview(NittyId(3)));
     show(&mut rows, 3);
-    assert_eq!(app.key(sign(Verb::Back), &rows, t), Action::Preview(2));
+    assert_eq!(app.key(sign(Verb::Back), &rows, t), Action::Preview(NittyId(2)));
     show(&mut rows, 2);
-    assert_eq!(app.key(arrow(KeyCode::Right), &rows, t), Action::Preview(3));
+    assert_eq!(app.key(arrow(KeyCode::Right), &rows, t), Action::Preview(NittyId(3)));
     show(&mut rows, 3);
     assert_eq!(app.key(arrow(KeyCode::Right), &rows, t), Action::None);
     assert_eq!(app.status, "no chat after this one");
@@ -1120,46 +987,49 @@ fn back_forward_and_the_next_that_waits() {
         (r.run, r.waiting, r.asks) = (Run::Running, true, id == 1);
         r.question = Some("which?".into());
     }
-    assert_eq!(app.key(alt('w'), &rows, t), Action::Preview(1));
+    assert_eq!(app.key(alt('w'), &rows, t), Action::Preview(NittyId(1)));
     show(&mut rows, 1);
-    assert_eq!(app.key(sign(Verb::Waiting), &rows, t), Action::Preview(4), "around");
+    assert_eq!(
+        app.key(sign(Verb::Waiting), &rows, t),
+        Action::Preview(NittyId(4)),
+        "around"
+    );
 }
 
 #[test]
 fn esc_goes_back_to_where_the_user_came_from() {
     let mut app = App {
-        cursor: Some(1),
+        cursor: Some(NittyId(1)),
         ..App::default()
     };
-    app.focus(true, || Some(Place::Chat(1)));
+    app.focus(true, || Some(Place::Chat(NittyId(1))));
     app.focus(true, || panic!("it has the keyboard already"));
-    assert_eq!(app.origin, Some((Place::Chat(1), Some(1))));
+    assert_eq!(app.origin, Some((Place::Chat(NittyId(1)), Some(NittyId(1)))));
     // A menu in the timeline, opened from here and left, changes nothing.
-    app.cursor = Some(2);
+    app.cursor = Some(NittyId(2));
     app.focus(false, || None);
-    app.focus(true, || Some(Place::Chat(2)));
+    app.focus(true, || Some(Place::Chat(NittyId(2))));
     app.key(sign(Verb::Pane), &[], Instant::now());
-    assert_eq!(app.origin, Some((Place::Chat(1), Some(1))));
+    assert_eq!(app.origin, Some((Place::Chat(NittyId(1)), Some(NittyId(1)))));
     app.focus(false, || None);
     app.focus(true, || Some(Place::New { other: false }));
-    assert_eq!(app.origin, Some((Place::New { other: false }, Some(2))));
+    assert_eq!(app.origin, Some((Place::New { other: false }, Some(NittyId(2)))));
 }
 
 #[test]
 fn a_changed_shortcut_acts_and_the_old_one_does_not() {
     let own = [("close".to_string(), "M-q".to_string())].into();
-    let rows = vec![item(1, None, 1, State::Open, 0)];
+    let rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
     let mut app = App {
-        cursor: Some(1),
+        cursor: Some(NittyId(1)),
         keys: Keys::new(&own, &BTreeMap::new(), "F2").unwrap(),
         ..App::default()
     };
     let t = Instant::now();
     assert_eq!(app.key(alt('x'), &rows, t), Action::None);
-    assert_eq!(app.key(alt('q'), &rows, t), Action::Close(1));
+    assert_eq!(app.key(alt('q'), &rows, t), Action::Close(NittyId(1)));
     assert!(app.tips().contains(&"alt+q close".to_string()));
     assert_eq!(app.tips().last().unwrap(), "? all keys");
->>>>>>> ours
 }
 
 #[test]
@@ -1238,7 +1108,7 @@ fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
     for _ in 0..30 {
         app.key(code(KeyCode::Down), &rows, t);
     }
-    assert_eq!(app.key(code(KeyCode::Up), &rows, t), Action::Preview(3));
+    assert_eq!(app.key(code(KeyCode::Up), &rows, t), Action::Preview(NittyId(3)));
     app.key(code(KeyCode::Down), &rows, t);
     let s = screen(&mut app, &rows, 16);
     assert!(
@@ -1283,8 +1153,8 @@ fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
     let s = screen(&mut app, &rows, 16);
     assert!(s[1].starts_with(" RECENT") && s[2].starts_with("›t19"), "{s:?}");
     // What acts on a chat takes the one chosen, and ends the filter.
-    assert_eq!(app.key(alt('x'), &rows, t), Action::Close(19));
-    assert_eq!((app.cursor, app.input.is_none()), (Some(19), true));
+    assert_eq!(app.key(alt('x'), &rows, t), Action::Close(NittyId(19)));
+    assert_eq!((app.cursor, app.input.is_none()), (Some(NittyId(19)), true));
 }
 
 #[test]
@@ -1357,10 +1227,6 @@ fn an_event_changes_the_state_or_asks_for_something() {
             modifiers: KeyModifiers::NONE,
         })
     };
-    assert_eq!(app.event(Event::FocusGained, &rows, now), Action::None);
-    assert!(app.focused);
-    assert_eq!(app.event(Event::FocusLost, &rows, now), Action::None);
-    assert!(!app.focused);
     app.cursor = Some(NittyId(2));
     let down = mouse(MouseEventKind::ScrollDown, 0);
     assert_eq!(app.event(down.clone(), &rows, now), Action::Preview(NittyId(1)));
@@ -1370,7 +1236,7 @@ fn an_event_changes_the_state_or_asks_for_something() {
     let click = mouse(MouseEventKind::Down(MouseButton::Left), app.list_top + line);
     assert_eq!(app.event(click, &rows, now), Action::Show(NittyId(1)));
     // While a text is typed, the wheel leaves the cursor and a paste is text.
-    assert_eq!(app.event(Event::Key(key('m')), &rows, now), Action::None);
+    assert_eq!(app.event(Event::Key(alt('t')), &rows, now), Action::None);
     app.cursor = Some(NittyId(2));
     assert_eq!(app.event(down, &rows, now), Action::None);
     assert_eq!(app.event(Event::Paste("pars".into()), &rows, now), Action::None);
@@ -1378,20 +1244,14 @@ fn an_event_changes_the_state_or_asks_for_something() {
 }
 
 #[test]
-fn an_alt_key_may_come_from_the_right_side_and_clears_the_status() {
+fn what_the_right_side_asks_clears_the_status() {
     let rows = [item(NittyId(1), None, 1, State::Open, 10)];
     let mut app = App::default();
     app.settle(&rows);
-    let stay = Event::Key(alt('S'));
-    assert!(app.maybe_from_right(&stay));
-    assert!(!app.maybe_from_right(&Event::Key(key('s'))));
-    assert!(!app.maybe_from_right(&Event::FocusGained));
     app.status = "old".into();
     assert_eq!(
-        app.event(stay.clone(), &rows, Instant::now()),
+        app.event(Event::Key(sign(Verb::Stay)), &rows, Instant::now()),
         Action::KeepHere(Some(NittyId(1)))
     );
     assert_eq!(app.status, "");
-    app.key(key('m'), &rows, Instant::now());
-    assert!(!app.maybe_from_right(&stay), "a text is being typed here");
 }

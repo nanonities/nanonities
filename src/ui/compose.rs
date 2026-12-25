@@ -6,9 +6,8 @@
 
 use crate::app::ctx::Ctx;
 use crate::app::run;
-use crate::domain::keys::{Keys, Verb};
 use crate::domain::harness::Harness;
-use crate::domain::text;
+use crate::domain::keys::{Keys, Verb};
 use crate::store::Store;
 use crate::store::selected;
 use crate::ui::keys::{Bar, Fresh, asked, pass, tip};

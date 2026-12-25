@@ -8,11 +8,8 @@ use nanonities::app::ctx;
 use nanonities::app::headless;
 use nanonities::app::run;
 use nanonities::domain::entry;
-<<<<<<< HEAD
 use nanonities::domain::keys::Verb;
-=======
 use nanonities::domain::nitty::NittyId;
->>>>>>> main
 use nanonities::domain::nitty::{State, WAITING};
 use nanonities::harness::drive;
 use nanonities::harness::thread;
@@ -229,21 +226,12 @@ fn pi_chats_run_headless_too() {
     sees(&env, "you said now then");
 
     // pi's own screen and back: one process at a time, the same session.
-<<<<<<< HEAD
-    let session = store.get(1).unwrap().meta.session.unwrap();
-    wait_for("the turn's end", || waiting(1));
-    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
-    sees(&env, &format!("pi's screen of {session}"));
-    assert!(!drive::driven(&store.get(1).unwrap()));
-    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
-=======
     let session = store.get(NittyId(1)).unwrap().session().unwrap().id.to_string();
     wait_for("the turn's end", || waiting(NittyId(1)));
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     sees(&env, &format!("pi's screen of {session}"));
     assert!(!drive::driven(&store.get(NittyId(1)).unwrap()));
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
->>>>>>> main
+    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     wait_for("the timeline back", || main_pane(&env) == home);
     t.type_line(&home, "back again").unwrap();
     sees(&env, "you said back again");

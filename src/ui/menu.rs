@@ -4,7 +4,7 @@
 //! opened: a choice never moves under the cursor.
 
 use crate::domain::keys::{Keys, Verb};
-use crate::domain::text::cut;
+use crate::domain::text::truncate;
 use ratatui::Frame;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::Rect;
@@ -168,7 +168,7 @@ impl Menu {
             .map(|(n, item)| {
                 let Some(i) = item else { return Line::default() };
                 let here = n == self.at;
-                let text = cut(&i.says, says);
+                let text = truncate(&i.says, says);
                 let pad = " ".repeat(says.saturating_sub(wide(&text)) + 2);
                 let line = Line::from(vec![
                     Span::raw(if here { "› " } else { "  " }),

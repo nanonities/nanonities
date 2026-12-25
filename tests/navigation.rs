@@ -4,6 +4,7 @@
 mod common;
 
 use common::{Env, Terminals, lines, wait_for};
+use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::{State, WAITING};
 use nanonities::store::selected;
 use std::fs;
@@ -62,7 +63,7 @@ fn every_key_works_from_a_terminal() {
     };
     let waiting = |id: u32| {
         wait_for("the turn's end", || {
-            store.get(id).is_ok_and(|n| n.file(WAITING).exists())
+            store.get(NittyId(id)).is_ok_and(|n| n.file(WAITING).exists())
         })
     };
     let selected = |id: u32| {
@@ -130,7 +131,11 @@ fn every_key_works_from_a_terminal() {
     on(&env, &side);
     press(&["-l", "xq"]);
     sees(&env, &side, "NOTHING FOUND");
-    assert_eq!(store.get(3).unwrap().meta.state, State::Open, "x is only a letter");
+    assert_eq!(
+        store.get(NittyId(3)).unwrap().state(),
+        State::Open,
+        "x is only a letter"
+    );
     press(&["BSpace", "BSpace"]);
     press(&["-l", "second"]);
     sees(&env, &side, "1 FOUND");
@@ -161,7 +166,7 @@ fn every_key_works_from_a_terminal() {
     on(&env, &home);
     press(&["Escape"]);
     std::thread::sleep(Duration::from_millis(1500));
-    let cut = || store.get(2).unwrap().file(WAITING).exists();
+    let cut = || store.get(NittyId(2)).unwrap().file(WAITING).exists();
     assert!(!cut(), "the second esc cut the turn");
     press(&["Escape"]);
     wait_for("the turn is cut", cut);
@@ -196,9 +201,9 @@ fn every_key_works_from_a_terminal() {
     std::thread::sleep(Duration::from_millis(1500));
     press(&["M-x"]);
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(store.get(2).unwrap().meta.state, State::Open);
+    assert_eq!(store.get(NittyId(2)).unwrap().state(), State::Open);
     press(&["M-q"]);
-    wait_for("2 closed", || store.get(2).unwrap().meta.state == State::Closed);
+    wait_for("2 closed", || store.get(NittyId(2)).unwrap().state() == State::Closed);
     fs::write(config, text).unwrap();
     std::thread::sleep(Duration::from_millis(1500));
 
@@ -216,10 +221,12 @@ fn every_key_works_from_a_terminal() {
     on(&env, &own);
     press(&["Tab", "C-k", "C-n", "M-x", "M-w", "?", "Enter"]);
     let want = "\t\x0b\x0e\x1bx\x1bw?";
-    wait_for("the keys at the harness", || lines(store, 3).iter().any(|l| l == want));
+    wait_for("the keys at the harness", || {
+        lines(store, NittyId(3)).iter().any(|l| l == want)
+    });
     on(&env, &own);
     press(&["M-R"]);
     wait_for("the timeline", || main_pane(&env) == home);
     press(&["M-X"]);
-    wait_for("3 closed", || store.get(3).unwrap().meta.state == State::Closed);
+    wait_for("3 closed", || store.get(NittyId(3)).unwrap().state() == State::Closed);
 }

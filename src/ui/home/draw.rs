@@ -510,7 +510,10 @@ impl Home {
                     height: text.height.min(1),
                     ..text
                 };
-                f.render_widget(Paragraph::new(format!("{} {LAST}", self.label(Verb::Up))).dark_gray(), last);
+                f.render_widget(
+                    Paragraph::new(format!("{} {LAST}", self.label(Verb::Up))).dark_gray(),
+                    last,
+                );
             }
         }
         // The answers are never the part that is cut off, but under the menu.

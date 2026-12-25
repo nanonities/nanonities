@@ -11,13 +11,10 @@ use nanonities::app::launch;
 use nanonities::app::run;
 use nanonities::app::shift;
 use nanonities::domain::config::Layer;
-<<<<<<< HEAD
-use nanonities::domain::keys::Verb;
-=======
 use nanonities::domain::harness::Harness;
+use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::Session;
->>>>>>> main
 use nanonities::domain::nitty::{ASKING, RETURN, WAITING, WROTE};
 use nanonities::store::held;
 use std::fs;
@@ -125,13 +122,8 @@ fn a_claude_nitty_cuts_a_new_subject() {
     wait_for("the sidebar's row", || {
         t.capture(&ws.sidebar).unwrap().contains("Claude topic")
     });
-<<<<<<< HEAD
-    shift::offer(store, 1, "plan the holiday trip").unwrap();
-    t.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
-=======
     shift::offer(store, NittyId(1), "plan the holiday trip").unwrap();
-    t.keys(&ws.sidebar, &["M-S"]).unwrap();
->>>>>>> main
+    t.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
     wait_for("the pass marker", || pass.exists());
     wait_for("an Enter in the pane", || lines(store, NittyId(1)) == [""]);
     assert!(!shift::waiting(store, NittyId(1)));
@@ -700,19 +692,11 @@ fn a_split_line_opens_its_new_parts() {
     let line = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. buy a new bicycle";
     let plan: nanonities::domain::split::Plan = "0|1|2".parse().unwrap();
 
-<<<<<<< HEAD
-    let pass = store.get(1).unwrap().file(held::PASS);
-    shift::offer_split(store, 1, line, &plan).unwrap();
-    ctx.tmux.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
-    wait_for("an Enter in the pane", || lines(store, 1) == [""]);
-    assert!(pass.exists() && !shift::waiting(store, 1) && store.get(2).is_err());
-=======
     let pass = store.get(NittyId(1)).unwrap().file(held::PASS);
     shift::offer_split(store, NittyId(1), line, &plan).unwrap();
-    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
+    ctx.tmux.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
     wait_for("an Enter in the pane", || lines(store, NittyId(1)) == [""]);
     assert!(pass.exists() && !shift::waiting(store, NittyId(1)) && store.get(NittyId(2)).is_err());
->>>>>>> main
 
     shift::offer_split(store, NittyId(1), line, &plan).unwrap();
     assert!(!pass.exists());
@@ -835,21 +819,13 @@ fn a_new_prompt_opens_a_chat_per_subject() {
         shift::new_prompt(ctx, "another", None, || {}).is_err(),
         "one waits at a time"
     );
-<<<<<<< HEAD
     ctx.tmux.sign(&ws.sidebar, Verb::Stay, 0).unwrap();
-    wait_for("the one chat", || !(store.get(1).is_err() || args(store, 1).is_empty()));
-    assert_eq!(store.get(1).unwrap().seed, text);
-    wait_for("it is shown", || main(1));
-    assert!(!shift::new_waits(store) && store.get(2).is_err());
-=======
-    ctx.tmux.keys(&ws.sidebar, &["M-S"]).unwrap();
     wait_for("the one chat", || {
         !(store.get(NittyId(1)).is_err() || args(store, NittyId(1)).is_empty())
     });
     assert_eq!(store.get(NittyId(1)).unwrap().seed, text);
     wait_for("it is shown", || main(NittyId(1)));
     assert!(!shift::new_waits(store) && store.get(NittyId(2)).is_err());
->>>>>>> main
 
     shift::offer_new(store, text, Some(Harness::Claude), &plan).unwrap();
     let parts = [

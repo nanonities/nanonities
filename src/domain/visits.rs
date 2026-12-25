@@ -1,7 +1,9 @@
 //! The conversations the user stopped at, to go back and forward through them.
 
+use crate::domain::nitty::NittyId;
+
 /// A conversation, and the chat of it that was shown.
-type Visit = (u32, u32);
+type Visit = (NittyId, NittyId);
 
 /// How many are kept. A starting value.
 const MOST: usize = 100;
@@ -15,7 +17,7 @@ pub struct Visits {
 
 impl Visits {
     /// The user stopped at this one. What was ahead is forgotten.
-    pub fn seen(&mut self, flow: u32, id: u32) {
+    pub fn seen(&mut self, flow: NittyId, id: NittyId) {
         if let Some(v) = self.all.get_mut(self.at).filter(|v| v.0 == flow) {
             v.1 = id;
             return;
@@ -30,7 +32,7 @@ impl Visits {
 
     /// The chat to show, from the conversation `now`. One that did not count,
     /// or a new prompt, goes back to the last that did.
-    pub fn back(&mut self, now: Option<u32>) -> Option<u32> {
+    pub fn back(&mut self, now: Option<NittyId>) -> Option<NittyId> {
         let here = *self.all.get(self.at)?;
         if now != Some(here.0) {
             return Some(here.1);
@@ -39,7 +41,7 @@ impl Visits {
         Some(self.all[self.at].1)
     }
 
-    pub fn forward(&mut self) -> Option<u32> {
+    pub fn forward(&mut self) -> Option<NittyId> {
         let next = self.all.get(self.at + 1)?;
         self.at += 1;
         Some(next.1)
@@ -54,24 +56,31 @@ mod tests {
     fn back_and_forward_walk_what_was_seen() {
         let mut v = Visits::default();
         assert_eq!((v.back(None), v.forward()), (None, None));
-        for id in [1, 2, 3] {
+        for id in [1, 2, 3].map(NittyId) {
             v.seen(id, id);
         }
         assert_eq!(
-            (v.back(Some(3)), v.back(Some(2)), v.back(Some(1))),
-            (Some(2), Some(1), None)
+            (
+                v.back(Some(NittyId(3))),
+                v.back(Some(NittyId(2))),
+                v.back(Some(NittyId(1)))
+            ),
+            (Some(NittyId(2)), Some(NittyId(1)), None)
         );
-        assert_eq!((v.forward(), v.forward(), v.forward()), (Some(2), Some(3), None));
+        assert_eq!(
+            (v.forward(), v.forward(), v.forward()),
+            (Some(NittyId(2)), Some(NittyId(3)), None)
+        );
         // From a new prompt, or a chat only passed by.
         assert_eq!(
-            (v.back(None), v.back(Some(9)), v.back(Some(3))),
-            (Some(3), Some(3), Some(2))
+            (v.back(None), v.back(Some(NittyId(9))), v.back(Some(NittyId(3)))),
+            (Some(NittyId(3)), Some(NittyId(3)), Some(NittyId(2)))
         );
         // A cut goes on in the same conversation; another one forgets the rest.
-        v.seen(2, 20);
-        assert_eq!(v.forward(), Some(3));
-        assert_eq!(v.back(Some(3)), Some(20));
-        v.seen(4, 4);
-        assert_eq!((v.forward(), v.back(Some(4))), (None, Some(20)));
+        v.seen(NittyId(2), NittyId(20));
+        assert_eq!(v.forward(), Some(NittyId(3)));
+        assert_eq!(v.back(Some(NittyId(3))), Some(NittyId(20)));
+        v.seen(NittyId(4), NittyId(4));
+        assert_eq!((v.forward(), v.back(Some(NittyId(4)))), (None, Some(NittyId(20))));
     }
 }

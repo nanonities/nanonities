@@ -5,12 +5,9 @@ mod common;
 
 use common::{Env, args, wait_for};
 use nanonities::app::run;
-<<<<<<< HEAD:tests/m2.rs
-use nanonities::domain::keys::Verb;
-=======
 use nanonities::domain::harness::Harness;
+use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::NittyId;
->>>>>>> main:tests/workspace.rs
 use nanonities::domain::nitty::{RETURN, State};
 use std::process::Command;
 
@@ -309,13 +306,8 @@ fn the_sidebar_drives_the_workspace() {
             .lines()
             .any(|l| l.contains("A message") && l.contains('↩'))
     });
-<<<<<<< HEAD:tests/m2.rs
     t.keys(&ws.sidebar, &["M-x"]).unwrap();
-    wait_for("3 closed", || state(&env, 3) == State::Closed);
-=======
-    t.keys(&ws.sidebar, &["x"]).unwrap();
     wait_for("3 closed", || state(&env, NittyId(3)) == State::Closed);
->>>>>>> main:tests/workspace.rs
 
     // Enter on a closed nitty: its card, with its return and a prompt.
     t.keys(&ws.sidebar, &["Enter"]).unwrap();
@@ -325,17 +317,11 @@ fn the_sidebar_drives_the_workspace() {
     assert!(screen(&env, &main_pane(&env)).contains("Write to reopen it"));
 
     // c: continue from it; the proposal shows its seed; writing starts it.
-<<<<<<< HEAD:tests/m2.rs
     t.keys(&ws.sidebar, &["M-c"]).unwrap();
-    wait_for("4's card", || store.all().unwrap().len() == 4 && shown(&env, 4));
-    assert_eq!(store.get(4).unwrap().parent(), Some(3));
-=======
-    t.keys(&ws.sidebar, &["c"]).unwrap();
     wait_for("4's card", || {
         store.all().unwrap().len() == 4 && shown(&env, NittyId(4))
     });
     assert_eq!(store.get(NittyId(4)).unwrap().parent(), Some(NittyId(3)));
->>>>>>> main:tests/workspace.rs
     wait_for("4's seed", || {
         screen(&env, &main_pane(&env)).contains("Continues nitty 3")
     });
@@ -385,13 +371,8 @@ fn the_sidebar_drives_the_workspace() {
 
     // x twice closes in the middle of a turn, with a collected return. The
     // pane was in the main area: it shows the card.
-<<<<<<< HEAD:tests/m2.rs
     t.keys(&ws.sidebar, &["M-x", "M-x"]).unwrap();
-    wait_for("3 closed again", || state(&env, 3) == State::Closed);
-=======
-    t.keys(&ws.sidebar, &["x", "x"]).unwrap();
     wait_for("3 closed again", || state(&env, NittyId(3)) == State::Closed);
->>>>>>> main:tests/workspace.rs
     assert!(
         store
             .get(NittyId(3))

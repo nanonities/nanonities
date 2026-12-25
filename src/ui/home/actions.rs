@@ -86,7 +86,9 @@ impl Home {
         if p == Picked::Nothing {
             return Action::None;
         }
-        let Some(open) = self.menu.take() else { return Action::None };
+        let Some(open) = self.menu.take() else {
+            return Action::None;
+        };
         let Picked::Do(verb, i) = p else {
             return if open.menu.back { Action::Back } else { Action::None };
         };
@@ -104,9 +106,7 @@ impl Home {
 
     /// Whether another chat than `id` is in a turn.
     pub(super) fn others_run(&self, id: NittyId) -> bool {
-        self.known
-            .iter()
-            .any(|(i, k)| *i != id && k.driven_busy())
+        self.known.iter().any(|(i, k)| *i != id && k.driven_busy())
     }
 
     /// Does what a shortcut, the menu or the left pane asks for. `sign`: it

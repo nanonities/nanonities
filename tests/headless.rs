@@ -12,11 +12,8 @@ use nanonities::app::shift;
 use nanonities::app::submit;
 use nanonities::app::target;
 use nanonities::domain::entry;
-<<<<<<< HEAD
 use nanonities::domain::keys::Verb;
-=======
 use nanonities::domain::nitty::NittyId;
->>>>>>> main
 use nanonities::domain::nitty::{State, WAITING};
 use nanonities::harness::approve;
 use nanonities::harness::drive;
@@ -160,23 +157,13 @@ fn chats_run_headless_under_one_input() {
     sees(&env, "made it");
 
     // Its own screen and back: one process at a time, the same session.
-<<<<<<< HEAD
-    let session = store.get(1).unwrap().meta.session.unwrap();
-    wait_for("the turn's end", || waiting(1));
-    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
-    sees(&env, &format!("fake screen of {session}"));
-    assert!(!drive::driven(&store.get(1).unwrap()));
-    assert!(args(store, 1).contains(&"--resume".into()) && !args(store, 1).contains(&"-p".into()));
-    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
-=======
     let session = store.get(NittyId(1)).unwrap().session().unwrap().id.to_string();
     wait_for("the turn's end", || waiting(NittyId(1)));
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
+    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     sees(&env, &format!("fake screen of {session}"));
     assert!(!drive::driven(&store.get(NittyId(1)).unwrap()));
     assert!(args(store, NittyId(1)).contains(&"--resume".into()) && !args(store, NittyId(1)).contains(&"-p".into()));
-    t.keys(&ws.sidebar, &["M-R"]).unwrap();
->>>>>>> main
+    t.sign(&ws.sidebar, Verb::Screen, 0).unwrap();
     wait_for("the timeline back", || main_pane(&env) == home);
     t.type_line(&home, "back again").unwrap();
     sees(&env, "you said back again");
