@@ -9,7 +9,7 @@
 //! - `return.md`: written by n8s when the nitty closes (`closing.rs`), or
 //!   by the session when the user asks for it;
 //! - `conversation.md`: what was said here, written when a chat comes out of
-//!   this one (`flow.rs`);
+//!   this one (`conversation.rs`);
 //! - `log.md`: only appended to: the seed, the events, every return.
 
 use serde::{Deserialize, Serialize};

@@ -28,6 +28,7 @@ use crate::run::{self, Ctx};
 use crate::split::{self, Plan};
 use crate::store::Store;
 use crate::text::{self, title_of};
+use crate::turn;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -130,8 +131,8 @@ pub fn judge(ctx: &Ctx, id: u32, lines: &[String], reply: &str, message: &str) -
             line.to_string()
         }
     };
-    let lines: Vec<String> = lines.iter().map(|l| own(notice::strip(l))).collect();
-    let message = notice::strip(message);
+    let lines: Vec<String> = lines.iter().map(|l| own(turn::strip(l))).collect();
+    let message = turn::strip(message);
     if lines.iter().all(|l| l.trim().is_empty())
         || message.trim_start().starts_with("[nanonities]")
         || classify::is_closing(message)
@@ -238,7 +239,7 @@ pub fn through(store: &Store, id: u32, line: &str) -> Result<()> {
     }
     let line = line.trim_start();
     let typed = ["[nanonities]", crate::harness::HANDOFF_PREFIX];
-    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) && !crate::thread::from_agent(line) {
+    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) && !crate::entry::from_agent(line) {
         store.wrote(&n)?;
         crate::relay::new_turn(&n)?;
     }
@@ -265,7 +266,7 @@ pub fn claude_submit(ctx: &Ctx, id: u32, input: &str) -> Result<Option<String>> 
     // A subagent's report or a background task's end: claude submits it as a
     // prompt, but the user did not write it. It is not judged and does not use
     // up the pass; the notice and the notes wait for the user's next line.
-    if crate::thread::from_agent(text) {
+    if crate::entry::from_agent(text) {
         through(&ctx.store, id, text)?;
         return Ok(None);
     }
@@ -322,12 +323,12 @@ fn notice_context(ctx: &Ctx, id: u32) -> Result<Option<String>> {
 /// The text of the last reply before `prompt`: the assistant's text after
 /// the last user line, or after the one before it when the transcript
 /// already holds `prompt`. Tool calls are not part of it.
-pub fn last_reply(entries: &[crate::thread::Entry], prompt: &str) -> String {
+pub fn last_reply(entries: &[crate::entry::Entry], prompt: &str) -> String {
     reply_texts(entries, prompt).join("\n")
 }
 
-fn reply_texts<'a>(entries: &'a [crate::thread::Entry], prompt: &str) -> Vec<&'a str> {
-    use crate::thread::Entry;
+fn reply_texts<'a>(entries: &'a [crate::entry::Entry], prompt: &str) -> Vec<&'a str> {
+    use crate::entry::Entry;
     let user = |e: &Entry| matches!(e, Entry::User(_));
     let mut end = entries.len();
     if let Some(i) = entries.iter().rposition(user)
@@ -372,7 +373,7 @@ pub fn claude_user_lines(transcript: &str) -> Vec<String> {
             _ => continue,
         };
         let t = text.trim();
-        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::thread::from_agent(t)
+        if t.is_empty() || t.starts_with("<command-") || t.starts_with("<local-command") || crate::entry::from_agent(t)
         {
             continue;
         }
@@ -638,7 +639,7 @@ pub fn commit(ctx: &Ctx, id: u32) -> Result<Vec<u32>> {
 /// session, which keeps the main area; without any, the first new chat is
 /// shown. When the session has ended, they open a chat too.
 fn commit_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<u32>> {
-    let message = notice::strip(line);
+    let message = turn::strip(line);
     let parts = split::parts(message, ctx.launch_settings()?.min_words);
     let Plan { here, mut new } = plan;
     anyhow::ensure!(
@@ -910,7 +911,7 @@ mod tests {
 
     #[test]
     fn the_last_reply_is_the_text_after_the_last_user_line() {
-        use crate::thread::Entry::*;
+        use crate::entry::Entry::*;
         let e = [
             User("first".into()),
             Assistant("old 1. a".into()),

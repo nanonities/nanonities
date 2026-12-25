@@ -24,7 +24,7 @@ pub fn create_kind(
     let n = store.create_kind(parent, title, seed, from, kind)?;
     if from.is_some() {
         // Without the files the chat still starts, with less to read.
-        crate::flow::write(store, &n).ok();
+        crate::conversation::write(store, &n).ok();
     }
     Ok(n)
 }
@@ -107,7 +107,7 @@ pub fn first_message(store: &Store, n: &Nitty) -> String {
     }
     out.push_str(&sections);
     // Not in the seed, which placement and titles are made from.
-    out.push_str(&crate::flow::summary(store, n));
+    out.push_str(&crate::conversation::summary(store, n));
     out.push('\n');
     out.push_str(&n.seed);
     out

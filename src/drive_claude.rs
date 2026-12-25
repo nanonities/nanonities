@@ -9,7 +9,7 @@
 //! `--help` does not list: without it claude denies what it would ask for.
 
 use crate::drive::{Answer, Ask, Driver, Event, Job, Question, command};
-use crate::thread::fold;
+use crate::entry::fold;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 

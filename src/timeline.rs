@@ -18,16 +18,17 @@
 //! scroll bar stands on the right edge. There the conversations stand by when
 //! the user last opened them (point 21).
 
+use crate::entry::Entry;
 use crate::flow::Flows;
-use crate::harness::{CLOSING_PREFIX, HANDOFF_PREFIX};
-use crate::nitty::{Nitty, State, WAITING, without_header};
-use crate::prompt::{prompt_of, selected_path};
+use crate::nitty::{Nitty, State, WAITING};
+use crate::prompt::selected_path;
 use crate::run::{self, Ctx};
 use crate::sidebar::{midturn, urgency};
 use crate::store::Store;
 use crate::text::{cut, wrap};
-use crate::thread::{self, Entry};
+use crate::thread;
 use crate::topics::Topics;
+use crate::turn::{ASKED, Turn, turns};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -47,20 +48,10 @@ const REFRESH: Duration = Duration::from_secs(1);
 /// More tool calls in a row than this fold to a count and the last one.
 const TOOLS: usize = 3;
 const WHEEL: usize = 3;
-/// What n8s writes of itself in a chat; what follows it is another answer.
-const ASKED: &str = "n8s asked for";
 /// Closes the chat whose heading, or input box, it stands on.
 pub(crate) const CROSS: &str = " ✕ ";
 /// Its columns, all of which take the click.
 pub(crate) const CROSS_WIDTH: u16 = 3;
-
-/// A line of the user, and what followed it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Turn {
-    pub at: String,
-    pub prompt: String,
-    pub entries: Vec<Entry>,
-}
 
 /// What a chat is doing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -121,60 +112,6 @@ impl Chat {
             auto: false,
         }
     }
-}
-
-/// What the user wrote, without what n8s put around it.
-pub(crate) fn clean(n: &Nitty, text: &str) -> String {
-    let text = crate::notice::strip(text);
-    if !text.starts_with("[nanonities] nitty ") {
-        return text.trim().to_string();
-    }
-    // The first message: the header, the seed, then what was added to it. The
-    // header may hold the seed's words too.
-    let added = without_header(text)
-        .strip_prefix(n.seed.as_str())
-        .unwrap_or_default()
-        .trim();
-    let prompt = prompt_of(n);
-    if added.is_empty() {
-        prompt.to_string()
-    } else {
-        format!("{prompt}\n\n{added}")
-    }
-}
-
-/// A chat's turns. Without entries, its seed alone.
-pub fn turns(n: &Nitty, entries: Vec<(String, Entry)>) -> Vec<Turn> {
-    let start = |at: String| Turn {
-        at,
-        prompt: prompt_of(n).to_string(),
-        entries: Vec::new(),
-    };
-    let mut out: Vec<Turn> = Vec::new();
-    for (at, e) in entries {
-        let e = match e {
-            Entry::User(t) if t.starts_with(CLOSING_PREFIX) => Entry::Tool(format!("{ASKED} the return")),
-            Entry::User(t) if t.starts_with(HANDOFF_PREFIX) => Entry::Tool(format!("{ASKED} a handoff")),
-            Entry::User(t) if t.starts_with("[Request interrupted") => Entry::Tool("interrupted".into()),
-            Entry::User(t) => {
-                out.push(Turn {
-                    at,
-                    prompt: clean(n, &t),
-                    entries: Vec::new(),
-                });
-                continue;
-            }
-            e => e,
-        };
-        if out.is_empty() {
-            out.push(start(at));
-        }
-        out.last_mut().expect("a turn").entries.push(e);
-    }
-    if out.is_empty() {
-        out.push(start(n.meta.created.clone()));
-    }
-    out
 }
 
 /// One turn of one chat: the chat's id, and which of its turns.
@@ -1640,48 +1577,6 @@ mod tests {
             .insert(1, Rc::new(vec![turn("T1", "a", "A"), turn("T3", "c", "C")]));
         a.layout(40);
         assert!(a.follow);
-    }
-
-    #[test]
-    fn a_prompt_is_what_the_user_wrote() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = Store::init(dir.path()).unwrap();
-        let n = store
-            .create(None, "t", "New subject, from nitty 1 \"x\".\nParent: /p\n\nthe line")
-            .unwrap();
-        let user = |t: &str| ("T".to_string(), Entry::User(t.to_string()));
-        let first = format!("{}\n\nand more", create::first_message(&store, &n));
-        let t = turns(
-            &n,
-            vec![
-                user(&first),
-                user(&format!("{CLOSING_PREFIX} x")),
-                user("go on\n\n[n8s notice] `AGENTS.md` changed"),
-            ],
-        );
-        assert_eq!(
-            t.iter().map(|t| t.prompt.as_str()).collect::<Vec<_>>(),
-            ["the line\n\nand more", "go on"]
-        );
-        assert_eq!(t[0].entries, [Entry::Tool("n8s asked for the return".into())]);
-        assert_eq!(turns(&n, Vec::new())[0].prompt, "the line");
-        let on = create::create_from(
-            &store,
-            None,
-            "u",
-            "New subject, from nitty 1 \"t\".\nParent: /p\n\nthe line",
-            Some(1),
-        )
-        .unwrap();
-        let first = create::first_message(&store, &on);
-        assert!(first.contains("  > the line\n"), "{first}");
-        assert_eq!(
-            clean(&on, &format!("{first}\n\nand more")),
-            "the line\n\nand more",
-            "what was written before is not shown"
-        );
-        let same = store.create(None, "short", "short").unwrap();
-        assert_eq!(clean(&same, &create::first_message(&store, &same)), "short");
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod common;
 
 use common::{Env, args, lines, wait_for};
 use nanonities::drive;
+use nanonities::entry;
 use nanonities::headless;
 use nanonities::nitty::{State, WAITING};
 use nanonities::run;
@@ -314,7 +315,7 @@ fn pi_chats_run_headless_too() {
     let all = thread::of(&store.root, &store.get(1).unwrap());
     for line in ["go on", "then this", "no key", "now then", "back again", "still here"] {
         assert_eq!(
-            all.iter().filter(|e| **e == thread::Entry::User(line.into())).count(),
+            all.iter().filter(|e| **e == entry::Entry::User(line.into())).count(),
             1,
             "{line} in {all:?}"
         );

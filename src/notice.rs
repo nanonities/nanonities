@@ -23,6 +23,7 @@
 
 use crate::nitty::{AGENTS, Nitty};
 use crate::store::{Store, lock};
+use crate::turn::MARK;
 use anyhow::{Context, Result};
 use std::collections::BTreeMap;
 use std::fs;
@@ -30,8 +31,6 @@ use std::path::{Path, PathBuf};
 
 /// The watched files' text as the session last saw it.
 pub const SEEN: &str = "seen.json";
-/// Every note starts with this, so a hook can tell it from the user's line.
-pub const MARK: &str = "[n8s notice]";
 /// Past this many changed lines in one file, the note names the changed
 /// sections instead of showing the diff. A starting value, not measured.
 pub const MAX_LINES: usize = 40;
@@ -258,14 +257,6 @@ fn replay(seen: &str, now: &str, old: &str, new: &str, all: bool) -> Option<Stri
     Some(out)
 }
 
-/// The user's own line, without what the hook appended to it.
-pub fn strip(line: &str) -> &str {
-    match [MARK, crate::note::MARK].iter().filter_map(|m| line.find(m)).min() {
-        Some(i) => line[..i].trim_end(),
-        None => line,
-    }
-}
-
 /// One file's part of the note: the diff, or the changed sections when the
 /// diff is long.
 pub fn file_note(path: &str, old: &str, new: &str) -> String {
@@ -382,6 +373,7 @@ fn diff(old: &[&str], new: &[&str]) -> Vec<Op> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::turn::MARK;
 
     fn store() -> (tempfile::TempDir, Store) {
         let dir = tempfile::tempdir().unwrap();
@@ -631,11 +623,5 @@ mod tests {
             "a subagent's"
         );
         assert_eq!(edit(r#"{"tool_input":{"command":"ls"}}"#), None);
-    }
-
-    #[test]
-    fn strip_keeps_the_users_line() {
-        assert_eq!(strip("fix it\n\n[n8s notice] `AGENTS.md` changed"), "fix it");
-        assert_eq!(strip("fix it"), "fix it");
     }
 }

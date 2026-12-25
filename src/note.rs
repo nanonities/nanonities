@@ -5,14 +5,13 @@
 
 use crate::nitty::Nitty;
 use crate::store;
+use crate::turn::NOTE_MARK;
 use anyhow::{Context, Result};
 use std::fs;
 use std::io::Write;
 
 /// The queue in the nitty's folder: one JSON string per line, oldest first.
 pub const NOTES: &str = "notes.jsonl";
-/// Every delivered note starts with this.
-pub const MARK: &str = "[n8s note]";
 
 /// Adds a note at the end of nitty `n`'s queue.
 pub fn queue(n: &Nitty, text: &str) -> Result<()> {
@@ -47,7 +46,7 @@ pub fn take(n: &Nitty) -> Result<Option<String>> {
     let notes: Vec<String> = text
         .lines()
         .map(|l| serde_json::from_str(l).unwrap_or_else(|_| l.to_string()))
-        .map(|t: String| format!("{MARK} left for this chat with `n8s note`, not part of the line above:\n{t}"))
+        .map(|t: String| format!("{NOTE_MARK} left for this chat with `n8s note`, not part of the line above:\n{t}"))
         .collect();
     fs::remove_file(&path)?;
     Ok((!notes.is_empty()).then(|| notes.join("\n\n")))
@@ -56,8 +55,8 @@ pub fn take(n: &Nitty) -> Result<Option<String>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::notice;
     use crate::store::Store;
+    use crate::turn::{self, NOTE_MARK};
 
     #[test]
     fn notes_keep_their_order_and_are_given_once() {
@@ -69,14 +68,14 @@ mod tests {
         queue(&n, "first\nin two lines").unwrap();
         queue(&n, "second").unwrap();
         let note = take(&n).unwrap().unwrap();
-        assert!(note.starts_with(MARK), "{note}");
-        assert_eq!(note.matches(MARK).count(), 2);
+        assert!(note.starts_with(NOTE_MARK), "{note}");
+        assert_eq!(note.matches(NOTE_MARK).count(), 2);
         assert!(
             note.find("first\nin two lines").unwrap() < note.find("second").unwrap(),
             "{note}"
         );
         assert_eq!(take(&n).unwrap(), None);
-        assert_eq!(notice::strip(&format!("go on\n\n{note}")), "go on");
+        assert_eq!(turn::strip(&format!("go on\n\n{note}")), "go on");
     }
 
     #[test]

@@ -6,8 +6,11 @@ mod common;
 
 use common::{args, wait_for};
 use nanonities::config::Layer;
-use nanonities::flow::{CONVERSATION, Flows};
-use nanonities::{run, shift, thread};
+use nanonities::conversation::CONVERSATION;
+use nanonities::flow::Flows;
+use nanonities::run;
+use nanonities::shift;
+use nanonities::thread;
 use std::fs;
 
 #[test]

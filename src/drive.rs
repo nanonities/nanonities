@@ -15,10 +15,10 @@
 
 use crate::approve::Approvals;
 use crate::config;
+use crate::entry::Entry;
 use crate::harness::Harness;
 use crate::nitty::{Nitty, RESUMED, WAITING};
 use crate::run::Ctx;
-use crate::thread::Entry;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;

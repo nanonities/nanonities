@@ -2,19 +2,12 @@
 //! step of the composer (a read-only thread view). Tool calls fold to one
 //! line each.
 
+use crate::entry::{Entry, fold, from_agent, tag};
 use crate::nitty::Nitty;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
-
-#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub enum Entry {
-    User(String),
-    Assistant(String),
-    /// A tool call, folded: its name and a short hint of its input.
-    Tool(String),
-}
 
 /// The entries of a claude transcript (JSONL), in order: not subagents,
 /// not meta entries or slash commands, not tool results.
@@ -25,20 +18,6 @@ pub fn claude(transcript: &str) -> Vec<Entry> {
 /// The same, each entry with its time (RFC 3339, UTC, as written).
 pub fn claude_timed(transcript: &str) -> Vec<(String, Entry)> {
     claude_entries(transcript, false)
-}
-
-/// Whether a prompt in claude's session came from an agent or a background
-/// task, not from the user: a subagent's report, or the notice that a task
-/// ended. Claude submits both as prompts.
-pub fn from_agent(text: &str) -> bool {
-    let t = text.trim_start();
-    t.starts_with("<agent-message") || t.starts_with("<task-notification")
-}
-
-/// The text between `<name>` and `</name>`.
-fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let (_, rest) = text.split_once(&format!("<{name}>"))?;
-    Some(rest.split_once(&format!("</{name}>"))?.0.trim())
 }
 
 /// The same; with `commands`, the slash commands and what they printed too.
@@ -174,29 +153,6 @@ pub fn pi_transcript(cwd: &Path, session: &str) -> Option<std::path::PathBuf> {
         .flatten()
         .find(|f| f.file_name().to_string_lossy().ends_with(&end))
         .map(|f| f.path())
-}
-
-/// `Bash: Build and run unit tests`, `Read: src/main.rs`.
-pub(crate) fn fold(name: &str, input: &serde_json::Value) -> String {
-    let hint = [
-        "description",
-        "file_path",
-        "path",
-        "pattern",
-        "command",
-        "query",
-        "url",
-        "prompt",
-    ]
-    .iter()
-    .find_map(|k| input[*k].as_str())
-    .unwrap_or_default();
-    let hint: String = hint.lines().next().unwrap_or_default().chars().take(80).collect();
-    if hint.is_empty() {
-        name.to_string()
-    } else {
-        format!("{name}: {hint}")
-    }
 }
 
 /// Where the transcript of a nitty's session is, for the harnesses n8s can

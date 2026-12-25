@@ -27,6 +27,7 @@ use crate::approve;
 use crate::compose::{self, Action, Editor};
 use crate::config;
 use crate::drive::{self, Answer, Ask, LIVE, Live, Request};
+use crate::entry::Entry;
 use crate::flow::Flows;
 use crate::headless::{self, CONFIRM, Sent, Target, Told};
 use crate::map::{self, Map};
@@ -36,9 +37,9 @@ use crate::run::{self, Ctx};
 use crate::shift::WAIT;
 use crate::store::Store;
 use crate::text::{columns, visible, whole, wrap};
-use crate::thread::Entry;
-use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader, Turn, clean};
+use crate::timeline::{self, CROSS, CROSS_WIDTH, Chat, Doing, Reader};
 use crate::topics::Topics;
+use crate::turn::{Turn, clean};
 use anyhow::Result;
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -1687,6 +1688,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::turn;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
 
@@ -1695,7 +1697,7 @@ mod tests {
         let store = Store::init(dir.path()).unwrap();
         store.create(None, "Parsers", "about parsers").unwrap();
         let n = store.start(1, "S", "claude", None).unwrap();
-        let base = Rc::new(timeline::turns(&n, Vec::new()));
+        let base = Rc::new(turn::turns(&n, Vec::new()));
         let doing = if live.busy { Doing::Running } else { Doing::Waiting };
         let mut h = Home {
             editor: Editor::new("", "claude", false),

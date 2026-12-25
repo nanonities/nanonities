@@ -7,6 +7,7 @@ mod common;
 use common::{Env, args, lines, wait_for};
 use nanonities::approve;
 use nanonities::drive;
+use nanonities::entry;
 use nanonities::headless;
 use nanonities::nitty::{State, WAITING};
 use nanonities::run;
@@ -301,14 +302,14 @@ fn chats_run_headless_under_one_input() {
                 &store
                     .get(id)
                     .unwrap()
-                    .file(nanonities::flow::CONVERSATION)
+                    .file(nanonities::conversation::CONVERSATION)
                     .display()
                     .to_string(),
             )
             .expect(&first)
     });
     assert!(at.is_sorted() && !first.contains("Second talk"), "{first}");
-    let said = fs::read_to_string(store.get(1).unwrap().file(nanonities::flow::CONVERSATION)).unwrap();
+    let said = fs::read_to_string(store.get(1).unwrap().file(nanonities::conversation::CONVERSATION)).unwrap();
     assert!(
         said.contains("then this") && said.contains("you said back again"),
         "{said}"
@@ -591,7 +592,7 @@ fn chats_run_headless_under_one_input() {
             let n = store.get(*id).unwrap();
             thread::of(&store.root, &n)
         })
-        .filter_map(|e| if let thread::Entry::User(t) = e { Some(t) } else { None })
+        .filter_map(|e| if let entry::Entry::User(t) = e { Some(t) } else { None })
         .collect();
     for line in ["then this", "stay with it", "back again", "open again"] {
         assert_eq!(
