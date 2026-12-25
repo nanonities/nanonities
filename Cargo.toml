@@ -23,4 +23,5 @@ uuid = { version = "1.29.3", features = ["v4"] }
 model2vec-rs = "0.6.1"
 
 [dev-dependencies]
+ctor = "1.0.15"
 tempfile = "3.27.0"

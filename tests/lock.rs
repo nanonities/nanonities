@@ -15,7 +15,6 @@ use std::process::{Child, Command, Output, Stdio};
 fn lock(cwd: &Path, id: Option<u32>, script: &str) -> Command {
     let mut c = Command::new(env!("CARGO_BIN_EXE_n8s"));
     c.args(["lock", "db", "--", "sh", "-c", script]).current_dir(cwd);
-    c.env_remove("N8S_RETURN").env_remove("N8S_NITTY");
     if let Some(id) = id {
         c.env("N8S_NITTY", id.to_string());
     }

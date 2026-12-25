@@ -39,3 +39,7 @@ pub mod sidebar;
 pub mod timeline;
 pub mod tmux;
 pub mod usage;
+
+#[cfg(test)]
+#[path = "../tests/common/environment.rs"]
+mod environment;

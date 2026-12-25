@@ -4,6 +4,8 @@
 //! return when it is asked to, ends its turn with a `Next` when told to build, and exits when it reads `exit`.
 #![allow(dead_code)]
 
+mod environment;
+
 use nanonities::nitty::{RETURN, Store};
 use nanonities::run::Ctx;
 use nanonities::tmux::{Socket, Tmux, session_name};

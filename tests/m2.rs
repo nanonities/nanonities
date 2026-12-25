@@ -44,17 +44,17 @@ fn select(env: &Env, title: &str) {
         let to = rows.iter().position(|l| l.contains(title))?;
         Some((at, to))
     };
-    let mut found = None;
-    wait_for(&format!("row {title}"), || {
-        found = places();
-        found.is_some()
+    // One key at a time, each from what is on the screen by then: the rows may
+    // change places while the cursor is on its way.
+    let mut pressed_at = None;
+    wait_for(&format!("the cursor on {title}"), || {
+        let Some((at, to)) = places() else { return false };
+        if at != to && pressed_at != Some((at, to)) {
+            env.ctx.tmux.keys(&side, &[if to > at { "j" } else { "k" }]).unwrap();
+            pressed_at = Some((at, to));
+        }
+        at == to
     });
-    let (at, to) = found.unwrap();
-    let key = if to > at { "j" } else { "k" };
-    for _ in 0..at.abs_diff(to) {
-        env.ctx.tmux.keys(&side, &[key]).unwrap();
-    }
-    wait_for(&format!("the cursor on {title}"), || places().is_some_and(|(at, to)| at == to));
 }
 
 fn state(env: &Env, id: u32) -> State {
