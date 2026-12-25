@@ -1,0 +1,364 @@
+//! Writing a new prompt: what the main area shows when no chat does.
+//!
+//! `n8s pane` without an id runs this. Enter starts a chat from what was
+//! typed and shows it here instead. Showing a chat ends this pane, so the
+//! text is kept in `.nanonities/draft` until it is sent.
+
+use crate::app::ctx::Ctx;
+use crate::app::run;
+use crate::domain::text;
+use crate::store::Store;
+use crate::store::selected;
+use anyhow::Result;
+use ratatui::Frame;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::execute;
+use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::text::Line;
+use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
+use std::fs;
+use std::path::PathBuf;
+use std::time::Duration;
+
+/// The prompt not sent yet, under `.nanonities/`.
+pub const DRAFT: &str = "draft";
+/// How long the pane waits for a key before it draws again.
+const REDRAW: Duration = Duration::from_millis(100);
+
+fn draft_path(store: &Store) -> PathBuf {
+    store.dir().join(DRAFT)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    None,
+    /// Starts a chat with the text.
+    Send,
+    /// Back to the selected chat; the draft stays.
+    Leave,
+}
+
+#[derive(Debug, Default)]
+pub struct Editor {
+    text: Vec<char>,
+    /// Where the next character goes.
+    at: usize,
+    default_harness: String,
+    /// The other harness was chosen with Alt+Shift+h.
+    other: bool,
+    error: String,
+    pub(crate) focused: bool,
+}
+
+impl Editor {
+    pub fn new(text: &str, default_harness: &str, other: bool) -> Editor {
+        let text: Vec<char> = text.chars().collect();
+        Editor {
+            at: text.len(),
+            text,
+            default_harness: default_harness.into(),
+            other,
+            ..Editor::default()
+        }
+    }
+
+    pub fn text(&self) -> String {
+        self.text.iter().collect()
+    }
+
+    /// The harness Enter starts, and the one Alt+Shift+h switches to.
+    fn harnesses(&self) -> (&str, &str) {
+        let default = self.default_harness.as_str();
+        let second = if default == "claude" { "pi" } else { "claude" };
+        if self.other {
+            (second, default)
+        } else {
+            (default, second)
+        }
+    }
+
+    /// The harness to ask for: none for the configured default.
+    fn chosen(&self) -> Option<String> {
+        self.other.then(|| self.harnesses().0.to_string())
+    }
+
+    /// The text, taken out of the input.
+    pub(crate) fn take(&mut self) -> String {
+        self.at = 0;
+        std::mem::take(&mut self.text).into_iter().collect()
+    }
+
+    /// Puts back a text that could not be sent, before what is there.
+    pub(crate) fn restore(&mut self, text: &str) {
+        let now = self.take();
+        self.insert(text);
+        if !now.is_empty() {
+            self.insert("\n");
+            self.insert(&now);
+        }
+    }
+
+    /// The text in lines of `width`, with the cursor in it, and its row.
+    pub(crate) fn lines(&self, width: usize) -> (Vec<String>, usize) {
+        let mut typed = self.text.clone();
+        typed.insert(self.at, '▏');
+        let lines = text::wrap(&typed.into_iter().collect::<String>(), width);
+        let row = lines.iter().position(|l| l.contains('▏')).unwrap_or(0);
+        (lines, row)
+    }
+
+    pub(crate) fn insert(&mut self, text: &str) {
+        let new: Vec<char> = text.replace("\r\n", "\n").replace('\r', "\n").chars().collect();
+        let n = new.len();
+        self.text.splice(self.at..self.at, new);
+        self.at += n;
+    }
+
+    /// Where the word before the cursor starts.
+    fn word_start(&self) -> usize {
+        let mut i = self.at;
+        while i > 0 && self.text[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        while i > 0 && !self.text[i - 1].is_whitespace() {
+            i -= 1;
+        }
+        i
+    }
+
+    pub fn key(&mut self, key: KeyEvent) -> Action {
+        if key.kind == KeyEventKind::Release {
+            return Action::None;
+        }
+        self.error.clear();
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        let alt = key.modifiers.contains(KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Enter if alt || ctrl || key.modifiers.contains(KeyModifiers::SHIFT) => self.insert("\n"),
+            KeyCode::Char('j') if ctrl => self.insert("\n"),
+            KeyCode::Enter if self.text().trim().is_empty() => {}
+            KeyCode::Enter => return Action::Send,
+            KeyCode::Esc => return Action::Leave,
+            KeyCode::Char('h' | 'H') if alt => self.other = !self.other,
+            KeyCode::Left => self.at = self.at.saturating_sub(1),
+            KeyCode::Right => self.at = (self.at + 1).min(self.text.len()),
+            KeyCode::Home => self.at = 0,
+            KeyCode::End => self.at = self.text.len(),
+            KeyCode::Char('a') if ctrl => self.at = 0,
+            KeyCode::Char('e') if ctrl => self.at = self.text.len(),
+            KeyCode::Char('u') if ctrl => {
+                self.text.clear();
+                self.at = 0;
+            }
+            KeyCode::Char('w') if ctrl => {
+                let from = self.word_start();
+                self.text.drain(from..self.at);
+                self.at = from;
+            }
+            KeyCode::Backspace if self.at > 0 => {
+                self.at -= 1;
+                self.text.remove(self.at);
+            }
+            KeyCode::Delete if self.at < self.text.len() => drop(self.text.remove(self.at)),
+            KeyCode::Char(c) if !ctrl && !alt => self.insert(&c.to_string()),
+            _ => {}
+        }
+        Action::None
+    }
+}
+
+pub fn draw(f: &mut Frame, ed: &Editor) {
+    let area = f.area();
+    let (lines, row) = ed.lines(usize::from(area.width.saturating_sub(6)));
+    let most = area.height.saturating_sub(4).max(3);
+    let height = u16::try_from(lines.len() + 2).unwrap_or(most).min(most);
+    let [input, help, error] =
+        Layout::vertical([Constraint::Length(height), Constraint::Length(2), Constraint::Min(0)]).areas(area);
+
+    let (now, other) = ed.harnesses();
+    let room = usize::from(height.saturating_sub(2));
+    // The cursor's line stays in view.
+    let skip = (row + 1).saturating_sub(room);
+    let body: Vec<Line> = lines
+        .into_iter()
+        .enumerate()
+        .skip(skip)
+        .take(room)
+        .map(|(i, l)| Line::from(format!(" {} {l}", if i == 0 { ">" } else { " " })))
+        .collect();
+    let edge = if ed.focused {
+        Style::default().fg(Color::Cyan)
+    } else {
+        Style::default().dark_gray()
+    };
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(edge)
+        .title_bottom(format!(" New prompt · {now} "));
+    f.render_widget(Paragraph::new(body).block(block), input);
+    let hint = vec![
+        Line::from(format!("  ↵ start {now}   alt+↵ new line   esc back to the chat")),
+        Line::from(format!("  alt+shift+h: {other} instead")),
+    ];
+    f.render_widget(Paragraph::new(hint).dark_gray(), help);
+    if !ed.error.is_empty() {
+        f.render_widget(
+            Paragraph::new(ed.error.clone()).wrap(Wrap { trim: true }).yellow(),
+            error,
+        );
+    }
+}
+
+/// Starts a chat from the text and shows it, which ends this pane. Returns
+/// only when tmux has not ended it yet, or when the text holds several
+/// subjects: then the sidebar opens their chats a second later.
+fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
+    let text = ed.text();
+    if crate::app::feedback::taken(ctx, None, &text)? {
+        let _ = fs::remove_file(draft_path(&ctx.store));
+        ed.take();
+        return Ok(());
+    }
+    let mut kept = false;
+    let sent = crate::app::shift::new_prompt(ctx, &text, ed.chosen(), || {
+        // Sending it again would make a second chat.
+        let _ = fs::remove_file(draft_path(&ctx.store));
+        kept = true;
+    });
+    if kept {
+        ed.take();
+    }
+    if sent?.is_none() {
+        ed.error = "several subjects: each opens a chat; alt+shift+s keeps one chat".into();
+    }
+    Ok(())
+}
+
+/// Shows the chat selected in the sidebar, if there is one.
+fn leave(ctx: &Ctx) -> Result<()> {
+    let id = fs::read_to_string(selected::selected_path(&ctx.store))
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
+    match id {
+        Some(id) => run::show(ctx, id, true).map(drop),
+        None => Ok(()),
+    }
+}
+
+/// The pane's loop.
+pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
+    let draft = fs::read_to_string(draft_path(&ctx.store)).unwrap_or_default();
+    let default = ctx.default_harness().unwrap_or_else(|_| "pi".into());
+    let mut ed = Editor::new(&draft, &default, other);
+    ed.focused = ctx.tmux.this_pane_active().unwrap_or(true);
+    let mut terminal = ratatui::init();
+    let _ = execute!(std::io::stdout(), event::EnableFocusChange, event::EnableBracketedPaste);
+    loop {
+        terminal.draw(|f| draw(f, &ed))?;
+        // Never wait for a key without redrawing: this pane starts in a hidden
+        // window and moves to the smaller main area right away, and crossterm
+        // misses a resize that comes before its first poll. The first draw
+        // would stay garbled until the next key; a redraw checks the size.
+        if !event::poll(REDRAW)? {
+            continue;
+        }
+        let before = ed.text();
+        let action = match event::read()? {
+            Event::Key(k) => ed.key(k),
+            Event::Paste(s) => {
+                ed.insert(&s);
+                Action::None
+            }
+            Event::FocusGained => {
+                ed.focused = true;
+                Action::None
+            }
+            Event::FocusLost => {
+                ed.focused = false;
+                Action::None
+            }
+            _ => Action::None,
+        };
+        let done = match action {
+            Action::None if ed.text() != before => fs::write(draft_path(&ctx.store), ed.text()).map_err(Into::into),
+            Action::None => Ok(()),
+            Action::Send => send(ctx, &mut ed),
+            Action::Leave => leave(ctx),
+        };
+        if let Err(e) = done {
+            ed.error = format!("{e:#}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    fn press(ed: &mut Editor, code: KeyCode, m: KeyModifiers) -> Action {
+        ed.key(KeyEvent::new(code, m))
+    }
+
+    #[test]
+    fn edits_at_the_cursor_and_sends() {
+        let mut ed = Editor::new("", "pi", false);
+        assert_eq!(
+            press(&mut ed, KeyCode::Enter, KeyModifiers::NONE),
+            Action::None,
+            "nothing to send"
+        );
+        ed.insert("hello wrld\r\nmore");
+        for _ in 0..8 {
+            press(&mut ed, KeyCode::Left, KeyModifiers::NONE);
+        }
+        press(&mut ed, KeyCode::Char('o'), KeyModifiers::NONE);
+        assert_eq!(ed.text(), "hello world\nmore");
+        press(&mut ed, KeyCode::End, KeyModifiers::NONE);
+        press(&mut ed, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        press(&mut ed, KeyCode::Backspace, KeyModifiers::NONE);
+        press(&mut ed, KeyCode::Enter, KeyModifiers::ALT);
+        press(&mut ed, KeyCode::Char('x'), KeyModifiers::NONE);
+        assert_eq!(ed.text(), "hello world\nx");
+        assert_eq!(press(&mut ed, KeyCode::Enter, KeyModifiers::NONE), Action::Send);
+        assert_eq!(press(&mut ed, KeyCode::Esc, KeyModifiers::NONE), Action::Leave);
+        assert_eq!(ed.text(), "hello world\nx", "leaving keeps the text");
+    }
+
+    #[test]
+    fn alt_shift_h_toggles_the_harness() {
+        let alt = KeyModifiers::ALT | KeyModifiers::SHIFT;
+        let mut ed = Editor::new("", "pi", true);
+        assert_eq!(ed.chosen().as_deref(), Some("claude"));
+        press(&mut ed, KeyCode::Char('H'), alt);
+        assert_eq!((ed.chosen(), ed.harnesses().0), (None, "pi"));
+        let mut ed = Editor::new("", "claude", false);
+        press(&mut ed, KeyCode::Char('H'), alt);
+        assert_eq!(ed.chosen().as_deref(), Some("pi"));
+    }
+
+    #[test]
+    fn a_long_prompt_keeps_the_cursor_in_view() {
+        let mut ed = Editor::new(&"line\n".repeat(30), "pi", false);
+        ed.insert("the end");
+        let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
+        let mut shown = |ed: &Editor| {
+            term.draw(|f| draw(f, ed)).unwrap();
+            term.backend()
+                .buffer()
+                .content()
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
+        };
+        let s = shown(&ed);
+        assert!(
+            s.contains("New prompt · pi") && s.contains("the end▏") && s.contains("start pi"),
+            "{s}"
+        );
+        press(&mut ed, KeyCode::Home, KeyModifiers::NONE);
+        assert!(shown(&ed).contains("> ▏line"));
+    }
+}

@@ -6,13 +6,13 @@
 mod common;
 
 use common::{Env, args, lines, wait_for};
-use nanonities::config::Layer;
-use nanonities::create;
-use nanonities::held;
-use nanonities::launch;
-use nanonities::nitty::{ASKING, RETURN, WAITING, WROTE};
-use nanonities::run;
-use nanonities::shift;
+use nanonities::app::create;
+use nanonities::app::launch;
+use nanonities::app::run;
+use nanonities::app::shift;
+use nanonities::domain::config::Layer;
+use nanonities::domain::nitty::{ASKING, RETURN, WAITING, WROTE};
+use nanonities::store::held;
 use std::fs;
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -274,7 +274,7 @@ fn a_claude_nitty_over_budget_hands_off() {
     // The transcript claude would write: past 200k the window is taken as
     // 1M, so this is 21% of it and still over the budget.
     let session = store.get(1).unwrap().meta.session.unwrap();
-    let path = nanonities::thread::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
+    let path = nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), &session).unwrap();
     let path = env
         .dir
         .path()
@@ -306,7 +306,7 @@ fn a_claude_nitty_over_budget_hands_off() {
     wait_for("the handoff prompt", || {
         lines(store, 1)
             .iter()
-            .any(|l| l.starts_with(nanonities::prompt::HANDOFF_PREFIX))
+            .any(|l| l.starts_with(nanonities::domain::prompt::HANDOFF_PREFIX))
     });
     assert!(lines(store, 1).contains(&"INT".to_string()));
     assert!(store.get(1).unwrap().file(held::HANDOFF_WAIT).is_file());
@@ -423,7 +423,7 @@ fn a_long_turn_is_handed_over_by_itself() {
     assert!(
         spec.argv
             .iter()
-            .any(|a| a == nanonities::kind::instructions("docs", false))
+            .any(|a| a == nanonities::domain::kind::instructions("docs", false))
     );
 }
 
@@ -434,7 +434,7 @@ fn transcript_of_1(env: &Env, reply: &str, tokens: u64) -> std::path::PathBuf {
     if store.get(1).unwrap().meta.session.is_none() {
         store.start(1, "S", "claude", None).unwrap();
     }
-    let path = nanonities::thread::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
+    let path = nanonities::harness::thread::claude_transcript(&store.root.canonicalize().unwrap(), "S").unwrap();
     let path = env
         .dir
         .path()
@@ -480,7 +480,7 @@ fn over_budget_a_doubtful_line_is_a_new_subject() {
         .unwrap();
     let doubtful = "how do I recover a deleted file in git";
     let context = "Rust parser error recovery\nhow does the parser recover from a missing semicolon";
-    let score = nanonities::embedding::score(doubtful, context).unwrap();
+    let score = nanonities::store::embedding::score(doubtful, context).unwrap();
     assert!(score > 0.37 && score < 0.53, "{score}");
     let reply = "It skips to the next statement.\n\nShould I remove the old worktrees and commit the channel file?";
     let under = transcript_of_1(&env, reply, 1000);
@@ -506,7 +506,7 @@ fn the_claude_hook_adds_the_notice_once() {
     let agents = store.root.join("AGENTS.md");
     fs::write(&agents, "## Decided\n1. tabs\n").unwrap();
     let n = store.create(None, "style", "about style").unwrap();
-    nanonities::notice::snapshot(store, &n).unwrap();
+    nanonities::store::notice::snapshot(store, &n).unwrap();
     let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
     assert_eq!(hook(&env, n.id, "ok, go", transcript), "");
     fs::write(&agents, "## Decided\n1. tabs\n2. no trailing commas\n").unwrap();
@@ -536,7 +536,7 @@ fn an_agents_prompt_is_not_the_users_line() {
     let agents = store.root.join("AGENTS.md");
     fs::write(&agents, "1. tabs\n").unwrap();
     let n = store.create(None, "style", "about style").unwrap();
-    nanonities::notice::snapshot(store, &n).unwrap();
+    nanonities::store::notice::snapshot(store, &n).unwrap();
     fs::write(&agents, "1. tabs\n2. no trailing commas\n").unwrap();
     let transcript = r#"{"type":"user","message":{"role":"user","content":"which indent do we use"}}"#;
     let (waiting, wrote, pass) = (n.file(WAITING), n.file(WROTE), n.file(held::PASS));
@@ -579,7 +579,7 @@ fn own_edits_are_left_out_and_queued_notes_are_added() {
     let agents = store.root.join("AGENTS.md");
     fs::write(&agents, "one\ntwo\nthree\n").unwrap();
     let n = store.create(None, "style", "about style").unwrap();
-    nanonities::notice::snapshot(store, &n).unwrap();
+    nanonities::store::notice::snapshot(store, &n).unwrap();
     let edit = |old: &str, new: &str| {
         let text = fs::read_to_string(&agents).unwrap().replacen(old, new, 1);
         fs::write(&agents, text).unwrap();
@@ -658,7 +658,7 @@ fn a_split_line_opens_its_new_parts() {
         ctx.tmux.capture(&ws.sidebar).unwrap().contains("Claude topic")
     });
     let line = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. buy a new bicycle";
-    let plan: nanonities::split::Plan = "0|1|2".parse().unwrap();
+    let plan: nanonities::domain::split::Plan = "0|1|2".parse().unwrap();
 
     let pass = store.get(1).unwrap().file(held::PASS);
     shift::offer_split(store, 1, line, &plan).unwrap();
@@ -678,7 +678,7 @@ fn a_split_line_opens_its_new_parts() {
         let child = store.get(id).unwrap();
         assert_eq!(child.meta.title, title);
         assert_eq!(child.meta.harness.as_deref(), Some("claude"));
-        assert_eq!(nanonities::split::own(&child.seed).as_deref(), Some(part));
+        assert_eq!(nanonities::domain::split::own(&child.seed).as_deref(), Some(part));
         assert!(child.seed.contains("1. make the parser faster"), "{}", child.seed);
     }
     wait_for("the kept part", || {
@@ -700,7 +700,7 @@ fn a_split_line_opens_its_new_parts() {
             .unwrap()
             .is_some_and(|p| ctx.tmux.workspace().unwrap().is_some_and(|w| w.main == p.id))
     });
-    let own = nanonities::split::own(&store.get(4).unwrap().seed);
+    let own = nanonities::domain::split::own(&store.get(4).unwrap().seed);
     assert_eq!(
         own.as_deref(),
         Some("1. make the parser faster\n2. plan the holiday trip")
@@ -772,7 +772,7 @@ fn a_new_prompt_opens_a_chat_per_subject() {
         ctx.tmux.capture(&ws.sidebar).unwrap().contains("project")
     });
     let text = "Today:\n1. make the parser faster\n2. plan the holiday trip\n3. make the parser smaller";
-    let plan: nanonities::split::Plan = "|0,2|1".parse().unwrap();
+    let plan: nanonities::domain::split::Plan = "|0,2|1".parse().unwrap();
     let main = |id: u32| {
         ctx.tmux
             .pane_of(id)
@@ -807,8 +807,8 @@ fn a_new_prompt_opens_a_chat_per_subject() {
         let n = store.get(id).unwrap();
         assert_eq!((n.meta.title.as_str(), n.parent()), (title, None));
         assert_eq!(n.meta.harness.as_deref(), Some("claude"));
-        assert_eq!(nanonities::split::own(&n.seed).as_deref(), Some(part));
-        assert!(nanonities::prompt::prompt_of(&n).starts_with("Today:"));
+        assert_eq!(nanonities::domain::split::own(&n.seed).as_deref(), Some(part));
+        assert!(nanonities::domain::prompt::prompt_of(&n).starts_with("Today:"));
     }
     wait_for("the first is shown", || main(2));
     assert!(!shift::new_waits(store) && store.get(4).is_err());
@@ -858,7 +858,7 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
             .env("N8S_RETURN", n.file(RETURN))
             .stdin(Stdio::null());
         if driven {
-            c.env(nanonities::drive::DRIVEN, "1");
+            c.env(nanonities::harness::drive::DRIVEN, "1");
         }
         let out = c.output().unwrap();
         assert!(
@@ -866,7 +866,7 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
             "the decision stays the user's"
         );
     };
-    let row = || nanonities::rows::gather(ctx).unwrap().remove(0);
+    let row = || nanonities::app::rows::gather(ctx).unwrap().remove(0);
     ask(true);
     assert!(!n.file(ASKING).exists(), "a driver has its own questions");
     assert_eq!(row().mark(), "●");
@@ -925,10 +925,10 @@ fn the_summary_of_earlier_chats_is_not_the_subject() {
     };
     assert_eq!(
         judge("which pasta and tomatoes should I cook for dinner tomorrow"),
-        nanonities::classify::Verdict::Shift
+        nanonities::domain::classify::Verdict::Shift
     );
     assert_eq!(
         judge("and recover from a missing semicolon in the parser too"),
-        nanonities::classify::Verdict::Same
+        nanonities::domain::classify::Verdict::Same
     );
 }

@@ -1,0 +1,13 @@
+//! What the user sees: the panes, the popups and the map.
+
+pub mod band;
+pub mod compose;
+pub mod feedback_popup;
+pub mod home;
+pub mod map;
+pub mod pane;
+pub mod sidebar;
+pub mod stats;
+pub mod stats_box;
+pub mod timeline;
+pub mod view;
