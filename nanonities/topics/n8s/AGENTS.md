@@ -156,7 +156,7 @@ Decided:
    Permission prompts arrive only with `--permission-prompt-tool stdio`,
    which `--help` does not list (claude 2.1.357). Risk: `-p` skips
    claude's folder-trust dialog. A line written during a
-   turn waits for its end; `/clear` is refused, since it would change the
+   turn waits for its end; `/clear` is refused (changed by point 23), since it would change the
    session. Not built: image paste, Markdown styling.
    Proposed (built this way, not confirmed): Alt+Shift+PageUp scrolls the
    timeline from anywhere; more than 3 tool calls in a row fold to a
@@ -446,6 +446,47 @@ Decided (2026-12-24, nitty 87; built in nitty 132 and merged into main):
       ask does not. A line that waited behind a running turn counts from when
       it was written, and the view no longer jumps to a folded last chat.
 
+22. Decided (2026-12-26, nitty 240; built in nitty 241): the prompt's keys and
+    cursor. The cursor is the terminal's own, not a `▏` put into the text,
+    which looked like a space. The editing keys are readline's standard
+    set, none invented: alt+b/f, ctrl+←/→, alt+d, alt+backspace,
+    ctrl+b/f/d/h, ctrl+k, ctrl+y; Home, End, ctrl+a and ctrl+e act on the
+    line, ctrl+u cuts back to its start. `~/.inputrc` is not read. ctrl+k
+    cuts when the prompt has text and finds a chat when it is empty;
+    ctrl+n stays "new chat".
+    As built: a line is one the user typed, not one broken on screen; alt's
+    words are letters and digits, ctrl+w's end at a space; ctrl+y pastes
+    only the last cut, cuts in a row are not joined as in bash; another verb
+    bound to ctrl+k in `[keys]` keeps it, with text too (`asked_typing` in
+    `src/ui/keys.rs`). The left pane still draws its `▏`.
+23. Decided (2026-12-26, nitty 240; built in nitties 242 and 247): slash
+    commands.
+    `/login` and `/logout` open the harness's own login in a popup.
+    `/clear` and `/new` open a new chat, and the old one keeps its session
+    (they were refused: point 5). Also `/model`, `/compact`, `/close`,
+    `/help`, `/feedback`. Typing `/` lists them and the harness's own,
+    filtered: ↑/↓ choose, Tab completes, Esc closes; those that need the
+    harness's own screen are marked.
+    As built (not discussed):
+    - Enter sends what was typed; only after ↑/↓ does it send the chosen
+      one. Tab or a click completes to `/name `. Esc on the open list
+      does not interrupt a turn.
+    - `/clear <text>` and `/new <text>` start the new chat with that text;
+      without it the input is for a new chat, on the default harness.
+      `/reset` does the same and is not listed.
+    - `/login [provider] [--api-key]` and `/logout [provider]` act on the
+      harness of the chat the input names; pi without a provider shows its
+      list. The result is told under the input.
+    - While a question is answered by typing, only n8s's own commands are
+      listed, and they are not taken as the answer.
+    - The list covers the timeline, never what is asked. A harness's own
+      commands are listed once it ran in the project.
+    - The drivers still refuse `/clear` and `/new` that come another way.
+    - With `headless` off, the new prompt (`compose.rs`) runs the commands
+      but has no list.
+    - Tried only with a fake claude and a fake pi, never a real login or
+      logout.
+
 ## Chats and topics (decided 2026-12-23, nitties 41 and 43)
 
 The words are in the root's Terms. These replace whatever below says
@@ -565,6 +606,56 @@ otherwise.
          is `n8s` run while no other terminal shows it. Once moved, a chat
          comes back up only with a new answer, not when opened. What was
          finished before the first run with this rule is in Closed chats.
+      Decided (2026-12-26, nitty 251; built and merged in nitties
+      252 and 253). It replaces "at the
+      very end of Recent chats" above and "one row per path" (Subject
+      shift, "The tree", c) for the left pane:
+       - A chat whose last answer ends with a question moves to Closed
+         chats by the same rule as a finished one: after the hour of
+         activity, or when n8s is started again. It keeps its `asks:` line
+         there; a line written in it brings it back.
+       - Both also move 8 real hours (a starting value) after they were
+         last on screen, time with n8s closed included.
+       - Never moved: a chat that runs, one that waits in the middle of a
+         turn (permission, question), one not opened since its answer.
+       - Order: what runs or waits in the middle of a turn first; then all
+         the rest by its latest message, the newest on top.
+       - Recent chats is the live part of the map, drawn downwards: where a
+         chat has two or more children, its title is a heading with
+         `1 of 4 done · 1 asks` under it, and the children are branches
+         (`├─`, `└─`). A click on the heading opens the parent's own
+         conversation. A chat with one child stays one row, not indented.
+       - At most 2 levels of indentation; deeper splits stay at the second.
+       - A tree is in Recent chats while any of its chats is due there, and
+         moves as one; finished chats stay beside their siblings. Older
+         closed branches fold into `‹ 3 closed`, a click opens them. Its
+         most urgent chat, then its latest message, gives its place.
+       - The map above the conversation (UI point 21) stays as it is.
+       - Decided (2026-12-26, nitty 253; built): in Recent chats a finished
+         or stopped branch folds too, once none of its chats is due there
+         any more, so a big old tree stays short. It changes "finished chats
+         stay beside their siblings" above.
+       - As built, not discussed:
+          - In Closed chats only branches with all chats closed fold, whatever
+            their age: the others keep their `asks:` line in sight.
+          - The setting is `[finished] hours` (8; 0: never by the clock).
+          - Questions from before this rule count as seen when they ended,
+            so the old ones move at the upgrade, also one never opened.
+          - A chat resumed without a message leaves Recent chats when its
+            process ends, also if it had asked.
+          - "Latest message" is the user's line or the answer that ended a
+            turn.
+          - The heading counts the conversations under it at any depth,
+            folded ones too. Done is closed, `✓` or `↩`; asks is `!` or `◆`,
+            so not a question whose process ended (`◌`).
+          - A heading has a mark only if its own chat is mid-turn, or was
+            written in again after the split.
+          - A chat written in again that has one child: two rows, one after
+            the other, not indented.
+          - A branch is one line; a second one only for what asks or has
+            background jobs.
+          - `↵`, `→` or a click toggles a fold; `x` on it closes nothing. It
+            is open while the cursor's chat is in it.
       As built, not discussed: a proposal is in Recent chats. Each section
       has the order above. A section without chats has no heading.
     - Proposed: the list has no limit of 7; it scrolls.
@@ -737,6 +828,8 @@ Replaces whatever says otherwise, here and in The composer, point 18.
   Decided (nitty 202): the map (UI point 21) draws the same tree, by
   parent, not by `from`. Recent chats has one row for each such path, so
   each sibling has its own row; a chat with one child shares its row.
+  Changed (nitty 251): siblings are branches under their parent's heading
+  (UI, Recent chats).
 - d) The seed names both chats: the one it is shown under and the one the
   line was typed in.
 - e) `n8s find "<words>"`, without an LLM, searches the conversations: the
@@ -831,6 +924,11 @@ Decided (2026-12-23, nitties 48, 52 and 56):
 13. A small edit is built in the same chat after the same question. With
     nothing left to build, the agent says it is finished and asks
     nothing; the chat stays open until x.
+    Decided (2026-12-26, nitty 240; built on the branch
+    `w-several-builds`, merged): independent subjects are built in as
+    many sessions, by default and in every project, to keep each context
+    small. The return has one `## Next` for each, and n8s starts them all
+    at once, each in a reply.
 
 Decided (2026-12-25, nitty 153; built in nitty 154, merged
 into main):
@@ -1199,6 +1297,24 @@ Proposed:
     typed line; the permissions and questions of the chats come first. The
     answers are in `.nanonities/fallback.json`. A chat with a held line is
     not moved: its line opens its own chat, on the fallback.
+- Decided (2026-12-26, nitty 240; built in nitties 243 to 245), changing the
+  fallback above: it needs no config.
+  - Without `[fallback]` n8s offers the other harness (claude to pi, pi to
+    claude) on its default model; `[fallback]` only overrides that.
+  - Answers: yes, no, never ask. "Never ask" has its own key and is kept
+    in the user's `config.toml`, for every project. Still no typed `y`.
+  - On yes n8s checks the login (`pi auth check`, `claude auth status`),
+    and if it is missing opens the harness's own login in a popup, then
+    moves the chat. For pi it first lists the providers. A harness that is
+    not installed is only named.
+  - pi's limits are read from its error text, and only the stopped chats
+    move, since the reset may be unknown. A harness at its own limit is
+    never offered.
+  - As built: "never ask" is alt+q (`switch_at_limit = false`). A
+    cancelled or failed login drops the yes, and the question stays.
+  - Tried for real: only the CLIs' login checks and pi's list of
+    providers. A real limit, a real login in the popup and pi's error
+    texts in a live chat were not: those ran with fakes.
 - grok and cursor: flags not checked yet; no adapter.
 
 ## Parallel work on the same files
@@ -1336,6 +1452,7 @@ rename.
   `src/app/home_pane.rs`: the pane with the timeline, and what it is told.
 - `src/harness/drive.rs`: `n8s drive`, the loop around a headless harness.
   `src/harness/driver.rs`: what it and the harness's driver say to each other.
+  `src/harness/end.rs`: the one rule that ends a harness; it waits.
 - `src/app/tmux.rs` and `src/app/tmux.conf`: n8s's server, the workspace
   window, the pane tags, `swap-pane`, `send-keys`. The server starts
   with `-f /dev/null`; n8s writes its settings to
@@ -1348,6 +1465,8 @@ rename.
   `src/store/selected.rs`: the selected id. `src/domain/text.rs`: cutting, wrapping and
   reading plain text. `src/store/topics.rs`:
   the topics, their ids (a local number or a shared name), sharing one.
+  `src/store/oversize.rs`: which files of decisions are above their size
+  limit, for the sidebar's hint (`nanonities/kinds/talk.md`, open point 1).
 - `src/ui/timeline.rs`: the timeline (The composer, point 5, step a), its
   accordion and scroll bar (point 12), which `src/ui/home.rs` draws.
 - `src/domain/entry.rs`: what a transcript holds. `src/domain/turn.rs`: a chat's turns,
@@ -1355,7 +1474,8 @@ rename.
   a path by parent, from a top chat down to one end of the tree and named by
   that end; siblings share the chats above them.
   `from` there only says what a new chat goes on from.
-  `src/app/conversation.rs`: its files, and the summary in a first message.
+  `src/app/conversation.rs`: its files, the summary in a first message, and
+  what was said in each chat, for `n8s find` and the search.
 - `src/domain/find.rs`, the ranking of `n8s find`
   (pure); `src/app/find.rs`, the chats it looks in and their order. Agents are
   told of it in `src/domain/protocol.md` and at the end of the summary.
@@ -1363,14 +1483,18 @@ rename.
   `src/app/closing.rs`: a return's `## Next` starts the build when its turn ends (Closing 10 and 12). The
   sidebar's loop does it, so it needs the workspace open.
 - `src/app/rows.rs`: `gather`, the state of every chat, which the sidebar shows.
-  `src/app/finished.rs` counts the user's active time (`finished.json`) and
-  says which finished chats stay in Recent chats.
+  `src/app/finished.rs` counts the user's active time and the real
+  hours since a chat was on screen (`finished-by-end.json`), and says which
+  chats whose turn ended, with a question or without, stay in Recent chats.
   `src/domain/activity.rs`: the words for what a chat is doing, and `doing`, the
   pure function that computes it from what is seen (`Seen`). `src/app/idle.rs` ends
   idle harnesses; `src/app/screen.rs` reads whether their input is empty.
-- `src/ui/sidebar.rs`: the pure model (order, marks). `sidebar/input.rs`:
-  events to an `Action`; `sidebar/draw.rs`: the rendering (indent of at most 3
-  steps, then `↳N`); `sidebar/run.rs`: the loop, which also starts what is due
+- `src/ui/sidebar.rs`: the pure model (cursor, folds, marks).
+  `sidebar/tree.rs`: the two sections as trees (order, headings and their
+  counts, branches, folds), on the parent/child tree it shares with
+  `src/ui/map.rs` (`kin`). `sidebar/input.rs`: events to an `Action`;
+  `sidebar/draw.rs`: the rendering; `sidebar/work.rs`: what waits for a
+  harness to end, on threads; `sidebar/run.rs`: the loop, which also starts what is due
   (splits, shifts, handoffs, builds, relays) and ends what is idle.
 - `src/domain/nitty.rs`: a nitty, `NittyId`, `SessionId`, the names of its
   files, and `Lifecycle` (`Proposed`, `Open`, `Closed`): each state holds only
@@ -1430,10 +1554,21 @@ rename.
   both harnesses: Claude through `relay::before_tool`, pi through
   `n8s read-guard` on `tool_call`. Starting sizes, not a measurement:
   200 lines, 16,000 bytes.
-- `src/app/fallback.rs`: the switch to the fallback harness at claude's limit
-  (Harness and LLM): what to ask, the answers kept, the chats to move, their
-  seed. `src/domain/limit.rs`: `UsageLimit`, the 5-hour or weekly limit, and
-  `Hit`, a turn that failed on one. Tested by `tests/fallback.rs`.
+- `src/app/fallback.rs`: the switch to the other harness at a usage limit, in
+  both directions (Harness and LLM): what to ask, the answers kept, the chats
+  to move, their seed. `src/domain/limit.rs`: `UsageLimit` (5-hour, weekly, or
+  pi's, read from its error text), and `Hit`, a turn that failed on one.
+  Tested by `tests/fallback.rs`, `tests/switch_login.rs` and
+  `tests/switch_to_claude.rs`.
+- `src/app/login.rs`: the login of a harness: installed, ready, pi's providers,
+  and its own login or logout in a popup: `open` for any caller, `asked` for
+  `/login` and `/logout`. `src/ui/login_popup.rs`: the popup's terminal part
+  (the hidden `n8s login`).
+- `src/domain/slash.rs`: the slash commands n8s does itself (`Own`), and the
+  filter of the list. `src/harness/commands.rs`: what each harness said it has,
+  in `.nanonities/commands-<harness>.json`, written by `drive.rs`.
+  `src/ui/slash.rs`: the list over the input, its state and drawing. Tested by
+  `tests/slash.rs`.
 - `src/app/monitor.rs`: the live line of a chat at work: `Sampler`, the CPU and
   disk of the processes below a harness (`/proc`), the wording. Only the
   sidebar samples, every 250 ms while a chat works, else each second; it
@@ -1517,8 +1652,8 @@ Decided (2026-12-21; built in M1, revised for M2):
 6. `n8s close` collects the return and closes (Closing point 10); while a
    turn runs it does nothing, unless `--now` is given, which stands for x
    pressed twice. A return the session wrote is kept.
-7. The process is ended with `tmux kill-pane` (SIGHUP); the
-   rule that replaces it, not built yet, is in open point 7.
+7. The harness is ended by the rule in open point 7, then its pane with
+   `tmux kill-pane`; a pane without a harness gets `kill-pane` alone.
 8. `--harness` that differs from a started nitty's harness is refused
    (open point 15, now decided).
 9. n8s runs its own tmux server, `tmux -L n8s`, one for all projects;
@@ -1545,8 +1680,11 @@ are in the plan, points 23 to 26.
 Decided (2026-12-25, nitty 172; it replaces nitty 167's single fresh
 commit): the git history of `main` goes public, with every tracked file,
 `HISTORY.md` included. Before the first push, after step 17: a full read
-for anything private, and the commit address rewritten to GitHub's
-noreply one (plan, point 22). The `w-*` branches stay local.
+for anything private. The `w-*` branches stay local.
+Decided (2026-12-26, nitty 260; it replaces the address rewrite of nitty
+172 and of the plan's point 22): the commits are not rewritten; the
+maintainer's email address and the name `humanetes-com` may stay
+visible in them.
 
 ## Open points
 
@@ -1566,10 +1704,16 @@ Project points (20, 21) are in `nanonities/kinds/talk.md`.
    its place, esc returns to the lists as they were. All words must
    match, ignoring case; titles before seeds before returns, then newest
    first. Closed chats and proposals are found too.
-   Decided (2026-12-25, nitty 170; not built yet, after the refactoring):
-   it also searches transcripts, only the user's prompts and the replies,
-   not tool output. These hits rank last, and that search runs on Enter,
-   not on each key. A plain scan, no index until it feels slow.
+   Decided (2026-12-25, nitty 170), built (2026-12-26, nitty 255): it
+   also searches transcripts, only the user's prompts and the replies,
+   not tool output. These hits (`said`) rank last. A plain scan, no index
+   until it feels slow. `n8s search` always reads them. In the sidebar
+   typing never does: the row "search the conversations" stands above the
+   hits, one Up from the first, and Enter or a click on it reads them.
+   With no hit it is the chosen one, so Enter goes there at once. After
+   it the first `said` hit is chosen, and Enter shows it; the next letter
+   filters without the conversations again. The row and its place are the
+   agent's choice, not discussed.
 5. **Closing everything and reopening.** Decided (2026-12-25, nitty 170):
    the files in `.nanonities/` are the only truth and the UI is a view of
    them; quitting the UI closes no nitty; one tmux session per project,
@@ -1577,7 +1721,7 @@ Project points (20, 21) are in `nanonities/kinds/talk.md`.
    writes. One mark, `◌`, means "no live process", whatever the cause;
    there are no "interrupted" and "asleep" states.
 6. **Idle processes.** Built (nitty 58, `src/app/idle.rs`):
-   the sidebar ends (SIGTERM) the harness of a chat idle for `[idle]
+   the sidebar ends (open point 7) the harness of a chat idle for `[idle]
    after` minutes (60), and over `[idle] cap` live processes (12) the
    longest idle first, once quiet for `[idle] quiet` minutes (5); 0
    turns `after` or `cap` off. Proposed starting values; an idle claude
@@ -1592,8 +1736,11 @@ Project points (20, 21) are in `nanonities/kinds/talk.md`.
 7. **What "close" means.** Settled: see Closing. Decided (2026-12-25,
    nitty 170): the current instructions are the final wording. One rule ends the process of every
    harness: SIGTERM, up to 5 seconds of waiting, then SIGKILL; an adapter
-   changes it only if its harness needs it (not built yet, after the
-   refactoring). Decided
+   changes it only if its harness needs it. Built (nitty 256,
+   `src/harness/end.rs`; no adapter changes it yet): for a
+   close, an idle chat, the switch of screen and a driven chat. The sidebar
+   closes, switches and starts builds on threads. Not on a thread: turning
+   `headless` off, which waits once for all idle driven chats. Decided
    (2026-12-22): a return and a budget handoff are different. A return
    holds decisions, files, and what is left. The budget
    prompt asks for a handoff: files changed, what failed, what to do
@@ -1622,7 +1769,8 @@ Project points (20, 21) are in `nanonities/kinds/talk.md`.
     panes and keeps processes alive, and a full terminal emulator is much
     work for little gain. Reconsidered only if tmux blocks something
     concrete, such as Windows support.
-12. **The Activity view.** Decided (2026-12-25, nitty 170): no separate view.
+12. **The Activity view.** (Reopened by point 25.) Decided (2026-12-25,
+    nitty 170): no separate view.
     Recent chats shows the marks and what each chat waits for, and the bar
     counts the waiting ones. If something is missing, add one key that
     jumps to the next chat waiting for the user.
@@ -1658,7 +1806,7 @@ Project points (20, 21) are in `nanonities/kinds/talk.md`.
     - a chat that builds gets a worktree, a talk does not. This is a rule
       in each project's `task.md`, not something n8s does. Each worktree
       keeps its own `target/`: a slower first build, but no waiting on
-      cargo's lock;
+      cargo's lock. It is removed after its merge (nitty 253, `task.md`);
     - nanonities does not own locks by default: a project with shared
       infrastructure locks in its own scripts;
     - built (nitty 58, `src/app/lock.rs`): `n8s lock <name> -- <command>`
@@ -1671,6 +1819,23 @@ Project points (20, 21) are in `nanonities/kinds/talk.md`.
       that needs it says so in its own `AGENTS.md` or scripts. Taking a
       lock inside itself waits forever;
     - hooks enforce no lock.
+
+### Splitting work and seeing it (open brainstorm)
+
+Opened by the maintainer on 2026-12-26 (nitty 248), who is not satisfied
+with how these three work today. Nothing here is decided yet: what is
+built stays as it is until the brainstorm settles it.
+
+23. **How siblings are created.** Today: Subject shift, "The tree", b).
+    To rediscuss: when a line becomes a child, a sibling or a top-level
+    chat.
+24. **How work is split and managed over several conversations.** Today:
+    Closing point 13, one session per independent `## Next`. To
+    rediscuss: how one request becomes several chats, and how they are
+    followed until all of it is done.
+25. **An overview of the running jobs.** A good one is needed. The
+    maintainer's idea, not settled: several lines at the bottom that show
+    what is running. It reopens open point 12 (no separate Activity view).
 
 ### Extensions
 

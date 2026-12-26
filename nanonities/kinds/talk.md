@@ -160,9 +160,10 @@ Numbers are kept stable; a settled point says where it went.
 ### Fundamental
 
 1. **How isolated nitties evolve together.** Settled: see Shared
-   knowledge, and for size (2026-12-25, nitty 170; the hint is not built
-   yet, after the refactoring): soft limits of 8 KB for the root
+   knowledge, and for size (2026-12-25, nitty 170; the hint is built in
+   nitty 257): soft limits of 8 KB for the root
    `AGENTS.md` and 40 KB for a topic's file. Above them n8s shows a hint,
+   a grey line above the sidebar's foot (`n8s/AGENTS.md: 106 of 40 KB`),
    and the user starts an ordinary chat that moves history to
    `HISTORY.md` and shows the diff. No automatic shrinker: it could
    silently lose a decision. No promoter (Shared knowledge point 5).

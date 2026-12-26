@@ -30,6 +30,11 @@ the network marks and the memory figures need Linux.
   changed, what is open. A new chat can continue from it.
 - **Topics.** Similar chats are grouped by themselves. A topic can be shared
   through git, with an `AGENTS.md` for its decisions.
+- **Talk, then build.** A chat is a talk or a task. When a talk has settled
+  something to build, n8s starts the build in a reply under it, with only the
+  task as its context; independent parts are built side by side.
+- **Usage limits.** When one harness reaches its usage limit, n8s asks whether to
+  go on with the other one (only with `headless = true`, see below).
 
 ## Install
 
@@ -54,6 +59,14 @@ n8s
 The first run creates `.nanonities/`, which holds the chats of this project and
 which git ignores. Write your first line; it becomes the first chat.
 
+A chat is shown in one of two ways:
+
+- **The harness's own screen**, the default. The keys you type go to the harness;
+  n8s takes only `Alt+s`, which changes pane, and `Alt+Shift` with an arrow, `n`,
+  `x`, `c`, `s` (stay) or `r` (back to n8s's timeline, with `headless`).
+- **n8s's own input and timeline**, with `headless = true` in the
+  [configuration](#configure). All the keys below work there.
+
 | Key | |
 | --- | --- |
 | `Tab` | the other pane: the chats on the left, the input on the right |
@@ -68,9 +81,13 @@ which git ignores. Write your first line; it becomes the first chat.
 | `?` | on the left or in an empty input: a menu of everything, with its keys |
 
 Everything is in the `?` menu, so a key that your terminal takes for itself
-costs nothing. On a harness's own screen the keys above go to the harness; there
-`Alt+s` changes pane, and `Alt+Shift` with an arrow, `n`, `x`, `c`, `s` (stay) or
-`r` (back to n8s's timeline) works.
+costs nothing.
+
+With `headless = true`, n8s also asks for the harness's permissions: `Alt+y` is
+yes, `Alt+n` no, `Alt+g` yes to this kind of command from now on. `n8s approvals`
+lists the kinds you allowed and removes them. And a line that starts with `/` is
+a command: `/login`, `/logout`, `/model`, `/compact`, `/clear`, `/close`, `/help`
+and `/feedback`.
 
 The bar at the bottom shows the keys useful at the moment. The same actions
 exist as commands, for scripts: see `n8s --help`.
@@ -82,7 +99,8 @@ Your own settings are in `~/.config/nanonities/config.toml`, a project's in
 
 ```toml
 harness = "claude"   # or "pi", the default
-headless = true      # n8s's own input and timeline, not the harness's screen
+headless = true      # n8s's own input and timeline, not the harness's screen;
+                     # false is the default
 switch_at_limit = true  # at a usage limit, ask to go on on the other harness;
                      # alt+q ("never ask") sets it to false
 
@@ -109,9 +127,19 @@ The names for `[keys]` and `[screen_keys]` are in
 
 The other settings are described in [`src/domain/config.rs`](src/domain/config.rs).
 
+## Privacy
+
+- The model that compares your lines runs on your machine. What you write to a
+  chat goes to the harness, and from there to the provider you use with it.
+- The chats of a project stay in its `.nanonities/` folder, which git ignores,
+  and in the harness's own transcripts. A topic is in git only if you share it.
+- n8s can send a suggestion about n8s itself as a GitHub issue. This is off by
+  default, and each issue is shown to you in full and needs its own yes.
+
 ## Contribute
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), and [ARCHITECTURE.md](ARCHITECTURE.md)
+for how the code is arranged.
 
 ## License
 
