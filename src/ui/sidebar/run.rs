@@ -392,8 +392,14 @@ impl<'a> Pane<'a> {
 
     fn start_builds(&mut self) {
         for id in closing::builds_ready(&self.ctx.store).unwrap_or_default() {
-            self.came_of(match closing::start_build(self.ctx, id) {
-                Ok(child) => format!("{id} closed; {child} builds it."),
+            self.came_of(match closing::start_builds(self.ctx, id) {
+                Ok(all) => match &all[..] {
+                    [child] => format!("{id} closed; {child} builds it."),
+                    _ => {
+                        let all: Vec<String> = all.iter().map(ToString::to_string).collect();
+                        format!("{id} closed; {} build it.", all.join(", "))
+                    }
+                },
                 Err(e) => format!("{id}: the build did not start: {e:#}"),
             });
         }
