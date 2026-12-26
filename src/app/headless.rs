@@ -18,14 +18,17 @@ use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::harness::drive::{self, INBOX, LIVE, Live, Request, driven};
 use crate::harness::driver;
+use crate::harness::end::GRACE;
 use crate::harness::thread;
 use crate::store::held;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::time::{Duration, Instant};
 
-/// How long a process may take to start or to end.
+/// How long a process may take to start.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(5);
+/// How long a driver may take to end: its harness has [`GRACE`] of it.
+const ENDING: Duration = GRACE.saturating_add(Duration::from_secs(3));
 /// While a turn runs, asked again within this, a close cuts it.
 pub const CONFIRM: Duration = Duration::from_secs(3);
 
@@ -50,10 +53,10 @@ pub fn drives(ctx: &Ctx, n: &Nitty, cli: &Layer) -> Result<bool> {
     Ok(drive::driver(ctx.settings(n, cli.clone())?.harness).is_some())
 }
 
-pub(crate) fn wait(what: &str, mut ok: impl FnMut() -> Result<bool>) -> Result<()> {
+pub(crate) fn wait(what: &str, patience: Duration, mut ok: impl FnMut() -> Result<bool>) -> Result<()> {
     let started = Instant::now();
     while !ok()? {
-        if started.elapsed() > PATIENCE {
+        if started.elapsed() > patience {
             bail!("{what} takes too long; try again");
         }
         std::thread::sleep(Duration::from_millis(20));
@@ -140,7 +143,7 @@ pub fn open(ctx: &Ctx, id: NittyId, cli: Layer, message: Option<&str>) -> Result
     }
     // Held by the lock, not by the pane: a harness that ends at once has
     // left its reason in the chat's folder.
-    wait("starting the session", || {
+    wait("starting the session", PATIENCE, || {
         Ok(pane.is_empty() || driven(&n) || ctx.tmux.pane_of(id)?.is_none())
     })?;
     Ok((opened, pane))
@@ -169,11 +172,16 @@ pub fn send(ctx: &Ctx, id: NittyId, text: &str) -> Result<()> {
 pub fn stop(ctx: &Ctx, n: &Nitty) -> Result<()> {
     if driven(n) {
         drive::request(&n.dir, &Request::Stop)?;
-        wait("ending the session", || {
-            Ok(!driven(n) && ctx.tmux.pane_of(n.id)?.is_none())
-        })?;
+        ended(ctx, n)?;
     }
     Ok(())
+}
+
+/// Waits until a driver told to stop is gone.
+fn ended(ctx: &Ctx, n: &Nitty) -> Result<()> {
+    wait("ending the session", ENDING, || {
+        Ok(!driven(n) && ctx.tmux.pane_of(n.id)?.is_none())
+    })
 }
 
 /// The chat closes: its process ends, and what was not sent is dropped.
@@ -218,10 +226,14 @@ pub fn arrange(ctx: &Ctx, ws: Workspace, on: bool) -> Result<Workspace> {
             ctx.tmux.show(&blank, true)?;
         }
         ctx.tmux.kill(&old.id)?;
-        for n in ctx.store.all()? {
-            if n.file(WAITING).exists() && driven(&n) {
-                stop(ctx, &n)?;
-            }
+        let mut idle = ctx.store.all()?;
+        idle.retain(|n| n.file(WAITING).exists() && driven(n));
+        // All are told before the first is waited for: they end together.
+        for n in &idle {
+            drive::request(&n.dir, &Request::Stop)?;
+        }
+        for n in &idle {
+            ended(ctx, n)?;
         }
     } else {
         return Ok(ws);
