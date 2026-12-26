@@ -1611,3 +1611,19 @@ fn a_new_chat_says_that_it_starts_on_the_fallback() {
     h.set_target(Target::New { other: true });
     assert_eq!(h.title((Harness::Pi, Harness::Claude)), " → new chat · claude ");
 }
+
+#[test]
+fn the_cursor_is_the_terminals_and_adds_no_column() {
+    let (mut h, _dir) = home(Live::default());
+    h.editor.insert("a 日本 word");
+    for _ in 0..2 {
+        h.key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), Instant::now());
+    }
+    let mut term = Terminal::new(TestBackend::new(70, 24)).unwrap();
+    term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
+    let at = term.get_cursor_position().unwrap();
+    let b = term.backend().buffer();
+    let row: String = (0..70).map(|x| b[(x, at.y)].symbol()).collect();
+    assert!(row.contains("> a 日 本  word "), "{row}");
+    assert_eq!(b[(at.x, at.y)].symbol(), "r");
+}

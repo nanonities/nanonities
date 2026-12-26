@@ -147,7 +147,12 @@ fn chats_run_headless_under_one_input() {
             .any(|l| l.contains("First subject") && l.contains('!'))
     });
     t.keys(&home, &["y"]).unwrap();
-    sees(&env, "> y▏");
+    sees(&env, "> y");
+    // tmux passes ctrl+k on, and with text it cuts instead of finding.
+    t.keys(&home, &["C-a", "C-k"]).unwrap();
+    wait_for("the line cut", || !screen(&env).contains("> y"));
+    t.keys(&home, &["C-y"]).unwrap();
+    sees(&env, "> y");
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert!(
         screen(&env).contains("! 1 wants to run a command. Allow it?"),

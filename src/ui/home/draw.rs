@@ -22,6 +22,7 @@ use crate::domain::shift::WAIT;
 use crate::domain::text::{columns, visible, whole, wide, wrap};
 use crate::harness::driver::{self, Answer, Ask};
 use crate::ui::band;
+use crate::ui::compose;
 use crate::ui::timeline::{CLOSE, CLOSE_WIDTH};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -500,7 +501,7 @@ impl Home {
         let width = usize::from(area.width);
         let asked = self.ask_lines(width);
         self.typed = width.saturating_sub(6);
-        let (typed, row) = self.editor.lines(self.typed);
+        let (typed, place) = self.editor.lines(self.typed);
         let most = (area.height / 3).max(3);
         let height = u16::try_from(typed.len() + 2).unwrap_or(most).min(most);
         let millis = SystemTime::now()
@@ -565,10 +566,11 @@ impl Home {
         f.render_widget(Paragraph::new(lines), ask);
 
         let room = usize::from(height.saturating_sub(2));
+        let skip = (place.0 + 1).saturating_sub(room);
         let body: Vec<Line> = typed
             .into_iter()
             .enumerate()
-            .skip((row + 1).saturating_sub(room))
+            .skip(skip)
             .take(room)
             .map(|(i, l)| Line::from(format!(" {} {l}", if i == 0 { ">" } else { " " })))
             .collect();
@@ -594,6 +596,12 @@ impl Home {
             block = block.title_top(Line::from(CLOSE).right_aligned());
         }
         f.render_widget(Paragraph::new(body).block(block), input);
+        // Under the menu, keys are the menu's.
+        if self.menu.is_none()
+            && let Some(at) = compose::cursor(input, skip, place)
+        {
+            f.set_cursor_position(at);
+        }
 
         let below = match (self.list, &self.full) {
             _ if self.menu.is_some() => 0,
