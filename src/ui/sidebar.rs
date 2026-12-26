@@ -47,7 +47,7 @@ const STOP: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Spot {
     Chat(NittyId),
-    /// The closed branches of this heading.
+    /// The branches of this heading that are over.
     Fold(NittyId),
 }
 

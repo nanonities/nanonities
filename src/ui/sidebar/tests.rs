@@ -260,6 +260,7 @@ fn body(app: &mut App, rows: &[Item]) -> Vec<String> {
 fn a_split_is_a_heading_with_branches_at_most_two_levels_deep() {
     let mut rows = forest();
     rows[6].question = Some("ctrl+r?".into());
+    rows.iter_mut().for_each(|r| r.kept = Some(1));
     rows[8].waiting = false;
     let mut app = App {
         cursor: Some(NittyId(1)),
@@ -297,14 +298,41 @@ fn a_tree_moves_as_one() {
     (rows[10].waiting, rows[10].since, rows[10].kept) = (true, 90, Some(90));
     let tree = [1, 6, 5, 7, 8, 9, 10, 2, 4];
     assert_eq!(split(&rows), [vec![11], tree.to_vec()]);
-    // One due there takes all of it, and its latest message its place.
+    // One due there takes all of it, the others folded, and its latest message
+    // its place.
     rows[6].kept = Some(7);
+    let tree = [1, 5, 7, 8, 9, 10, 2, 6, 4];
     assert_eq!(split(&rows)[0], [&[11], &tree[..]].concat());
     rows[5].since = 100;
     assert_eq!(split(&rows)[0], [&tree[..], &[11]].concat());
     // One at work puts it on top, though it wrote before.
     (rows[5].since, rows[6].waiting) = (6, false);
     assert_eq!(split(&rows)[0], [&tree[..], &[11]].concat());
+}
+
+#[test]
+fn in_recent_chats_a_branch_that_is_due_below_folds() {
+    // Only 9 is due: 6 and 7 fold with the closed 2 and 4, 10 beside it.
+    let mut rows = forest();
+    rows[8].kept = Some(9);
+    let tree = "›t1| │ 6 of 6 done| ├─ t5| │  │ 3 of 3 done| │  ├─ t8| │  │  │ 2 of 2 done\
+                | │  ├─ ✓ t9| │  ├─ ‹ 1 closed| │  └─ ‹ 1 closed| └─ ‹ 3 closed";
+    let mut app = App {
+        cursor: Some(NittyId(1)),
+        ..App::default()
+    };
+    assert_eq!(body(&mut app, &rows).join("|"), tree);
+    // The cursor's chat opens its fold.
+    app.cursor = Some(NittyId(6));
+    assert!(body(&mut app, &rows).iter().any(|l| l.starts_with("›├─ ✓ t6")));
+    // Written in again, it is out of it.
+    rows[5].waiting = false;
+    app.cursor = Some(NittyId(1));
+    assert!(body(&mut app, &rows).iter().any(|l| l.starts_with(" ├─ ● t6")));
+    // In Closed chats the finished ones stay in sight: only closed ones fold.
+    (rows[5].waiting, rows[8].kept) = (true, None);
+    let s = body(&mut app, &rows);
+    assert!(s.contains(&" ├─ ✓ t6".to_string()) && s.contains(&" └─ ‹ 2 closed".to_string()));
 }
 
 #[test]

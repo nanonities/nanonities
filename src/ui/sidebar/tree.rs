@@ -2,7 +2,7 @@
 //! where a chat splits, it has an entry of its own, the heading, with its
 //! branches indented under it. A tree is in one section and has one place
 //! there: it stays in "Recent chats" while any of its conversations is due
-//! there.
+//! there. The branches that are due below by themselves are folded meanwhile.
 //!
 //! The end of a conversation can have one chat under it, when the user wrote
 //! in it again: these are two entries, one after the other, not indented.
@@ -77,7 +77,8 @@ impl Entry {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) enum What {
     Chat(Entry),
-    /// The closed branches of a heading, and how many conversations they are.
+    /// The branches of a heading that are over, and how many conversations they
+    /// are: the closed ones, and in "Recent chats" all with nothing due there.
     Fold {
         of: NittyId,
         count: usize,
@@ -114,6 +115,8 @@ struct Trees<'a> {
     seats: BTreeMap<NittyId, Vec<usize>>,
     /// By row: its entry's id.
     seat: Vec<NittyId>,
+    /// By row: whether its conversation is due in "Recent chats".
+    due: Vec<bool>,
 }
 
 /// A branch as laid out: its stops with their level, and its conversations.
@@ -122,6 +125,8 @@ struct Branch {
     stops: Vec<(usize, What)>,
     counts: Counts,
     closed: bool,
+    /// It goes in its heading's fold.
+    folded: bool,
     /// The rows of its entries, those in a fold too.
     rows: Vec<usize>,
 }
@@ -136,6 +141,7 @@ impl<'a> Trees<'a> {
             kids,
             seats: BTreeMap::new(),
             seat: Vec::new(),
+            due: rows.iter().map(|r| speaks(rows, r).current()).collect(),
         };
         out.seat = rows.iter().map(|r| out.seat_of(r)).collect();
         for (k, seat) in out.seat.iter().enumerate() {
@@ -162,12 +168,13 @@ impl<'a> Trees<'a> {
     }
 
     /// The branch that starts with chat `id`, at a level. An entry already
-    /// laid out is not in it.
-    fn branch(&self, id: NittyId, level: usize, met: &mut BTreeSet<NittyId>) -> Branch {
+    /// laid out is not in it. `recent`: its tree is in "Recent chats".
+    fn branch(&self, id: NittyId, level: usize, recent: bool, met: &mut BTreeSet<NittyId>) -> Branch {
         let seat = self.seat[self.at[&id]];
         if !met.insert(seat) {
             return Branch {
                 closed: true,
+                folded: true,
                 ..Branch::default()
             };
         }
@@ -186,25 +193,26 @@ impl<'a> Trees<'a> {
             under: None,
         };
         let below = if splits { (level + 1).min(DEEPEST) } else { level };
-        let (closed, live): (Vec<Branch>, Vec<Branch>) = self
+        let (folded, live): (Vec<Branch>, Vec<Branch>) = self
             .under(seat)
             .iter()
-            .map(|c| self.branch(*c, below, met))
-            .partition(|b| splits && b.closed);
+            .map(|c| self.branch(*c, below, recent, met))
+            .partition(|b| splits && b.folded);
         let mut counts = Counts::default();
         let mut out = Branch::default();
         out.rows.push(k);
-        for b in live.iter().chain(&closed) {
+        for b in live.iter().chain(&folded) {
             counts.all += b.counts.all;
             counts.done += b.counts.done;
             counts.asks += b.counts.asks;
             out.rows.extend(&b.rows);
         }
-        let all_closed = entry.closed && live.iter().all(|b| b.closed);
+        let all_closed = entry.closed && live.iter().chain(&folded).all(|b| b.closed);
         entry.closed = if splits { all_closed } else { entry.closed };
         entry.under = splits.then_some(counts);
         let own = entry.counts(self.rows);
         out.closed = all_closed;
+        out.folded = all_closed || (recent && !out.rows.iter().any(|k| self.due[*k]));
         out.counts = Counts {
             all: counts.all + own.all,
             done: counts.done + own.done,
@@ -212,11 +220,11 @@ impl<'a> Trees<'a> {
         };
         out.stops.push((level, What::Chat(entry)));
         out.stops.extend(live.into_iter().flat_map(|b| b.stops));
-        let count = closed.iter().map(|b| b.counts.all).sum();
+        let count = folded.iter().map(|b| b.counts.all).sum();
         if count > 0 {
             let holds = |id: &NittyId| {
                 let seat = self.at.get(id).map(|k| self.seat[*k]);
-                closed
+                folded
                     .iter()
                     .any(|b| b.rows.iter().any(|k| Some(self.seat[*k]) == seat))
             };
@@ -226,7 +234,7 @@ impl<'a> Trees<'a> {
             };
             out.stops.push((below, What::Fold { of: seat, count, open }));
             if open {
-                out.stops.extend(closed.into_iter().flat_map(|b| b.stops));
+                out.stops.extend(folded.into_iter().flat_map(|b| b.stops));
             }
         }
         out
@@ -241,10 +249,12 @@ pub(super) fn sections(rows: &[Item], folds: Folds) -> [Vec<Vec<Stop>>; 2] {
     let mut met = BTreeSet::new();
     let mut out = [Vec::new(), Vec::new()];
     for root in roots {
-        let tree = trees.branch(root, 0, &mut met);
+        // What is folded depends on the section, which all its chats decide.
+        let recent = trees.branch(root, 0, true, &mut met.clone());
+        let section = usize::from(!recent.rows.iter().any(|k| trees.due[*k]));
+        let tree = trees.branch(root, 0, section == 0, &mut met);
         let Some(first) = tree.rows.first() else { continue };
         let spoken = || tree.rows.iter().map(|k| speaks(rows, &rows[*k]));
-        let section = usize::from(!spoken().any(Item::current));
         let latest = tree
             .rows
             .iter()
