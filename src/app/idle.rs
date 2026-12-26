@@ -4,8 +4,8 @@
 //! the last screen, and writing there resumes the session. Whatever is
 //! unclear keeps the process.
 //!
-//! The harness gets a SIGTERM, on which claude and pi restore the terminal
-//! and exit. One that ignores it is left alone.
+//! The harness ends by the rule of every harness (`harness/end.rs`): claude
+//! and pi restore the terminal and exit on its SIGTERM.
 
 use crate::app::ctx::Ctx;
 use crate::app::rows::Item;
@@ -16,6 +16,7 @@ use crate::domain::config::IdleLimits;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{State, WAITING};
 use crate::harness::drive::{self, Live, Request, driven};
+use crate::harness::end::end;
 use crate::store::held;
 use anyhow::Result;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,8 +94,9 @@ impl Idle {
                     // Its driver ends it, as when the chat closes.
                     drive::request(&n.dir, &Request::Stop).is_ok()
                 } else {
-                    // SAFETY: a signal to a child of this chat's own pane.
-                    unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) == 0 }
+                    // It waits: not on the thread that draws.
+                    std::thread::spawn(move || end(pid));
+                    true
                 };
                 if asked {
                     self.asked.insert(pid);

@@ -3,6 +3,7 @@
 use super::draw::draw;
 use super::input::Action;
 use super::perform::{ids_of, perform, place, select_main, stay_key};
+use super::work::Work;
 use super::{App, Place, foot};
 use crate::app::closing;
 use crate::app::ctx::Ctx;
@@ -108,6 +109,7 @@ struct Pane<'a> {
     finished: Option<Finished>,
     memory: Memory,
     idle: Idle,
+    work: Work,
     sampler: Sampler,
     watched: Vec<Watched>,
     /// What `publish` sent last.
@@ -139,6 +141,7 @@ impl<'a> Pane<'a> {
             finished: None,
             memory: Memory::default(),
             idle: Idle::default(),
+            work: Work::default(),
             sampler: Sampler::start(),
             watched: Vec::new(),
             sent: Default::default(),
@@ -154,6 +157,9 @@ impl<'a> Pane<'a> {
         loop {
             self.shortcuts();
             self.start_over();
+            if self.work.tell(self.ctx, &mut self.app, &self.rows) {
+                self.loaded = None;
+            }
             if self.loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
                 self.reread();
             }
@@ -306,7 +312,7 @@ impl<'a> Pane<'a> {
             self.report(right);
             self.start_due();
         } else {
-            if let Err(e) = perform(self.ctx, &mut self.app, action, &self.rows) {
+            if let Err(e) = perform(self.ctx, &mut self.app, &mut self.work, action, &self.rows, right) {
                 self.app.status = format!("{e:#}");
             }
             if give_back {
@@ -394,16 +400,7 @@ impl<'a> Pane<'a> {
 
     fn start_builds(&mut self) {
         for id in closing::builds_ready(&self.ctx.store).unwrap_or_default() {
-            self.came_of(match closing::start_builds(self.ctx, id) {
-                Ok(all) => match &all[..] {
-                    [child] => format!("{id} closed; {child} builds it."),
-                    _ => {
-                        let all: Vec<String> = all.iter().map(ToString::to_string).collect();
-                        format!("{id} closed; {} build it.", all.join(", "))
-                    }
-                },
-                Err(e) => format!("{id}: the build did not start: {e:#}"),
-            });
+            self.work.build(self.ctx, id);
         }
     }
 

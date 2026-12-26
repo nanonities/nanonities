@@ -7,6 +7,7 @@ pub mod drive;
 pub mod drive_claude;
 pub mod drive_pi;
 pub mod driver;
+pub mod end;
 pub mod hooks;
 pub mod thread;
 pub mod usage;

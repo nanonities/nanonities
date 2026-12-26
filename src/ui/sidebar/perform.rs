@@ -1,19 +1,18 @@
 //! Does what the input asked for.
 
 use super::input::Action;
+use super::work::{Toggle, Work};
 use super::{App, Place, went};
 use crate::app::create;
 use crate::app::ctx::Ctx;
-use crate::app::home_pane::{self, Report};
+use crate::app::home_pane;
 use crate::app::rows::Item;
 use crate::app::run;
-use crate::app::submit;
 use crate::app::target;
 use crate::domain::keys::{Keys, Verb};
 use crate::domain::nitty::NittyId;
 use crate::store::topics::{Id, Topics};
 use anyhow::Result;
-use std::time::Instant;
 
 pub(super) fn ids_of(ids: &[NittyId]) -> String {
     ids.iter().map(NittyId::to_string).collect::<Vec<_>>().join(", ")
@@ -66,8 +65,16 @@ pub(super) fn stay_key(keys: &Keys) -> String {
     keys.on_screen("stay").unwrap_or_else(|| keys.label(Verb::Stay))
 }
 
-/// Does what a key asked for.
-pub(super) fn perform(ctx: &Ctx, app: &mut App, action: Action, rows: &[Item]) -> Result<()> {
+/// Does what a key asked for, at once or on a thread of `work`.
+/// `right`: asked from the right side.
+pub(super) fn perform(
+    ctx: &Ctx,
+    app: &mut App,
+    work: &mut Work,
+    action: Action,
+    rows: &[Item],
+    right: bool,
+) -> Result<()> {
     match action {
         Action::None => {}
         // First the time: the timeline reads it once it sees the choice. The
@@ -174,15 +181,8 @@ pub(super) fn perform(ctx: &Ctx, app: &mut App, action: Action, rows: &[Item]) -
         Action::Search(text) => app.start_search(ctx.store.docs()?, &text, rows),
         Action::SearchSaid => app.found_said(&crate::app::conversation::docs_with_said(&ctx.store)?),
         Action::Close(id) => {
-            let report = submit::ask_close(ctx, id);
-            let flow = |id| rows.iter().find(|r| r.id == id).map(|r| r.flow);
-            if matches!(report, Report::Closed(_))
-                && let Some((Place::Chat(from), _)) = app.origin
-                && flow(from) == flow(id)
-            {
-                app.origin = None;
-            }
-            app.status = report.says();
+            app.status.clear();
+            work.close(ctx, id);
         }
         Action::Continue(id) => {
             let n = create::continue_from(&ctx.store, id, None)?;
@@ -190,26 +190,14 @@ pub(super) fn perform(ctx: &Ctx, app: &mut App, action: Action, rows: &[Item]) -
             run::show(ctx, n.id, true)?;
         }
         Action::Screen { id, now } => {
-            use crate::app::submit::Toggled;
             // One that a filter found is not shown yet.
             if let Some(id) = id
                 && place(ctx)? != Some(Place::Chat(id))
             {
                 run::show(ctx, id, false)?;
             }
-            app.status = match crate::app::submit::toggle(ctx, id, now)? {
-                Toggled::Busy => {
-                    app.pending_r = Some(Instant::now());
-                    format!("A turn is running; {} again cuts it.", app.keys.label(Verb::Screen))
-                }
-                Toggled::Off => "`headless` is off: each chat has its own screen.".into(),
-                Toggled::Screen => {
-                    let key = app.keys.on_screen("screen");
-                    let key = key.unwrap_or_else(|| app.keys.label(Verb::Screen));
-                    format!("Its own screen; {key} goes back.")
-                }
-                Toggled::Timeline => String::new(),
-            };
+            app.status.clear();
+            work.toggle(ctx, Toggle { id, now, right });
         }
         Action::Detach => ctx.tmux.detach()?,
         Action::KeepHere(id) => {
