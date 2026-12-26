@@ -1,11 +1,11 @@
 //! `n8s sidebar`: the list on the left of the workspace.
 //!
-//! The conversations (`flow.rs`), the one the user wrote in last on top, each
-//! with its state on a second line: first those that work, ask or did not
-//! start, then what finished, then the stopped and closed ones. Activity
-//! moves nothing: it only changes the mark and the second line. It rereads
-//! the store and tmux every second and holds no state of its own beyond the
-//! cursor, whether it has the keyboard and an input being typed. It also
+//! The conversations (`flow.rs`), as trees drawn downwards (`tree.rs`), in two
+//! sections: what is recent, then the stopped and closed ones. In each, what
+//! works or cannot go on without the user is first, then the latest message.
+//! It rereads the store and tmux every second and holds no state of its own
+//! beyond the cursor, the folds that are open, whether it has the keyboard and
+//! an input being typed. It also
 //! writes which chat is selected, for the other panes. The title bar and the
 //! selected row light up only while this pane has the keyboard: otherwise
 //! moving here changes nothing visible.
@@ -21,11 +21,13 @@ mod perform;
 mod run;
 #[cfg(test)]
 mod tests;
+mod tree;
 
 pub use self::run::run;
 
+use self::tree::{Folds, Stop, What};
 use crate::app::monitor::Reading;
-use crate::app::rows::{Item, heads, speaks};
+use crate::app::rows::Item;
 use crate::domain::keys::Keys;
 use crate::domain::nitty::NittyId;
 use crate::domain::search::{self, Doc, Field, Hit};
@@ -41,22 +43,17 @@ const EXCERPT: usize = 21;
 /// A chat shown this long, with the keyboard, is one the user stopped at.
 const STOP: Duration = Duration::from_secs(1);
 
-/// The rows of "Recent chats" and of "Closed chats", the newest line on top;
-/// what finished and stays (`finished.rs`) ends the first, the last to finish
-/// at the bottom. The state a row shows decides its section (`Item::current`).
-fn sections(rows: &[Item]) -> [Vec<usize>; 2] {
-    let (mut live, done): (Vec<usize>, _) = heads(rows).into_iter().partition(|k| speaks(rows, &rows[*k]).current());
-    // Stable: what did not finish keeps its order, before the rest.
-    live.sort_by_key(|k| {
-        let s = speaks(rows, &rows[*k]);
-        s.finished().then_some((s.kept, s.id))
-    });
-    [live, done]
+/// What a line of the list selects.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Spot {
+    Chat(NittyId),
+    /// The branches of this heading that are over.
+    Fold(NittyId),
 }
 
-/// The rows of both sections in one list, as the cursor walks them.
-pub fn listed(rows: &[Item]) -> Vec<usize> {
-    sections(rows).concat()
+/// Both sections in one list, as the cursor walks them.
+fn stops(rows: &[Item], folds: Folds) -> Vec<Stop> {
+    tree::sections(rows, folds).into_iter().flatten().flatten().collect()
 }
 
 /// The sidebar's foot: averages over every nitty, and cache reads per day.
@@ -118,8 +115,8 @@ struct Search {
     offset: usize,
     /// The lists' own `offset` when it opened.
     lists: usize,
-    /// The conversation shown then: not among the recent ones, which are to go
-    /// to another.
+    /// The chat shown then: its conversation is among the recent ones, which
+    /// are to go to another.
     from: Option<NittyId>,
 }
 
@@ -145,6 +142,10 @@ pub struct App {
     pub input: Option<Input>,
     /// What the input finds, while it is a search.
     search: Search,
+    /// The headings whose closed branches are shown.
+    unfolded: BTreeSet<NittyId>,
+    /// The cursor is on the fold of this heading; `cursor` is where it was.
+    at_fold: Option<NittyId>,
     pending_r: Option<Instant>,
     pub status: String,
     pub keys: Keys,
@@ -170,9 +171,9 @@ pub struct App {
     /// The first row shown, and where the rows start on screen.
     offset: usize,
     list_top: u16,
-    /// The nitty that each line of the list as last drawn selects; none on a
+    /// What each line of the list as last drawn selects; none on a section's
     /// heading or a blank line.
-    lines: Vec<Option<NittyId>>,
+    lines: Vec<Option<Spot>>,
     /// The map is on, and where its button was last drawn.
     pub map: bool,
     button: Rect,
@@ -203,6 +204,8 @@ impl Default for App {
             announced: None,
             input: None,
             search: Search::default(),
+            unfolded: BTreeSet::new(),
+            at_fold: None,
             pending_r: None,
             status: String::new(),
             keys: Keys::default(),
@@ -243,15 +246,40 @@ impl App {
         self.index(rows).map(|i| &rows[i])
     }
 
-    /// The cursor's place in the list: that of its conversation.
-    fn position(&self, rows: &[Item], list: &[usize]) -> Option<usize> {
-        let flow = self.selected(rows)?.flow;
-        list.iter().position(|k| rows[*k].flow == flow)
+    /// The list as it is on screen: a fold that holds the cursor is open.
+    fn sections(&self, rows: &[Item]) -> [Vec<Vec<Stop>>; 2] {
+        let within = self.cursor.filter(|_| self.at_fold.is_none());
+        tree::sections(rows, Folds::Some(&self.unfolded, within))
+    }
+
+    /// The cursor's place in the list: the fold it is on, or the entry that has
+    /// its chat.
+    fn position(&self, rows: &[Item], list: &[Stop]) -> Option<usize> {
+        if let Some(at) = self.at_fold.and_then(|of| list.iter().position(|s| s.folds(of))) {
+            return Some(at);
+        }
+        let id = self.cursor?;
+        list.iter().position(|s| s.entry().is_some_and(|e| e.holds(rows, id)))
+    }
+
+    /// Opens the closed branches of a heading, or folds them; the cursor stays
+    /// on the fold.
+    fn toggle_fold(&mut self, of: NittyId, rows: &[Item]) {
+        let open = self.sections(rows).iter().flatten().flatten().any(|s| {
+            let What::Fold { open, .. } = s.what else { return false };
+            open && s.folds(of)
+        });
+        if open {
+            self.unfolded.remove(&of);
+        } else {
+            self.unfolded.insert(of);
+        }
+        self.at_fold = Some(of);
     }
 
     /// `n8s` started empty.
     pub fn start_empty(&mut self) {
-        (self.cursor, self.offset) = (None, 0);
+        (self.cursor, self.at_fold, self.offset) = (None, None, 0);
         (self.empty, self.fresh) = (true, true);
         (self.input, self.menu, self.origin) = (None, None, None);
         self.status.clear();
@@ -269,6 +297,7 @@ impl App {
         let none = self.empty && self.cursor.is_none();
         if moved || (self.index(rows).is_none() && !none) {
             self.cursor = shown.or_else(|| rows.first().map(|r| r.id));
+            self.at_fold = None;
         }
         self.announce(rows);
     }
@@ -282,6 +311,9 @@ impl App {
         }
         if !on && self.focused && self.searching() {
             self.end_search();
+        }
+        if !on {
+            self.at_fold = None;
         }
         self.focused = on;
     }
@@ -337,10 +369,11 @@ impl App {
             self.offset
         };
         self.input = Some(input);
+        self.at_fold = None;
         self.search = Search {
             docs,
             lists,
-            from: rows.iter().find(|r| r.shown).map(|r| r.flow),
+            from: rows.iter().find(|r| r.shown).map(|r| r.id),
             ..Search::default()
         };
         self.find(rows);
@@ -360,8 +393,12 @@ impl App {
             input.text = input.text.replace('\n', " ");
             self.search.hits = if input.text.trim().is_empty() {
                 let from = self.search.from;
-                let recent = listed(rows).into_iter().map(|k| &rows[k]);
-                recent.filter(|r| Some(r.flow) != from).map(recent_hit).collect()
+                stops(rows, Folds::All)
+                    .iter()
+                    .filter_map(Stop::entry)
+                    .filter(|e| from.is_none_or(|id| !e.holds(rows, id)))
+                    .map(|e| recent_hit(&rows[e.k]))
+                    .collect()
             } else {
                 search::search(&self.search.docs, &input.text, EXCERPT)
             };

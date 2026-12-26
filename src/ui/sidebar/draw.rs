@@ -1,7 +1,8 @@
 //! Draws the state: the two sections or what a search found, the input and the foot.
 
-use super::{App, Kind, sections};
-use crate::app::rows::{Item, speaks};
+use super::tree::{Entry, Stop};
+use super::{App, Kind, Spot, What};
+use crate::app::rows::Item;
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::search::Field;
 use crate::domain::text::{self, truncate};
@@ -161,38 +162,44 @@ const SWITCH: [&str; 2] = ["map ○─ ", "map ─● "];
 enum Slot {
     Heading(&'static str),
     Blank,
-    /// A conversation's place in the list, and which of its two lines.
-    Entry(usize, usize),
+    /// A stop's place in the list, and which of its lines.
+    Stop(usize, usize),
 }
 
 fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
-    let parts = sections(rows);
+    let parts = app.sections(rows);
     let mut slots: Vec<Slot> = Vec::new();
-    let mut before = 0;
-    for (part, heading) in parts.iter().zip(HEADINGS).filter(|(p, _)| !p.is_empty()) {
+    let mut list: Vec<Stop> = Vec::new();
+    for (trees, heading) in parts.into_iter().zip(HEADINGS).filter(|(p, _)| !p.is_empty()) {
         if !slots.is_empty() {
             slots.push(Slot::Blank);
         }
         slots.push(Slot::Heading(heading));
-        for i in before..before + part.len() {
-            slots.extend([Slot::Blank, Slot::Entry(i, 0), Slot::Entry(i, 1)]);
+        for stop in trees.into_iter().flatten() {
+            if stop.rails.is_empty() {
+                slots.push(Slot::Blank);
+            }
+            slots.push(Slot::Stop(list.len(), 0));
+            if two_lines(&stop, rows) {
+                slots.push(Slot::Stop(list.len(), 1));
+            }
+            list.push(stop);
         }
-        before += part.len();
     }
-    let list = parts.concat();
     let height = area.height as usize;
     let cursor = app.position(rows, &list);
     if let Some(top) = slots
         .iter()
-        .position(|s| matches!(s, Slot::Entry(i, 0) if Some(*i) == cursor))
+        .position(|s| matches!(s, Slot::Stop(i, 0) if Some(*i) == cursor))
     {
-        // Both its lines in view; with the first of a section, the heading too.
+        // All its lines in view; with the first of a section, the heading too.
         let from = if matches!(slots[top - 2], Slot::Heading(_)) {
             top - 2
         } else {
             top
         };
-        app.offset = app.offset.max((top + 2).saturating_sub(height)).min(from);
+        let tall = usize::from(matches!(slots.get(top + 1), Some(Slot::Stop(_, 1))));
+        app.offset = app.offset.max((top + 1 + tall).saturating_sub(height)).min(from);
     }
     app.offset = app.offset.min(slots.len().saturating_sub(height));
     app.list_top = area.y;
@@ -201,16 +208,27 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     app.lines.clear();
     let mut lines: Vec<Line> = Vec::new();
     for slot in slots.into_iter().skip(app.offset).take(height) {
-        let (id, line) = match slot {
+        let (spot, line) = match slot {
             Slot::Heading(text) => (None, Line::from(text.bold())),
             Slot::Blank => (None, Line::default()),
-            Slot::Entry(i, part) => {
-                let k = list[i];
-                let [title, state] = draw_entry(app, rows, k, cursor == Some(i), width, now);
-                (Some(rows[k].id), if part == 0 { title } else { state })
+            Slot::Stop(i, part) => {
+                let selected = cursor == Some(i);
+                match &list[i].what {
+                    What::Chat(e) => {
+                        let [title, state] = draw_entry(app, rows, e, &list[i].rails, selected, width, now);
+                        (Some(Spot::Chat(rows[e.k].id)), if part == 0 { title } else { state })
+                    }
+                    What::Fold { of, count, open } => {
+                        let text = format!("{} {count} closed", if *open { "⌄" } else { "‹" });
+                        (
+                            Some(Spot::Fold(*of)),
+                            draw_fold(app, &list[i].rails, &text, selected, width),
+                        )
+                    }
+                }
             }
         };
-        app.lines.push(id);
+        app.lines.push(spot);
         lines.push(line);
     }
     f.render_widget(Paragraph::new(lines), area);
@@ -234,17 +252,73 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
     }
 }
 
-/// The two lines of the conversation whose latest chat is `rows[k]`.
-fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, now: u64) -> [Line<'static>; 2] {
-    let r = &rows[k];
+/// Whether a stop has a second line. Among branches only what asks, or has
+/// jobs in the background, says more than its mark.
+fn two_lines(stop: &Stop, rows: &[Item]) -> bool {
+    let Some(e) = stop.entry() else { return false };
+    let says = |v: &Item| v.state == State::Open && (matches!(v.mark(), "!" | "◆" | "◐") || v.question.is_some());
+    stop.rails.is_empty() || e.under.is_some() || e.voice(rows).is_some_and(says)
+}
+
+/// The lines of the tree before a title, and before the line under it.
+fn rails(rails: &[bool]) -> [String; 2] {
+    let line = |more: &bool| if *more { "│  " } else { "   " };
+    let below: String = rails.iter().map(line).collect();
+    let Some((last, above)) = rails.split_last() else {
+        return [String::new(), below];
+    };
+    let above: String = above.iter().map(line).collect();
+    [above + if *last { "├─ " } else { "└─ " }, below]
+}
+
+fn fit(text: &str, room: usize) -> String {
+    let text = truncate(text, room);
+    let pad = " ".repeat(room.saturating_sub(text::wide(&text)));
+    text + &pad
+}
+
+fn draw_fold(app: &App, at: &[bool], text: &str, selected: bool, width: usize) -> Line<'static> {
+    let mut style = Style::default().dark_gray();
+    if selected && app.focused {
+        style = style.add_modifier(Modifier::REVERSED);
+    }
+    let lead = if selected { "›" } else { " " };
+    let before = format!("{lead}{}", rails(at)[0]);
+    // Apart: `fit` drops leading blanks.
+    let text = fit(text, width.saturating_sub(text::wide(&before)));
+    Line::styled(before + &text, style)
+}
+
+/// How long it works on its turn, beside a branch's title.
+fn age(since: u64, now: u64) -> String {
+    match now.saturating_sub(since) {
+        0..60 => " <1m".into(),
+        s @ 60..3600 => format!(" {}m", s / 60),
+        s @ 3600..86_400 => format!(" {}h", s / 3600),
+        s => format!(" {}d", s / 86_400),
+    }
+}
+
+/// The two lines of an entry.
+fn draw_entry(
+    app: &App,
+    rows: &[Item],
+    e: &Entry,
+    at: &[bool],
+    selected: bool,
+    width: usize,
+    now: u64,
+) -> [Line<'static>; 2] {
+    let r = &rows[e.k];
     let wide = |s: &str| Span::raw(s.to_string()).width();
-    let whole: Vec<&Item> = rows.iter().filter(|o| o.flow == r.flow).collect();
-    let speaks = speaks(rows, r);
+    let voice = e.voice(rows);
+    // A heading whose chat goes on in its branches has no state of its own.
+    let speaks = voice.unwrap_or(r);
     let mut style = Style::default();
-    if whole.iter().all(|r| r.state == State::Closed) {
+    if e.closed {
         style = style.dark_gray();
     }
-    if whole.iter().any(|r| r.shown) {
+    if e.shown(rows) {
         style = style.add_modifier(Modifier::BOLD);
     }
     let mut under = Style::default().dark_gray();
@@ -266,8 +340,9 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
         Some(now) if r.works() => now.moves(&r.calls, &r.jobs),
         _ => app.moving.contains(&r.id),
     };
-    let moving = whole.iter().any(|r| moves(r));
-    let (mark, tint) = match speaks.mark() {
+    let moving = e.of.iter().any(|k| moves(&rows[*k]));
+    let (mark, tint) = match voice.map_or("", Item::mark) {
+        "" => ("", style),
         "!" => ("!", style.red().bold()),
         "●" if moves(speaks) => (MOVING[app.frame % MOVING.len()], style.cyan()),
         // It rests when its jobs do; without a reading it always turns.
@@ -280,16 +355,26 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
         m => (m, style),
     };
     let lead = if selected { "›" } else { " " };
-    let usage = r.usage.map(|p| format!(" {p}%")).unwrap_or_default();
-    let fit = |text: &str, room: usize| {
-        let text = truncate(text, room);
-        let pad = " ".repeat(room.saturating_sub(wide(&text)));
-        text + &pad
+    let [before, below] = rails(at);
+    let branch = !at.is_empty();
+    // A branch has room for a time or a warning, not for every number.
+    let works = branch && speaks.works() && speaks.jobs.is_empty();
+    let time = if works { age(speaks.since, now) } else { String::new() };
+    let tells = !branch || r.held >= warn;
+    let usage = r.usage.filter(|_| tells).map(|p| format!(" {p}%")).unwrap_or_default();
+    let mark_room = if mark.is_empty() { 0 } else { 2 };
+    let used = wide(lead) + wide(&before) + mark_room + usage.len() + time.len();
+    let title = fit(&r.title, width.saturating_sub(used));
+    let blank = match e.under {
+        Some(_) => format!("{}{below}│ ", " ".repeat(wide(lead))),
+        None => format!("{}{below}{}", " ".repeat(wide(lead)), " ".repeat(mark_room)),
     };
-    let title = fit(&r.title, width.saturating_sub(wide(lead) + 2 + usage.len()));
-    let blank = " ".repeat(wide(lead) + 2);
-    let room = width.saturating_sub(blank.len());
-    let mut state = speaks.live_says(app.readings.get(&speaks.id), now, room);
+    let room = width.saturating_sub(wide(&blank));
+    let mut state = match e.under {
+        Some(c) if c.asks > 0 => vec![(format!("{} of {} done · {} asks", c.done, c.all, c.asks), false)],
+        Some(c) => vec![(format!("{} of {} done", c.done, c.all), false)],
+        None => speaks.live_says(app.readings.get(&speaks.id), now, room),
+    };
     // Only a line of one piece may be too long, or cut words of the user.
     if let [(text, _)] = &mut state[..]
         && wide(text) > room
@@ -306,8 +391,11 @@ fn draw_entry(app: &App, rows: &[Item], k: usize, selected: bool, width: usize, 
     [
         Line::from(vec![
             Span::styled(lead, style),
+            Span::styled(before, under),
             Span::styled(mark, tint),
-            Span::styled(format!(" {title}"), style),
+            Span::styled(if mark.is_empty() { "" } else { " " }, style),
+            Span::styled(title, style),
+            Span::styled(time, under),
             Span::styled(usage, meter),
         ]),
         Line::from_iter(std::iter::once(Span::styled(blank, under)).chain(state)),
@@ -332,7 +420,7 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
         _ if all => " RECENT CHATS".to_string(),
         n => format!("{n} FOUND"),
     };
-    let mut all: Vec<(Option<NittyId>, Line)> = vec![(None, Line::from(count.bold()))];
+    let mut all: Vec<(Option<Spot>, Line)> = vec![(None, Line::from(count.bold()))];
     // The chosen hit's lines; the first hit keeps the heading in view.
     let (mut top, mut end) = (0, 1);
     for (i, h) in app.search.hits.iter().enumerate() {
@@ -358,7 +446,7 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             shorten(&h.title, room),
             row.map_or(" ", Item::mark)
         );
-        let to = Some(h.id);
+        let to = Some(Spot::Chat(h.id));
         all.push((to, Line::from(Span::styled(line, style))));
         if h.field != Field::Title {
             let under = shorten(&format!("  {} {}", h.field.name(), h.excerpt), width);

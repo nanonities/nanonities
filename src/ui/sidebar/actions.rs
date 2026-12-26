@@ -2,9 +2,10 @@
 //! about, and the shortcuts named on the key bar.
 
 use super::input::Action;
-use super::{App, Kind, listed};
+use super::tree::{Folds, Stop};
+use super::{App, Kind, stops};
 use crate::app::headless::CONFIRM;
-use crate::app::rows::{Item, speaks};
+use crate::app::rows::Item;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
 use crate::ui::keys::{Asked, tip};
@@ -43,6 +44,12 @@ impl App {
             self.cursor = shown.map(|r| r.id);
         } else if a.sign && shown.is_some() {
             self.cursor = shown.map(|r| r.id);
+        }
+        if a.sign {
+            self.at_fold = None;
+        } else if on_chat && self.at_fold.is_some() {
+            self.status = "closed chats: ↵ shows or hides them".into();
+            return Action::None;
         }
         let sel = self.selected(rows).cloned();
         if on_chat && sel.is_none() && a.verb != Verb::Screen {
@@ -133,14 +140,14 @@ impl App {
 
     /// The next conversation that waits for the user, after the shown one.
     pub(super) fn next_waiting(&self, rows: &[Item]) -> Option<NittyId> {
-        let list = listed(rows);
-        let shown = rows.iter().find(|r| r.shown).map(|r| r.flow);
-        let here = list.iter().position(|k| Some(rows[*k].flow) == shown);
+        let list = stops(rows, Folds::All);
+        let list: Vec<_> = list.iter().filter_map(Stop::entry).collect();
+        let here = list.iter().position(|e| e.shown(rows));
         let from = here.map_or(0, |i| i + 1);
         (0..list.len())
-            .map(|i| &rows[list[(from + i) % list.len()]])
-            .filter(|r| Some(r.flow) != shown)
-            .map(|r| speaks(rows, r))
+            .map(|i| (from + i) % list.len())
+            .filter(|i| Some(*i) != here)
+            .filter_map(|i| list[i].voice(rows))
             .find(|r| matches!(r.mark(), "!" | "◆"))
             .map(|r| r.id)
     }
