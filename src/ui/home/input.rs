@@ -11,7 +11,7 @@ use crate::domain::slash::{self, Own, Slash};
 use crate::harness::drive::Request;
 use crate::harness::driver::Answer;
 use crate::ui::compose::EditorAction;
-use crate::ui::keys::asked;
+use crate::ui::keys::asked_typing;
 use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, MouseButton, MouseEvent, MouseEventKind};
 use std::time::Instant;
 
@@ -253,7 +253,7 @@ impl Home {
         if self.suggests(&k) {
             return Action::None;
         }
-        if let Some(a) = asked(&self.keys, &k, !self.editor.is_empty() && self.menu.is_none()) {
+        if let Some(a) = asked_typing(&self.keys, &k, !self.editor.is_empty() && self.menu.is_none()) {
             // The same key closes the menu, another one acts at once.
             return match self.menu.take() {
                 Some(open) if a.verb == Verb::Menu => {

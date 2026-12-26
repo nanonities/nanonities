@@ -11,16 +11,17 @@ use crate::app::target::Target;
 use crate::domain::harness::Harness;
 use crate::domain::keys::{Keys, Verb};
 use crate::domain::slash::{self, Own};
+use crate::domain::text::columns;
 use crate::store::Store;
 use crate::store::selected;
-use crate::ui::keys::{Bar, Fresh, asked, pass, tip};
+use crate::ui::keys::{Bar, Fresh, asked_typing, pass, tip};
 use anyhow::{Result, bail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::execute;
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Paragraph, Wrap};
 use std::fs;
 use std::path::PathBuf;
@@ -49,6 +50,8 @@ pub struct Editor {
     text: Vec<char>,
     /// Where the next character goes.
     at: usize,
+    /// The last cut, which ctrl+y pastes.
+    cut: Vec<char>,
     pub(crate) default_harness: Harness,
     /// The other harness was chosen.
     other: bool,
@@ -62,6 +65,26 @@ struct Row {
     cells: Vec<(char, usize)>,
     start: usize,
     end: usize,
+}
+
+/// How many of `cells` fit in `width` columns, at least one; none when all do.
+fn fitting(cells: &[(char, usize)], width: usize) -> Option<usize> {
+    let mut used = 0;
+    let fit = cells.iter().position(|c| {
+        used += columns(c.0);
+        used > width
+    })?;
+    // A wide character in a single column: it has a line of its own.
+    let fit = fit.max(1);
+    (fit < cells.len()).then_some(fit)
+}
+
+/// Where the terminal's cursor goes in the bordered `input`, whose first line
+/// on screen is the text's line `skip`. None when that is outside of it.
+pub(crate) fn cursor(input: Rect, skip: usize, (row, column): (usize, usize)) -> Option<Position> {
+    let x = input.x + 4 + u16::try_from(column).ok()?;
+    let y = input.y + 1 + u16::try_from(row.checked_sub(skip)?).ok()?;
+    (x < input.right() && y + 1 < input.bottom()).then_some(Position { x, y })
 }
 
 impl Editor {
@@ -112,7 +135,7 @@ impl Editor {
         }
     }
 
-    /// The text in lines of `width`, broken at spaces where there is one. The
+    /// The text in lines of `width` columns, broken at spaces where there is one. The
     /// cursor takes no part: moving it breaks no line elsewhere.
     fn rows(&self, width: usize) -> Vec<Row> {
         let width = width.max(1);
@@ -131,13 +154,13 @@ impl Editor {
                 }
             }
             let mut from = start;
-            while rest.len() > width {
-                let space = rest[..=width].iter().rposition(|c| self.text[c.1] == ' ');
+            while let Some(fit) = fitting(&rest, width) {
+                let space = rest[..=fit].iter().rposition(|c| self.text[c.1] == ' ');
                 let (last, next) = match space {
                     Some(i) if i > 0 => (rest[i].1, i + 1),
                     // Not in the middle of a tab.
                     _ => {
-                        let i = (1..=width).rev().find(|i| rest[*i].1 != rest[i - 1].1).unwrap_or(4);
+                        let i = (1..=fit).rev().find(|i| rest[*i].1 != rest[i - 1].1).unwrap_or(4);
                         let i = i.min(rest.len());
                         (rest[i - 1].1, i)
                     }
@@ -165,29 +188,21 @@ impl Editor {
         }
     }
 
-    /// The cursor's row, and its column there.
+    /// The cursor's row, and its column there on screen.
     fn place(&self, rows: &[Row]) -> (usize, usize) {
         let row = rows
             .iter()
             .position(|r| (r.start..=r.end).contains(&self.at))
             .unwrap_or(0);
-        (row, rows[row].cells.iter().filter(|c| c.1 < self.at).count())
+        let before: String = rows[row].cells.iter().filter(|c| c.1 < self.at).map(|c| c.0).collect();
+        (row, Span::raw(before).width())
     }
 
-    /// The text in lines of `width`, and the cursor's row, whose line is one
-    /// longer.
-    pub(crate) fn lines(&self, width: usize) -> (Vec<String>, usize) {
+    /// The text in lines of `width`, and the cursor's row and column.
+    pub(crate) fn lines(&self, width: usize) -> (Vec<String>, (usize, usize)) {
         let rows = self.rows(width);
-        let (row, column) = self.place(&rows);
-        let mut lines: Vec<String> = Vec::new();
-        for (i, r) in rows.iter().enumerate() {
-            let mut line: Vec<char> = r.cells.iter().map(|c| c.0).collect();
-            if i == row {
-                line.insert(column, '▏');
-            }
-            lines.push(line.into_iter().collect());
-        }
-        (lines, row)
+        let lines = rows.iter().map(|r| r.cells.iter().map(|c| c.0).collect()).collect();
+        (lines, self.place(&rows))
     }
 
     /// To the line above or below, in the same column. False when the text has
@@ -196,7 +211,12 @@ impl Editor {
         let rows = self.rows(width);
         let (row, column) = self.place(&rows);
         if let Some(to) = row.checked_add_signed(by).and_then(|r| rows.get(r)) {
-            self.at = to.cells.get(column).map_or(to.end, |c| c.1);
+            let mut right = 0;
+            let under = to.cells.iter().find(|c| {
+                right += columns(c.0);
+                right > column
+            });
+            self.at = under.map_or(to.end, |c| c.1);
         }
         rows.len() > 1
     }
@@ -212,18 +232,75 @@ impl Editor {
         self.at += n;
     }
 
-    /// Where the word before the cursor starts.
-    fn word_start(&self) -> usize {
+    /// Back over what is not `part`, then over what is: the start of the word
+    /// before the cursor.
+    fn back(&self, part: fn(char) -> bool) -> usize {
         let mut i = self.at;
-        while i > 0 && self.text[i - 1].is_whitespace() {
+        while i > 0 && !part(self.text[i - 1]) {
             i -= 1;
         }
-        while i > 0 && !self.text[i - 1].is_whitespace() {
+        while i > 0 && part(self.text[i - 1]) {
             i -= 1;
         }
         i
     }
 
+    /// The end of the word at the cursor or after it.
+    fn word_end(&self) -> usize {
+        let gap = self.text[self.at..].iter().take_while(|c| !c.is_alphanumeric()).count();
+        let word = self.text[self.at + gap..]
+            .iter()
+            .take_while(|c| c.is_alphanumeric())
+            .count();
+        self.at + gap + word
+    }
+
+    /// The start of the cursor's line, as typed and not as broken on screen.
+    fn line_start(&self) -> usize {
+        self.text[..self.at]
+            .iter()
+            .rposition(|c| *c == '\n')
+            .map_or(0, |i| i + 1)
+    }
+
+    fn line_end(&self) -> usize {
+        let rest = &self.text[self.at..];
+        self.at + rest.iter().position(|c| *c == '\n').unwrap_or(rest.len())
+    }
+
+    fn left(&mut self) {
+        self.at = self.at.saturating_sub(1);
+    }
+
+    fn right(&mut self) {
+        self.at = (self.at + 1).min(self.text.len());
+    }
+
+    fn rub_out(&mut self) {
+        if self.at > 0 {
+            self.at -= 1;
+            self.text.remove(self.at);
+        }
+    }
+
+    fn delete(&mut self) {
+        if self.at < self.text.len() {
+            self.text.remove(self.at);
+        }
+    }
+
+    /// Cuts from the cursor to `to`, on either side of it. Nothing to cut
+    /// keeps the last one.
+    fn cut(&mut self, to: usize) {
+        let (from, to) = (self.at.min(to), self.at.max(to));
+        if from < to {
+            self.cut = self.text.drain(from..to).collect();
+            self.at = from;
+        }
+    }
+
+    /// The editing keys are readline's: alt's words are of letters and digits,
+    /// ctrl+w's end at a space.
     pub fn key(&mut self, key: KeyEvent) -> EditorAction {
         if key.kind == KeyEventKind::Release {
             return EditorAction::None;
@@ -237,26 +314,31 @@ impl Editor {
             KeyCode::Enter if self.text().trim().is_empty() => {}
             KeyCode::Enter => return EditorAction::Send,
             KeyCode::Esc => return EditorAction::Leave,
-            KeyCode::Left => self.at = self.at.saturating_sub(1),
-            KeyCode::Right => self.at = (self.at + 1).min(self.text.len()),
-            KeyCode::Home => self.at = 0,
-            KeyCode::End => self.at = self.text.len(),
-            KeyCode::Char('a') if ctrl => self.at = 0,
-            KeyCode::Char('e') if ctrl => self.at = self.text.len(),
-            KeyCode::Char('u') if ctrl => {
-                self.text.clear();
-                self.at = 0;
+            KeyCode::Left if ctrl => self.at = self.back(char::is_alphanumeric),
+            KeyCode::Right if ctrl => self.at = self.word_end(),
+            KeyCode::Char('b') if alt => self.at = self.back(char::is_alphanumeric),
+            KeyCode::Char('f') if alt => self.at = self.word_end(),
+            KeyCode::Char('d') if alt => self.cut(self.word_end()),
+            KeyCode::Backspace if alt => self.cut(self.back(char::is_alphanumeric)),
+            KeyCode::Char('w') if ctrl => self.cut(self.back(|c| !c.is_whitespace())),
+            KeyCode::Char('u') if ctrl => self.cut(self.line_start()),
+            KeyCode::Char('k') if ctrl => self.cut(self.line_end()),
+            KeyCode::Char('y') if ctrl => {
+                let cut: String = self.cut.iter().collect();
+                self.insert(&cut);
             }
-            KeyCode::Char('w') if ctrl => {
-                let from = self.word_start();
-                self.text.drain(from..self.at);
-                self.at = from;
-            }
-            KeyCode::Backspace if self.at > 0 => {
-                self.at -= 1;
-                self.text.remove(self.at);
-            }
-            KeyCode::Delete if self.at < self.text.len() => drop(self.text.remove(self.at)),
+            KeyCode::Home => self.at = self.line_start(),
+            KeyCode::End => self.at = self.line_end(),
+            KeyCode::Char('a') if ctrl => self.at = self.line_start(),
+            KeyCode::Char('e') if ctrl => self.at = self.line_end(),
+            KeyCode::Left => self.left(),
+            KeyCode::Char('b') if ctrl => self.left(),
+            KeyCode::Right => self.right(),
+            KeyCode::Char('f') if ctrl => self.right(),
+            KeyCode::Backspace => self.rub_out(),
+            KeyCode::Char('h') if ctrl => self.rub_out(),
+            KeyCode::Delete => self.delete(),
+            KeyCode::Char('d') if ctrl => self.delete(),
             KeyCode::Char(c) if !ctrl && !alt => self.insert(&c.to_string()),
             _ => {}
         }
@@ -266,7 +348,7 @@ impl Editor {
 
 pub fn draw(f: &mut Frame, ed: &Editor, keys: &Keys) {
     let area = f.area();
-    let (lines, row) = ed.lines(usize::from(area.width.saturating_sub(6)));
+    let (lines, place) = ed.lines(usize::from(area.width.saturating_sub(6)));
     let most = area.height.saturating_sub(4).max(3);
     let height = u16::try_from(lines.len() + 2).unwrap_or(most).min(most);
     let [input, help, error] =
@@ -275,7 +357,7 @@ pub fn draw(f: &mut Frame, ed: &Editor, keys: &Keys) {
     let (now, other) = ed.harnesses();
     let room = usize::from(height.saturating_sub(2));
     // The cursor's line stays in view.
-    let skip = (row + 1).saturating_sub(room);
+    let skip = (place.0 + 1).saturating_sub(room);
     let body: Vec<Line> = lines
         .into_iter()
         .enumerate()
@@ -293,6 +375,9 @@ pub fn draw(f: &mut Frame, ed: &Editor, keys: &Keys) {
         .border_style(edge)
         .title_bottom(format!(" New prompt · {now} "));
     f.render_widget(Paragraph::new(body).block(block), input);
+    if let Some(at) = cursor(input, skip, place) {
+        f.set_cursor_position(at);
+    }
     let hint = vec![
         Line::from(format!("  ↵ start {now}   alt+↵ new line   esc back to the chat")),
         Line::from(format!("  {}: {other} instead", keys.label(Verb::Harness))),
@@ -403,7 +488,7 @@ pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
         let before = ed.text();
         let width = usize::from(terminal.size()?.width.saturating_sub(6));
         let action = match event::read()? {
-            Event::Key(k) if let Some(a) = asked(keys, &k, !ed.is_empty()) => {
+            Event::Key(k) if let Some(a) = asked_typing(keys, &k, !ed.is_empty()) => {
                 ed.error.clear();
                 if let Err(e) = act(ctx, &mut ed, a.verb, a.i) {
                     ed.error = format!("{e:#}");
@@ -478,6 +563,7 @@ mod tests {
         }
         press(&mut ed, KeyCode::Char('o'), KeyModifiers::NONE);
         assert_eq!(ed.text(), "hello world\nmore");
+        ed.step(1, 40);
         press(&mut ed, KeyCode::End, KeyModifiers::NONE);
         press(&mut ed, KeyCode::Char('w'), KeyModifiers::CONTROL);
         press(&mut ed, KeyCode::Backspace, KeyModifiers::NONE);
@@ -506,21 +592,21 @@ mod tests {
         let mut seen = Vec::new();
         for _ in 0..12 {
             let (lines, row) = ed.lines(8);
-            assert!(lines.iter().all(|l| l.chars().count() <= 9), "{lines:?}");
-            seen.push(row);
+            assert!(lines.iter().all(|l| l.chars().count() <= 8), "{lines:?}");
+            seen.push(row.0);
             assert!(ed.step(-1, 8));
         }
         assert_eq!(seen[..8], [6, 5, 4, 3, 2, 1, 0, 0]);
         for want in 1..=6 {
             ed.step(1, 8);
-            assert_eq!(ed.lines(8).1, want);
+            assert_eq!(ed.lines(8).1.0, want);
         }
         // The same column, or the end of a shorter line.
         let mut ed = Editor::new("abcdef\nab\nabcdef", Harness::Pi, false);
         ed.step(-1, 20);
-        assert_eq!(ed.lines(20).0[1], "ab▏");
+        assert_eq!(ed.lines(20).1, (1, 2));
         ed.step(-1, 20);
-        assert_eq!(ed.lines(20).0[0], "ab▏cdef");
+        assert_eq!(ed.lines(20).1, (0, 2));
     }
 
     #[test]
@@ -530,19 +616,108 @@ mod tests {
         let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
         let mut shown = |ed: &Editor| {
             term.draw(|f| draw(f, ed, &Keys::default())).unwrap();
-            term.backend()
-                .buffer()
-                .content()
-                .iter()
-                .map(|c| c.symbol())
-                .collect::<String>()
+            let at = term.get_cursor_position().unwrap();
+            let b = term.backend().buffer();
+            let rows = (0..12).map(|y| (0..60).map(|x| b[(x, y)].symbol()).collect::<String>());
+            (rows.collect::<Vec<_>>(), (at.x, at.y))
         };
-        let s = shown(&ed);
+        let (s, at) = shown(&ed);
         assert!(
-            s.contains("New prompt · pi") && s.contains("the end▏") && s.contains("start pi"),
-            "{s}"
+            s[8].contains("New prompt · pi") || s[7].contains("New prompt · pi"),
+            "{s:?}"
         );
+        assert!(s[usize::from(at.1)].starts_with("│   the end "), "{s:?}");
+        assert_eq!(at.0, 11);
+        for _ in 0..30 {
+            ed.step(-1, 54);
+        }
         press(&mut ed, KeyCode::Home, KeyModifiers::NONE);
-        assert!(shown(&ed).contains("> ▏line"));
+        let (s, at) = shown(&ed);
+        assert!(s[1].starts_with("│ > line "), "{s:?}");
+        assert_eq!(at, (4, 1));
+        // In the middle of a word no column is added.
+        press(&mut ed, KeyCode::Right, KeyModifiers::NONE);
+        let (s, at) = shown(&ed);
+        assert!(s[1].starts_with("│ > line "), "{s:?}");
+        assert_eq!(at, (5, 1));
+    }
+
+    /// `|` is the cursor, in the text given and in the one wanted.
+    fn after(text: &str, keys: &[(KeyCode, KeyModifiers)]) -> String {
+        let (before, rest) = text.split_once('|').unwrap();
+        let mut ed = Editor::new(&format!("{before}{rest}"), Harness::Pi, false);
+        ed.at = before.chars().count();
+        for (code, m) in keys {
+            press(&mut ed, *code, *m);
+        }
+        let mut out = ed.text.clone();
+        out.insert(ed.at, '|');
+        out.into_iter().collect()
+    }
+
+    #[test]
+    fn the_editing_keys_are_readlines() {
+        let ctrl = |c| (KeyCode::Char(c), KeyModifiers::CONTROL);
+        let alt = |c| (KeyCode::Char(c), KeyModifiers::ALT);
+        let with = |code, m| (code, m);
+        let (none, c, a) = (KeyModifiers::NONE, KeyModifiers::CONTROL, KeyModifiers::ALT);
+        let cases = [
+            ("one\nfoo-日本 b|ar", alt('b'), "one\nfoo-日本 |bar"),
+            ("one\nfoo-日本 |bar", alt('b'), "one\nfoo-|日本 bar"),
+            ("one\n|two", with(KeyCode::Left, c), "|one\ntwo"),
+            ("on|e\ntwo", alt('f'), "one|\ntwo"),
+            ("one|\n日本-x", with(KeyCode::Right, c), "one\n日本|-x"),
+            ("a |foo-bar\nb", alt('d'), "a |-bar\nb"),
+            ("a\nfoo-日本|x", with(KeyCode::Backspace, a), "a\nfoo-|x"),
+            ("a\nb foo-日本|x", ctrl('w'), "a\nb |x"),
+            ("a\n日|本", ctrl('b'), "a\n|日本"),
+            ("a|\n日本", ctrl('f'), "a\n|日本"),
+            ("a\n|日本", ctrl('d'), "a\n|本"),
+            ("a\n日|本", ctrl('h'), "a\n|本"),
+            ("|", ctrl('d'), "|"),
+            ("|", ctrl('h'), "|"),
+            ("a\n日本 |b\nc", ctrl('k'), "a\n日本 |\nc"),
+            ("a\n日本 |b\nc", ctrl('u'), "a\n|b\nc"),
+            ("a|\nb", ctrl('k'), "a|\nb"),
+            ("a\n|b", ctrl('u'), "a\n|b"),
+            ("a\n日本 |b\nc", ctrl('a'), "a\n|日本 b\nc"),
+            ("a\n日本 |b\nc", ctrl('e'), "a\n日本 b|\nc"),
+            ("a\n日本 |b\nc", with(KeyCode::Home, none), "a\n|日本 b\nc"),
+            ("a\n日本 |b\nc", with(KeyCode::End, none), "a\n日本 b|\nc"),
+        ];
+        for (text, key, want) in cases {
+            assert_eq!(after(text, &[key]), want, "{text:?} {key:?}");
+        }
+        // Each cut is pasted, and one of nothing keeps the last.
+        for cut in [ctrl('k'), ctrl('u'), ctrl('w'), alt('d'), with(KeyCode::Backspace, a)] {
+            assert_eq!(
+                after("a\nb日|本c\nd", &[cut, ctrl('y')]).replace('|', ""),
+                "a\nb日本c\nd"
+            );
+        }
+        assert_eq!(
+            after("|日本\nb", &[ctrl('k'), ctrl('k'), ctrl('y'), ctrl('y')]),
+            "日本日本|\nb"
+        );
+    }
+
+    #[test]
+    fn wide_characters_take_two_columns() {
+        let mut ed = Editor::new("日本日本日\nabcdef", Harness::Pi, false);
+        ed.at = 3;
+        assert_eq!(
+            ed.lines(5),
+            (
+                vec!["日本".into(), "日本".into(), "日".into(), "abcde".into(), "f".into()],
+                (1, 2)
+            )
+        );
+        assert_eq!(ed.lines(20).1, (0, 6));
+        ed.step(1, 20);
+        assert_eq!(ed.lines(20).1, (1, 6));
+        ed.step(-1, 20);
+        assert_eq!(ed.lines(20).1, (0, 6));
+        // Narrower than a character: it still ends.
+        assert_eq!(ed.lines(1).0.len(), 11);
     }
 }
