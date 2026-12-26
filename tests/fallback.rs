@@ -3,49 +3,20 @@
 
 mod common;
 
-use common::{Env, lines, wait_for};
+use common::{lines, not_asked, sees, wait_for};
 use nanonities::app::run;
 use nanonities::domain::harness::Harness;
 use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::{NittyId, State};
 use nanonities::harness::drive::Live;
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
-
-/// Speaks `--mode rpc` as far as a first line needs it.
-const PI: &str = r#"#!/bin/sh
-printf '%s\0' "$@" > "$N8S_RETURN.args"
-while IFS= read -r line; do
-  printf '%s\n' "$line" >> "$N8S_RETURN.lines"
-  id=$(printf '%s\n' "$line" | sed 's/.*"id":"\(n8s-[0-9]*\)".*/\1/')
-  answer() { printf '%s\n' "{\"id\":\"$id\",\"type\":\"response\",\"command\":\"$1\",\"success\":true,\"data\":$2}"; }
-  case "$line" in
-    *'"get_commands"'*) answer get_commands '{"commands":[]}' ;;
-    *'"type":"prompt"'*)
-      answer prompt '{"disposition":"started"}'
-      printf '%s\n' '{"type":"agent_start"}' '{"type":"agent_end","messages":[],"willRetry":false}' '{"type":"agent_settled","aborted":false}' ;;
-  esac
-done
-"#;
-
-fn sees(env: &Env, pane: &str, text: &str) {
-    let screen = || env.ctx.tmux.capture(pane).unwrap();
-    let words = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
-    let start = std::time::Instant::now();
-    while !words(screen()).contains(text) {
-        assert!(start.elapsed().as_secs() < 10, "no {text:?} in\n{}", screen());
-        std::thread::sleep(Duration::from_millis(50));
-    }
-}
 
 #[test]
 fn a_yes_at_claudes_limit_moves_the_stopped_chats_to_the_fallback() {
     let Some(env) = common::setup() else { return };
     let (env, _) = common::headless(env);
-    let pi = env.dir.path().join("fallback-pi");
-    fs::write(&pi, PI).unwrap();
-    fs::set_permissions(&pi, fs::Permissions::from_mode(0o755)).unwrap();
+    let pi = common::fake_pi(&env, true);
     let config = env.ctx.global_path.clone().unwrap();
     let text = fs::read_to_string(&config).unwrap();
     let fallback = "[fallback]\nharness = \"pi\"\nllm = \"xai/grok-4.7\"\n";
@@ -95,9 +66,7 @@ fn a_yes_at_claudes_limit_moves_the_stopped_chats_to_the_fallback() {
     // New chats start there too, and nothing is asked or moved again.
     t.sign(home, Verb::New, 0).unwrap();
     sees(&env, home, "→ new chat · pi · on the fallback until ");
-    std::thread::sleep(Duration::from_secs(2));
-    let screen = t.capture(home).unwrap();
-    assert!(!screen.contains("Should I switch"), "{screen}");
+    not_asked(&env, home);
     assert_eq!(store.all().unwrap().len(), 4);
     t.type_line(home, "Something else").unwrap();
     wait_for("a new chat on pi", || {
@@ -105,4 +74,11 @@ fn a_yes_at_claudes_limit_moves_the_stopped_chats_to_the_fallback() {
             .get(NittyId(5))
             .is_ok_and(|n| n.harness() == Some(Harness::Pi) && n.parent().is_none())
     });
+
+    // With pi at a limit too there is nowhere to go on.
+    sees(&env, home, "→ Something else · pi");
+    t.type_line(home, "Idioms reach the limit").unwrap();
+    wait_for("pi's limit", || limited(NittyId(5)));
+    not_asked(&env, home);
+    assert_eq!(store.all().unwrap().len(), 5);
 }

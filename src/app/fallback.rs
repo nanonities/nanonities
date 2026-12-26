@@ -1,20 +1,24 @@
-//! The switch to another harness when claude is at its usage limit.
+//! The switch to the other harness when one is at its usage limit.
 //!
-//! With `[fallback]` configured, a chat whose turn failed on the 5-hour or
-//! the weekly limit makes n8s ask once, for all chats. A session stays with
-//! its harness, so on a yes every chat the limit stopped goes on in a child
-//! on the fallback, in the same conversation and the same worktree; claude
-//! cannot write a handoff any more, so the child's seed is made here. Until
-//! the reset new chats start on the fallback too. A no holds until the reset
-//! as well.
+//! A chat whose turn failed on a usage limit makes n8s ask once, for all
+//! chats. A session stays with its harness, so on a yes every chat the limit
+//! stopped goes on in a child on the other harness, in the same conversation
+//! and the same worktree; the stopped one cannot write a handoff any more, so
+//! the child's seed is made here. `[fallback]` only names the model.
+//!
+//! claude says when its limit resets: until then a yes also makes new chats
+//! start on the other harness, and a no holds. pi often does not say it, so an
+//! answer about pi is for the chats that were stopped then, and no others. A
+//! harness that is at a limit itself is never switched to.
 //!
 //! Only headless chats are covered: their driver tells which limit it was.
 
 use crate::app::create;
 use crate::app::ctx::Ctx;
+use crate::app::login::{self, Login};
 use crate::app::run;
-use crate::domain::clock::seconds;
-use crate::domain::config::{FallbackCfg, Layer};
+use crate::domain::clock::{Timestamp, seconds};
+use crate::domain::config::{self, FallbackCfg, Layer};
 use crate::domain::harness::Harness;
 use crate::domain::limit::{Hit, UsageLimit};
 use crate::domain::nitty::{Nitty, NittyId, State};
@@ -22,7 +26,7 @@ use crate::domain::prompt::{STOPPED, prompt_of};
 use crate::harness::drive::Live;
 use crate::harness::thread;
 use crate::store::flow::from;
-use crate::store::{Store, held, replace};
+use crate::store::{Store, config_file, held, replace};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,146 +40,260 @@ const ANSWERS: &str = "fallback.json";
 const STATUS: usize = 40;
 const EDITED: usize = 10;
 
+/// The key of the user's configuration that "never ask" turns off.
+const KEY: &str = "switch_at_limit";
+
+/// What the user chose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    Yes,
+    No,
+    /// No, and it is not asked again, in any project.
+    Never,
+}
+
+/// A turn that a limit stopped: the chat, and when its line was sent.
+type Turn = (NittyId, Timestamp);
+
 /// An answer of the user; it holds until its limit resets.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Given {
     limit: UsageLimit,
     yes: bool,
+    /// The only turn it is about; none for claude's limits, which stop all
+    /// chats until they reset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    of: Option<Turn>,
+    /// A yes that waits for the login in the popup: no answer until then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    waits: bool,
+}
+
+impl Given {
+    fn holds(&self, now: u64) -> bool {
+        match self.of {
+            Some((_, at)) => Hit { limit: self.limit, at }.holds(now),
+            None => self.limit.resets.is_some_and(|t| t > now),
+        }
+    }
 }
 
 /// What is asked: whether to switch, for the limit that lasts longest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     pub limit: UsageLimit,
-    /// The fallback: `pi (xai/grok-4.7)`.
+    /// The harness at its limit; the other one would take over.
+    pub from: Harness,
+    /// That other one: `pi (xai/grok-4.7)`.
     pub to: String,
+    /// Whether it is there to switch to; if not, it is only named.
+    pub installed: bool,
     /// Every limit this answers.
-    all: Vec<UsageLimit>,
+    all: Vec<(UsageLimit, Option<Turn>)>,
 }
 
 impl Offer {
     /// Whether both are the same question to the user: another chat may have
     /// stopped meanwhile.
     pub fn reads_as(&self, other: &Offer) -> bool {
-        (self.limit, &self.to) == (other.limit, &other.to)
+        (self.limit, self.from, &self.to, self.installed) == (other.limit, other.from, &other.to, other.installed)
     }
 }
 
-/// The answers that still hold.
-fn given(store: &Store, now: u64) -> Vec<Given> {
+/// All that is kept and still holds, also what waits for a login.
+fn kept(store: &Store, now: u64) -> Vec<Given> {
     let all: Vec<Given> = fs::read_to_string(store.dir().join(ANSWERS))
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    all.into_iter().filter(|g| g.limit.resets > now).collect()
+    all.into_iter().filter(|g| g.holds(now)).collect()
 }
 
-/// Whether to switch for `limit`; none when the user was not asked yet. A
-/// yes to a limit that lasts longer covers it too.
-fn answer_to(given: &[Given], limit: &UsageLimit) -> Option<bool> {
-    let of: Vec<_> = given
-        .iter()
-        .filter(|g| g.limit.kind == limit.kind || (g.yes && g.limit.resets >= limit.resets))
-        .collect();
+/// The answers that hold.
+fn given(store: &Store, now: u64) -> Vec<Given> {
+    kept(store, now).into_iter().filter(|g| !g.waits).collect()
+}
+
+fn save(store: &Store, all: &[Given]) -> Result<()> {
+    Ok(replace(&store.dir().join(ANSWERS), &serde_json::to_string(all)?)?)
+}
+
+/// The turn an answer about `hit` is for: none when it is for all chats.
+fn turn_of(n: &Nitty, hit: &Hit) -> Option<Turn> {
+    (n.harness() != Some(Harness::Claude)).then_some((n.id, hit.at))
+}
+
+/// Whether to switch for a limit; none when the user was not asked yet. A yes
+/// to a limit of claude that lasts longer covers it too.
+fn answer_to(given: &[Given], limit: &UsageLimit, turn: Option<Turn>) -> Option<bool> {
+    let covers = |g: &&Given| {
+        g.of == turn && (turn.is_some() || g.limit.kind == limit.kind || (g.yes && g.limit.resets >= limit.resets))
+    };
+    let of: Vec<_> = given.iter().filter(covers).collect();
     (!of.is_empty()).then(|| of.iter().any(|g| g.yes))
 }
 
-/// The configured fallback, `None` also when it is wrong: `n8s` refuses to
-/// start with that, and nothing else stops for it.
-fn configured(cfg: &FallbackCfg) -> Option<Layer> {
-    cfg.layer().ok().flatten()
-}
-
-/// The fallback, and until when, while new chats start on it.
+/// What new chats start on in place of claude, and until when, while the user
+/// chose so. A wrong `[fallback]` counts as none: `n8s` refuses to start with
+/// it, and nothing else stops for it.
 pub fn in_force(store: &Store, cfg: &FallbackCfg) -> Option<(Layer, u64)> {
-    let layer = configured(cfg)?;
-    let yes = given(store, seconds()).into_iter().filter(|g| g.yes);
-    Some((layer, yes.map(|g| g.limit.resets).max()?))
+    let layer = cfg.after(Harness::Claude).ok()?;
+    let yes = given(store, seconds()).into_iter().filter(|g| g.yes && g.of.is_none());
+    Some((layer, yes.filter_map(|g| g.limit.resets).max()?))
 }
 
-/// The chats that a limit still in force stopped, and that nothing goes on
-/// from yet.
-fn stopped(all: &[Nitty], now: u64) -> Vec<(&Nitty, Hit)> {
+/// The chats that a limit still in force stopped, that nothing goes on from
+/// yet, and whose other harness is not at a limit too.
+fn stopped(all: &[Nitty], now: u64) -> Vec<(&Nitty, Harness, Hit)> {
     let went_on = |n: &Nitty, hit: &Hit| {
         let start = format!("Continues nitty {} ", n.id);
         all.iter()
             .any(|c| from(c) == Some(n.id) && c.seed.starts_with(&start) && c.created >= hit.at.whole_second())
     };
-    all.iter()
-        .filter(|n| n.state() == State::Open && n.harness() == Some(Harness::Claude))
+    let hits: Vec<_> = all
+        .iter()
         .filter_map(|n| {
-            let live = Live::load(n);
-            let hit = live.limit.filter(|h| !live.busy && h.limit.resets > now)?;
-            // A held line opens its own chat, on the fallback too.
-            (!held::holds_line(n) && !went_on(n, &hit)).then_some((n, hit))
+            let (harness, live) = (n.harness()?, Live::load(n));
+            let hit = live.limit.filter(|h| h.holds(now))?;
+            Some((n, harness, hit, live.busy))
         })
+        .collect();
+    let limited: Vec<Harness> = hits.iter().map(|h| h.1).collect();
+    hits.into_iter()
+        .filter(|(n, harness, _, busy)| n.state() == State::Open && !busy && !limited.contains(&harness.other()))
+        // A held line opens its own chat, on the other harness too.
+        .filter(|(n, _, hit, _)| !held::holds_line(n) && !went_on(n, hit))
+        .map(|(n, harness, hit, _)| (n, harness, hit))
         .collect()
 }
 
 /// What is to be asked now, if anything.
-pub fn offer(store: &Store, cfg: &FallbackCfg, all: &[Nitty]) -> Option<Offer> {
-    let layer = configured(cfg)?;
+pub fn offer(ctx: &Ctx, all: &[Nitty]) -> Result<Option<Offer>> {
     let now = seconds();
-    let given = given(store, now);
-    let mut open: Vec<UsageLimit> = stopped(all, now)
+    let stopped = stopped(all, now);
+    if stopped.is_empty() {
+        return Ok(None);
+    }
+    let layer = ctx.configured()?;
+    if layer.switch_at_limit == Some(false) {
+        return Ok(None);
+    }
+    let given = given(&ctx.store, now);
+    let mut open: Vec<_> = stopped
         .into_iter()
-        .map(|(_, h)| h.limit)
-        .filter(|l| answer_to(&given, l).is_none())
+        .map(|(n, harness, hit)| (harness, hit.limit, turn_of(n, &hit)))
+        .filter(|(_, l, turn)| answer_to(&given, l, *turn).is_none())
         .collect();
-    open.sort_by_key(|l| l.resets);
+    open.sort_by_key(|o| o.1.resets);
     open.dedup();
-    let harness = layer.harness?;
-    Some(Offer {
-        limit: *open.last()?,
-        to: layer.llm.map_or(harness.to_string(), |l| format!("{harness} ({l})")),
-        all: open,
-    })
+    // All of one harness: with both at a limit nothing is stopped for good.
+    let Some(&(from, limit, _)) = open.last() else {
+        return Ok(None);
+    };
+    let to = layer.fallback.after(from)?;
+    let to = config::resolve_new([layer], to);
+    let login = Login::of(&to);
+    Ok(Some(Offer {
+        limit,
+        from,
+        installed: login.installed(),
+        to: to
+            .llm
+            .map_or(to.harness.to_string(), |l| format!("{} ({l})", to.harness)),
+        all: open.into_iter().map(|(_, l, turn)| (l, turn)).collect(),
+    }))
 }
 
 /// Keeps the user's answer; [`due`] then names the chats to move.
-pub fn answer(store: &Store, offer: &Offer, yes: bool) -> Result<()> {
-    let mut all = given(store, seconds());
-    for limit in &offer.all {
-        let g = Given { limit: *limit, yes };
-        if !all.contains(&g) {
-            all.push(g);
-        }
-    }
-    Ok(replace(&store.dir().join(ANSWERS), &serde_json::to_string(&all)?)?)
+fn answer(store: &Store, offer: &Offer, yes: bool, waits: bool) -> Result<()> {
+    let mut all = kept(store, seconds());
+    // What waited before was given up.
+    all.retain(|g| !g.waits && !offer.all.contains(&(g.limit, g.of)));
+    all.extend(offer.all.iter().map(|&(limit, of)| Given { limit, yes, of, waits }));
+    save(store, &all)
 }
 
-/// The chats to move to the fallback now.
+/// Does what the user chose, and what to tell of it. A yes asks the other
+/// harness whether it has a login, which takes a moment; without one its login
+/// opens in a popup, and the answer counts once that is done.
+pub fn choose(ctx: &Ctx, offer: &Offer, choice: Choice) -> Result<String> {
+    match choice {
+        Choice::No => answer(&ctx.store, offer, false, false)?,
+        Choice::Never => return never(ctx),
+        Choice::Yes => {
+            let layer = ctx.configured()?;
+            let to = layer.fallback.after(offer.from)?;
+            let login = Login::of(&config::resolve_new([layer], to));
+            let ready = login.ready(&ctx.store.root)?;
+            answer(&ctx.store, offer, true, !ready)?;
+            if !ready {
+                login::open(ctx, login.harness, login.provider.as_deref(), true)?;
+                return Ok(format!("{} has no login: the switch waits for it", login.harness));
+            }
+        }
+    }
+    Ok(String::new())
+}
+
+/// The login is there, or was given up: the answer that waited for it counts,
+/// or is gone and the question stays.
+pub fn logged_in(store: &Store, done: bool) -> Result<()> {
+    let mut all = kept(store, seconds());
+    all.retain(|g| done || !g.waits);
+    all.iter_mut().for_each(|g| g.waits = false);
+    save(store, &all)
+}
+
+/// Turns the question off, in the user's own configuration.
+fn never(ctx: &Ctx) -> Result<String> {
+    let path = ctx.global_path.as_ref().context("there is no configuration file")?;
+    let text = if path.exists() {
+        fs::read_to_string(path)?
+    } else {
+        String::new()
+    };
+    let new = config_file::set_key(&text, KEY, "false", |l| l.switch_at_limit = Some(false))
+        .with_context(|| format!("in {}", path.display()))?;
+    config_file::write_config(path, &new)?;
+    Ok(format!(
+        "never asked again; to undo it, set {KEY} = true in {}",
+        path.display()
+    ))
+}
+
+/// The chats to move to the other harness now.
 pub fn due(ctx: &Ctx) -> Result<Vec<NittyId>> {
     let now = seconds();
     let given = given(&ctx.store, now);
-    if !given.iter().any(|g| g.yes) || configured(&ctx.fallback()?).is_none() {
+    if !given.iter().any(|g| g.yes) || ctx.fallback()?.check().is_err() {
         return Ok(Vec::new());
     }
     Ok(stopped(&ctx.store.all()?, now)
         .into_iter()
-        .filter(|(_, h)| answer_to(&given, &h.limit) == Some(true))
-        .map(|(n, _)| n.id)
+        .filter(|(n, _, h)| answer_to(&given, &h.limit, turn_of(n, h)) == Some(true))
+        .map(|(n, ..)| n.id)
         .collect())
 }
 
-/// The last files the session edited, the latest first.
-fn edited(transcript: &str) -> Vec<PathBuf> {
+/// The last files the session edited, the latest first; pi may name them from
+/// `root`, where it works.
+fn edited(transcript: &str, root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for line in transcript.lines().rev() {
-        if !line.contains("\"tool_use\"") {
+        if !line.contains("\"tool_use\"") && !line.contains("\"toolCall\"") {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
         for b in v["message"]["content"].as_array().into_iter().flatten().rev() {
-            let path = match b["name"].as_str() {
-                Some("Edit" | "MultiEdit" | "Write") => b["input"]["file_path"].as_str(),
-                Some("NotebookEdit") => b["input"]["notebook_path"].as_str(),
+            let path = match (b["type"].as_str(), b["name"].as_str()) {
+                (Some("tool_use"), Some("Edit" | "MultiEdit" | "Write")) => b["input"]["file_path"].as_str(),
+                (Some("tool_use"), Some("NotebookEdit")) => b["input"]["notebook_path"].as_str(),
+                (Some("toolCall"), Some("edit" | "write")) => b["arguments"]["path"].as_str(),
                 _ => None,
             };
-            if let Some(p) = path.map(PathBuf::from)
-                && b["type"] == "tool_use"
+            if let Some(p) = path.map(|p| root.join(p))
                 && !out.contains(&p)
             {
                 out.push(p);
@@ -224,8 +342,9 @@ fn status(dir: &Path) -> Option<String> {
     Some(lines.join("\n"))
 }
 
-/// The first text of the child. No model writes it: claude cannot answer.
-fn seed(store: &Store, n: &Nitty, limit: &UsageLimit) -> String {
+/// The first text of the child. No model writes it: the one
+/// at its limit cannot answer.
+fn seed(store: &Store, n: &Nitty, harness: Harness, limit: &UsageLimit) -> String {
     let transcript = thread::path_of(&store.root, n)
         .and_then(|p| fs::read_to_string(p).ok())
         .unwrap_or_default();
@@ -234,10 +353,10 @@ fn seed(store: &Store, n: &Nitty, limit: &UsageLimit) -> String {
         .map(|t| t.prompt.trim().to_string())
         .filter(|l| !l.is_empty())
         .unwrap_or_else(|| prompt_of(n).trim().to_string());
-    let edited = edited(&transcript);
+    let edited = edited(&transcript, &store.root);
     let tree = worktree(store, n, &edited);
     let mut out = format!(
-        "Continues nitty {} \"{}\", whose session stopped mid-turn at claude's {}.",
+        "Continues nitty {} \"{}\", whose session stopped mid-turn at {harness}'s {}.",
         n.id,
         n.title,
         limit.name()
@@ -269,15 +388,16 @@ fn seed(store: &Store, n: &Nitty, limit: &UsageLimit) -> String {
     format!("{}\n\n{STOPPED}\n\n{line}", out.trim_end())
 }
 
-/// Opens the child that goes on on the fallback. The stopped chat stays open
+/// Opens the child that goes on on the other harness. The stopped chat stays open
 /// and as it is, as after a relay.
 pub fn start(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
     let n = ctx.store.get(id)?;
-    let layer = configured(&ctx.fallback()?).context("no [fallback] is configured")?;
+    let harness = n.harness().with_context(|| format!("nitty {id} never started"))?;
+    let layer = ctx.fallback()?.after(harness)?;
     let hit = Live::load(&n)
         .limit
         .with_context(|| format!("nitty {id} is not at a limit"))?;
-    let seed = seed(&ctx.store, &n, &hit.limit);
+    let seed = seed(&ctx.store, &n, harness, &hit.limit);
     let child = create::create_kind(&ctx.store, Some(id), &n.title, &seed, Some(id), n.kind.clone())?;
     run::open(ctx, child.id, layer)?;
     // Only now: the user may have gone elsewhere while it started.
@@ -291,11 +411,12 @@ pub fn start(ctx: &Ctx, id: NittyId) -> Result<NittyId> {
 mod tests {
     use super::*;
     use crate::app::tmux::Tmux;
-    use crate::domain::clock::Timestamp;
     use crate::domain::limit::LimitKind;
     use crate::domain::nitty::Session;
 
-    const CONFIG: &str = "harness = \"claude\"\n[fallback]\nharness = \"pi\"\nllm = \"xai/grok-4.7\"\n";
+    /// `true` stands for an installed harness.
+    const CONFIG: &str = "harness = \"claude\"\n[commands]\npi = \"true\"\nclaude = \"true\"\n";
+    const FALLBACK: &str = "[fallback]\nharness = \"pi\"\nllm = \"xai/grok-4.7\"\n";
 
     fn ctx(config: &str) -> (tempfile::TempDir, Ctx) {
         let dir = tempfile::tempdir().unwrap();
@@ -310,9 +431,14 @@ mod tests {
     fn limit(kind: LimitKind, from_now: u64) -> UsageLimit {
         UsageLimit {
             kind,
-            resets: seconds() + from_now,
+            resets: Some(seconds() + from_now),
         }
     }
+
+    const PIS: UsageLimit = UsageLimit {
+        kind: LimitKind::Usage,
+        resets: None,
+    };
 
     /// A chat on `harness` whose last turn failed on `limit`.
     fn stopped_on(ctx: &Ctx, harness: Harness, limit: UsageLimit) -> Nitty {
@@ -321,44 +447,65 @@ mod tests {
             .store
             .start(n.id, Session::on(harness, "S".parse().unwrap()))
             .unwrap();
-        hit(&n, limit);
+        hit(&n, limit, Timestamp::now());
         n
     }
 
-    fn hit(n: &Nitty, limit: UsageLimit) {
+    fn hit(n: &Nitty, limit: UsageLimit, at: Timestamp) {
         let live = Live {
-            limit: Some(Hit {
-                limit,
-                at: Timestamp::now(),
-            }),
+            limit: Some(Hit { limit, at }),
             ..Live::default()
         };
         live.save(&n.dir).unwrap();
     }
 
     fn asked(ctx: &Ctx) -> Option<Offer> {
-        offer(&ctx.store, &ctx.fallback().unwrap(), &ctx.store.all().unwrap())
+        offer(ctx, &ctx.store.all().unwrap()).unwrap()
+    }
+
+    fn says(ctx: &Ctx, yes: bool) {
+        answer(&ctx.store, &asked(ctx).unwrap(), yes, false).unwrap();
     }
 
     #[test]
-    fn it_asks_only_with_a_fallback_and_only_for_claude() {
+    fn it_asks_in_both_directions_and_needs_no_config() {
         let five = limit(LimitKind::FiveHour, 3600);
-        let (_d, without) = ctx("harness = \"claude\"\n");
-        stopped_on(&without, Harness::Claude, five);
-        assert_eq!(asked(&without), None);
+        let of = |config: &str, harness, limit| {
+            let (_d, c) = ctx(config);
+            stopped_on(&c, harness, limit);
+            asked(&c).map(|o| (o.from, o.to))
+        };
+        let (pi, claude) = (Harness::Pi, Harness::Claude);
+        assert_eq!(of(CONFIG, claude, five), Some((claude, "pi".into())));
+        assert_eq!(of(CONFIG, pi, PIS), Some((pi, "claude".into())));
+        let named = format!("{CONFIG}{FALLBACK}");
+        assert_eq!(of(&named, claude, five), Some((claude, "pi (xai/grok-4.7)".into())));
+        assert_eq!(of(&named, pi, PIS), Some((pi, "claude".into())));
+        let over = UsageLimit {
+            resets: Some(5),
+            ..five
+        };
+        assert_eq!(of(CONFIG, claude, over), None, "it has reset");
+        let off = format!("switch_at_limit = false\n{CONFIG}");
+        assert_eq!(of(&off, claude, five), None);
+    }
 
-        let (_d, on_pi) = ctx(CONFIG);
-        stopped_on(&on_pi, Harness::Pi, five);
-        assert_eq!(asked(&on_pi), None, "a limit on the fallback");
-
-        let (_d, over) = ctx(CONFIG);
-        stopped_on(&over, Harness::Claude, UsageLimit { resets: 5, ..five });
-        assert_eq!(asked(&over), None, "it has reset");
+    #[test]
+    fn a_harness_that_is_missing_or_at_its_limit_is_not_switched_to() {
+        let (_d, c) = ctx("[commands]\npi = \"/nowhere/pi\"\n");
+        stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
+        assert!(!asked(&c).unwrap().installed);
 
         let (_d, c) = ctx(CONFIG);
-        stopped_on(&c, Harness::Claude, five);
-        let o = asked(&c).unwrap();
-        assert_eq!((o.limit, o.to.as_str()), (five, "pi (xai/grok-4.7)"));
+        let a = stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
+        assert!(asked(&c).unwrap().installed);
+        says(&c, true);
+        let b = stopped_on(&c, Harness::Pi, PIS);
+        assert_eq!(asked(&c), None, "both are at a limit");
+        assert!(due(&c).unwrap().is_empty());
+        // As long as pi's counts, without a time of its own.
+        hit(&b, PIS, Timestamp::from_millis(0));
+        assert_eq!(due(&c).unwrap(), [a.id]);
     }
 
     #[test]
@@ -369,49 +516,89 @@ mod tests {
         assert!(due(&c).unwrap().is_empty(), "not before the answer");
         let o = asked(&c).unwrap();
         assert_eq!(o.limit.kind, LimitKind::Weekly, "one question, for the longest");
-        answer(&c.store, &o, true).unwrap();
+        says(&c, true);
         assert_eq!(asked(&c), None);
         assert_eq!(due(&c).unwrap(), [a.id, b.id]);
 
-        let text = seed(&c.store, &a, &limit(LimitKind::FiveHour, 3600));
+        let text = seed(&c.store, &a, Harness::Claude, &limit(LimitKind::FiveHour, 3600));
         c.store.create(Some(a.id), "Parsers", &text).unwrap();
         assert_eq!(due(&c).unwrap(), [b.id], "a child goes on already");
+    }
+
+    #[test]
+    fn an_answer_about_pi_is_for_the_stopped_turns_only() {
+        let (_d, c) = ctx(CONFIG);
+        let a = stopped_on(&c, Harness::Pi, PIS);
+        says(&c, true);
+        assert_eq!(due(&c).unwrap(), [a.id]);
+        assert_eq!(c.launch_settings().unwrap().harness, Harness::Claude);
+        assert_eq!(c.switched().unwrap(), None);
+        let b = stopped_on(&c, Harness::Pi, PIS);
+        assert_eq!(due(&c).unwrap(), [a.id], "the next chat is asked for");
+        says(&c, false);
+        assert_eq!((asked(&c), due(&c).unwrap()), (None, vec![a.id]));
+        let later = Timestamp::now().seconds() + 60;
+        hit(&b, PIS, Timestamp::from_millis(later * 1000));
+        assert!(asked(&c).is_some(), "its next turn");
     }
 
     #[test]
     fn a_no_holds_for_its_limit_and_not_for_another() {
         let (_d, c) = ctx(CONFIG);
         let n = stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
-        answer(&c.store, &asked(&c).unwrap(), false).unwrap();
+        says(&c, false);
         assert_eq!(asked(&c), None);
         assert!(due(&c).unwrap().is_empty());
         assert_eq!(c.launch_settings().unwrap().harness, Harness::Claude);
         stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
         assert_eq!(asked(&c), None, "another chat, the same limit");
-        hit(&n, limit(LimitKind::Weekly, 90_000));
+        hit(&n, limit(LimitKind::Weekly, 90_000), Timestamp::now());
         assert!(asked(&c).is_some());
     }
 
     #[test]
-    fn new_chats_start_on_the_fallback_until_the_reset() {
+    fn never_is_kept_in_the_users_file_and_read_from_it() {
         let (_d, c) = ctx(CONFIG);
+        stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
+        let told = choose(&c, &asked(&c).unwrap(), Choice::Never).unwrap();
+        assert!(told.contains("switch_at_limit = true"), "{told}");
+        let text = fs::read_to_string(c.global_path.as_ref().unwrap()).unwrap();
+        assert!(text.contains("switch_at_limit = false\n[commands]"), "{text}");
+        assert_eq!(asked(&c), None, "the same process, which read the file before");
+    }
+
+    #[test]
+    fn a_yes_that_waits_for_the_login_is_no_answer_yet() {
+        let (_d, c) = ctx(CONFIG);
+        let n = stopped_on(&c, Harness::Claude, limit(LimitKind::FiveHour, 3600));
+        let o = asked(&c).unwrap();
+        for done in [false, true] {
+            answer(&c.store, &o, true, true).unwrap();
+            assert_eq!(asked(&c), Some(o.clone()));
+            assert!(due(&c).unwrap().is_empty());
+            assert_eq!(c.switched().unwrap(), None);
+            logged_in(&c.store, done).unwrap();
+            assert_eq!(asked(&c).is_none(), done);
+        }
+        assert_eq!(due(&c).unwrap(), [n.id]);
+    }
+
+    #[test]
+    fn new_chats_start_on_the_other_harness_until_the_reset() {
+        let (_d, c) = ctx(&format!("{CONFIG}{FALLBACK}"));
         let five = limit(LimitKind::FiveHour, 3600);
-        let given = |limit| {
-            let o = Offer {
-                limit,
-                to: String::new(),
-                all: vec![limit],
-            };
-            fs::remove_file(c.store.dir().join(ANSWERS)).ok();
-            answer(&c.store, &o, true).unwrap();
+        let n = stopped_on(&c, Harness::Claude, five);
+        says(&c, true);
+        let now = || {
             let s = c.launch_settings().unwrap();
             (s.harness, s.llm, c.switched().unwrap())
         };
-        let (harness, llm, until) = given(five);
-        assert_eq!((harness, until), (Harness::Pi, Some(five.resets)));
-        assert_eq!(llm.as_deref(), Some("xai/grok-4.7"));
-        let (harness, _, until) = given(UsageLimit { resets: 5, ..five });
-        assert_eq!((harness, until), (Harness::Claude, None));
+        assert_eq!(now(), (Harness::Pi, Some("xai/grok-4.7".into()), five.resets));
+        assert_eq!(c.same_as(&n).harness, Some(Harness::Pi));
+        let path = c.store.dir().join(ANSWERS);
+        let old = fs::read_to_string(&path).unwrap();
+        fs::write(&path, old.replace(&five.resets.unwrap().to_string(), "5")).unwrap();
+        assert_eq!(now(), (Harness::Claude, None, None));
     }
 
     #[test]
@@ -419,20 +606,30 @@ mod tests {
         let (_d, c) = ctx(CONFIG);
         let five = limit(LimitKind::FiveHour, 3600);
         let n = stopped_on(&c, Harness::Claude, five);
-        let text = seed(&c.store, &n, &five);
+        let text = seed(&c.store, &n, Harness::Claude, &five);
         assert!(text.contains("without a worktree that n8s knows of"), "{text}");
         assert!(text.contains("stopped mid-turn at claude's 5-hour limit"), "{text}");
         assert!(text.ends_with(&format!("{STOPPED}\n\nabout parsers")), "{text}");
+        let text = seed(&c.store, &n, Harness::Pi, &PIS);
+        assert!(text.contains("stopped mid-turn at pi's usage limit"), "{text}");
 
         let trees = c.store.dir().join("worktrees");
         fs::create_dir_all(trees.join("7/src")).unwrap();
+        let line = |block: Value| serde_json::json!({ "message": { "content": [block] } }).to_string();
         let edit = |p: &str| {
             let input = serde_json::json!({ "file_path": p });
-            serde_json::json!({"message":{"content":[{"type":"tool_use","name":"Edit","input":input}]}}).to_string()
+            line(serde_json::json!({"type":"tool_use","name":"Edit","input":input}))
+        };
+        let pis = |name: &str, p: &str| {
+            let to = serde_json::json!({ "path": p });
+            line(serde_json::json!({"type":"toolCall","name":name,"arguments":to}))
         };
         let file = trees.join("7/src/a.rs").display().to_string();
-        let files = edited(&[edit(&file), edit("/x/b.rs"), edit(&file)].join("\n"));
+        let root = Path::new("/r");
+        let files = edited(&[edit(&file), edit("/x/b.rs"), edit(&file)].join("\n"), root);
         assert_eq!(files, [PathBuf::from(&file), "/x/b.rs".into()], "the latest first");
+        let of_pi = [pis("write", "/x/b.rs"), pis("read", "/x/c.rs"), pis("edit", "a.rs")];
+        assert_eq!(edited(&of_pi.join("\n"), root), [root.join("a.rs"), "/x/b.rs".into()]);
         assert_eq!(worktree(&c.store, &n, &files), trees.join("7"));
         fs::create_dir_all(trees.join(n.id.to_string())).unwrap();
         assert_eq!(worktree(&c.store, &n, &files), trees.join(n.id.to_string()));

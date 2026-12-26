@@ -74,13 +74,19 @@ impl Ctx {
         Ok(Layer::load(&self.store.config_path())?)
     }
 
-    /// The shortcuts, from the files as they are now.
-    pub fn keys(&self) -> Result<Keys> {
+    /// The global and the project's layer, from the files as they are now: a
+    /// pane lives longer than what it read at its start.
+    pub(crate) fn configured(&self) -> Result<Layer> {
         let global = match &self.global_path {
             Some(p) => Layer::load(p)?,
             None => self.global.clone(),
         };
-        let all = global.over(self.project()?);
+        Ok(global.over(self.project()?))
+    }
+
+    /// The shortcuts, from the files as they are now.
+    pub fn keys(&self) -> Result<Keys> {
+        let all = self.configured()?;
         let focus = all.focus_key.as_deref().unwrap_or(config::DEFAULT_FOCUS_KEY);
         Keys::new(&all.keys, &all.screen_keys, focus).map_err(|e| anyhow!(e))
     }
@@ -90,13 +96,13 @@ impl Ctx {
         Ok(self.launch_settings()?.harness)
     }
 
-    /// `[fallback]` as the files have it.
+    /// `[fallback]` as the files have it now.
     pub(crate) fn fallback(&self) -> Result<config::FallbackCfg> {
-        Ok(self.global.clone().over(self.project()?).fallback)
+        Ok(self.configured()?.fallback)
     }
 
     /// The settings of a session not started yet. While claude is at a limit
-    /// and the user chose to switch, the fallback takes the place of a claude
+    /// and the user chose to switch, the other harness takes the place of a claude
     /// that only the configuration names.
     fn new_settings(&self, pinned: Layer, cli: Layer) -> Result<Settings> {
         let asked = [&pinned, &cli].iter().any(|l| l.harness.is_some() || l.llm.is_some());
@@ -112,7 +118,7 @@ impl Ctx {
         })
     }
 
-    /// Until when new chats start on the fallback in place of the configured
+    /// Until when new chats start on the other harness in place of the configured
     /// claude; none when they do not.
     pub(crate) fn switched(&self) -> Result<Option<u64>> {
         let configured = config::resolve_new([self.global.clone(), self.project()?], Layer::default());
@@ -121,7 +127,7 @@ impl Ctx {
     }
 
     /// What a chat that goes on from `n` starts with: the same harness and
-    /// model, or the fallback in place of claude while that is in force.
+    /// model, or the other harness in place of claude while that is in force.
     pub(crate) fn same_as(&self, n: &Nitty) -> Layer {
         let cfg = self.fallback().unwrap_or_default();
         if n.harness() == Some(Harness::Claude)

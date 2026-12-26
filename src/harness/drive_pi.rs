@@ -8,7 +8,9 @@
 //! for the user is an extension's dialog. An abort does not close an open
 //! dialog, and would wait for it: n8s cancels it too.
 
+use crate::domain::clock::seconds;
 use crate::domain::entry::fold;
+use crate::domain::limit::UsageLimit;
 use crate::harness::driver::{Answer, Ask, Driver, Event, Question, command};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -144,11 +146,11 @@ impl Pi {
         self.text = None;
         self.dialogs.clear();
         let interrupted = std::mem::take(&mut self.interrupted);
+        let error = self.error.take().filter(|_| !interrupted);
         vec![Event::Ended {
             interrupted,
-            error: self.error.take().filter(|_| !interrupted),
-            // Only claude's limits have a fallback.
-            limit: None,
+            limit: error.as_deref().and_then(|e| UsageLimit::from_text(e, seconds())),
+            error,
         }]
     }
 
@@ -500,6 +502,25 @@ mod tests {
                 interrupted: false,
                 error: Some("529".into()),
                 limit: None,
+            })
+        );
+    }
+
+    #[test]
+    fn a_turn_that_ends_at_a_usage_limit_names_it() {
+        let mut p = ready();
+        p.line("x");
+        let text = "403 \"You have run out of credits or need a Grok subscription.\"";
+        let failed =
+            json!({"type":"message_end","message":{"role":"assistant","stopReason":"error","errorMessage":text}});
+        let settled = json!({"type":"agent_settled","aborted":false});
+        let e = all(&mut p, &[taken("n8s-2", "started"), failed, settled]);
+        assert_eq!(
+            e.last(),
+            Some(&Event::Ended {
+                interrupted: false,
+                error: Some(text.into()),
+                limit: UsageLimit::from_text(text, 0),
             })
         );
     }

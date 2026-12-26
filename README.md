@@ -83,13 +83,15 @@ Your own settings are in `~/.config/nanonities/config.toml`, a project's in
 ```toml
 harness = "claude"   # or "pi", the default
 headless = true      # n8s's own input and timeline, not the harness's screen
+switch_at_limit = true  # at a usage limit, ask to go on on the other harness;
+                     # alt+q ("never ask") sets it to false
 
 [budget]
 warn = 70000         # tokens
 cut = 100000         # 0 turns the cut off
 
-[fallback]           # offered when claude is at its 5-hour or weekly limit
-harness = "pi"       # only with `headless = true`; without it n8s never asks
+[fallback]           # not needed for that question: it only names the model
+harness = "pi"       # only with `headless = true`
 llm = "xai/grok-4.7"
 
 [shift]

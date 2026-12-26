@@ -54,6 +54,7 @@ impl App {
             (
                 Verb::Yes
                 | Verb::No
+                | Verb::Never
                 | Verb::YesChat
                 | Verb::YesAll
                 | Verb::YesKind

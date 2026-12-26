@@ -13,6 +13,7 @@ pub mod home_pane;
 pub mod idle;
 pub mod launch;
 pub mod lock;
+pub mod login;
 pub mod mode;
 pub mod monitor;
 pub mod moves;

@@ -27,6 +27,7 @@ pub enum Verb {
     Stay,
     Yes,
     No,
+    Never,
     YesChat,
     YesAll,
     YesKind,
@@ -42,7 +43,7 @@ pub enum Verb {
 }
 
 /// Each verb, its name in `[keys]`, its key, and what the menu calls it.
-const VERBS: [(Verb, &str, &str, &str); 29] = [
+const VERBS: [(Verb, &str, &str, &str); 30] = [
     (Verb::Pane, "pane", "Tab", "the other pane"),
     (Verb::Up, "up", "M-Up", "the chat above"),
     (Verb::Down, "down", "M-Down", "the chat below"),
@@ -60,6 +61,7 @@ const VERBS: [(Verb, &str, &str, &str); 29] = [
     (Verb::Stay, "stay", "", "keep the line here"),
     (Verb::Yes, "yes", "M-y", "yes, this time"),
     (Verb::No, "no", "M-n", "no"),
+    (Verb::Never, "never", "M-q", "never ask this"),
     (Verb::YesChat, "yes_chat", "M-a", "yes to all of its turn"),
     (Verb::YesAll, "yes_all", "M-A", "yes in every chat"),
     (Verb::YesKind, "yes_kind", "M-g", "yes from now on"),

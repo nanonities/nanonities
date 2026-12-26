@@ -85,7 +85,7 @@ impl Home {
         self.mode = ctx.launch_settings()?.permission_mode;
         self.switched = ctx.switched()?;
         let since = self.offer.take();
-        self.offer = fallback::offer(&ctx.store, &ctx.fallback()?, &all).map(|o| {
+        self.offer = fallback::offer(ctx, &all)?.filter(|_| !self.switching).map(|o| {
             let since = since
                 .filter(|(old, _)| old.reads_as(&o))
                 .map_or_else(Instant::now, |s| s.1);

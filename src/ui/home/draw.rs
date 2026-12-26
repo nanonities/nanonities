@@ -5,6 +5,7 @@ use super::asks::{Key, key_of, offered};
 use super::input::{AskButton, told_kinds};
 use super::known::Host;
 use super::run::TICK;
+use crate::app::fallback::Choice;
 use crate::app::headless::CONFIRM;
 use crate::app::home_pane::Report;
 use crate::app::mode;
@@ -151,19 +152,26 @@ impl Home {
         let Some((id, a)) = self.ask() else {
             let Some(offer) = self.switch() else { return out };
             let limit = offer.limit.text(seconds());
-            let says = format!("! claude: {limit}. Should I switch to {}?", offer.to);
+            let ask = if offer.installed {
+                format!("Should I switch to {}?", offer.to)
+            } else {
+                format!("{} could go on, but it is not installed.", offer.from.other())
+            };
+            let says = format!("! {}: {limit}. {ask}", offer.from);
             let lines = whole(&says, width).into_iter().enumerate();
             out.extend(lines.map(|(i, l)| (if i == 0 { head(l) } else { Line::from(l).yellow().bold() }, None)));
-            for (verb, what, yes) in [
-                (
-                    Verb::Yes,
-                    "yes: the stopped chats go on there, new ones start there",
-                    true,
-                ),
-                (Verb::No, "no", false),
-            ] {
+            let yes = match offer.from {
+                Harness::Claude => "yes: the stopped chats go on there, new ones start there",
+                Harness::Pi => "yes: the stopped chats go on there",
+            };
+            let yes = offer.installed.then_some((Verb::Yes, yes, Choice::Yes));
+            let no = [
+                (Verb::No, "no", Choice::No),
+                (Verb::Never, "never ask this, in any project", Choice::Never),
+            ];
+            for (verb, what, choice) in yes.into_iter().chain(no) {
                 let lines = whole(&format!("  {}  {what}", label(verb)), width).into_iter();
-                out.extend(lines.map(|l| (Line::from(l).cyan(), Some(AskButton::Switch(yes)))));
+                out.extend(lines.map(|l| (Line::from(l).cyan(), Some(AskButton::Switch(choice)))));
             }
             return out;
         };

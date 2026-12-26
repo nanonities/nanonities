@@ -2,7 +2,7 @@
 
 use super::Home;
 use super::input::Action;
-use crate::app::fallback::Offer;
+use crate::app::fallback::{Choice, Offer};
 use crate::app::target::Target;
 use crate::domain::clock::Timestamp;
 use crate::domain::nitty::NittyId;
@@ -46,16 +46,23 @@ impl Home {
         self.ask().filter(|(_, a)| a.questions.is_empty())
     }
 
-    /// The question whether to switch to the fallback; it comes after all that
+    /// The question whether to switch to the other harness; it comes after all that
     /// the chats ask.
     pub(super) fn switch(&self) -> Option<&Offer> {
-        self.offer.as_ref().filter(|_| self.ask().is_none()).map(|o| &o.0)
+        self.offer
+            .as_ref()
+            .filter(|_| !self.switching && self.ask().is_none())
+            .map(|o| &o.0)
     }
 
     /// The answer to it, if it was on screen long enough to be read.
-    pub(super) fn choose(&mut self, yes: bool, now: Instant) -> Action {
+    pub(super) fn choose(&mut self, choice: Choice, now: Instant) -> Action {
         self.sync(now);
-        if self.switch().is_none() {
+        let Some(offer) = self.switch() else {
+            return Action::None;
+        };
+        if choice == Choice::Yes && !offer.installed {
+            self.status = format!("{} is not installed", offer.from.other());
             return Action::None;
         }
         let Some((offer, _)) = self
@@ -66,7 +73,7 @@ impl Home {
             return Action::None;
         };
         self.status.clear();
-        Action::Fallback(offer, yes)
+        Action::Fallback(offer, choice)
     }
 
     /// Takes note of what is asked now, on screen from `now` if it is new.

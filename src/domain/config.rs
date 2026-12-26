@@ -72,13 +72,17 @@ pub struct Layer {
     /// `ClaudeCfg`.
     #[serde(default)]
     pub claude: ClaudeCfg,
-    /// Where chats go on when claude is at its usage limit; none when unset.
+    /// Where chats go on when their harness is at its usage limit; unset, on
+    /// the other harness.
     #[serde(default)]
     pub fallback: FallbackCfg,
+    /// Whether n8s asks to switch harness at a usage limit; it does when
+    /// unset. "Never ask" sets it to false in the user's own file.
+    pub switch_at_limit: Option<bool>,
 }
 
-/// The harness that takes over at claude's usage limit (`fallback.rs`), and
-/// its model; without `llm`, that harness's own default.
+/// The harness that takes over at another one's usage limit (`fallback.rs`),
+/// and its model; without `llm`, that harness's own default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FallbackCfg {
@@ -90,34 +94,29 @@ pub struct FallbackCfg {
 pub enum BadFallback {
     #[error("[fallback] names an llm but no harness")]
     NoHarness,
-    #[error("[fallback] harness cannot be claude: the limit is claude's own")]
-    Claude,
-    #[error("[fallback] llm `{0}` runs only on claude, whose limit it would share")]
+    #[error("[fallback] llm `{0}` runs only on claude")]
     ClaudeModel(String),
 }
 
 impl FallbackCfg {
-    /// The layer that a chat on the fallback starts with; none when no
-    /// fallback is set.
-    pub fn layer(&self) -> Result<Option<Layer>, BadFallback> {
-        let Some(harness) = self.harness else {
-            return if self.llm.is_some() {
-                Err(BadFallback::NoHarness)
-            } else {
-                Ok(None)
-            };
-        };
-        if harness == Harness::Claude {
-            return Err(BadFallback::Claude);
+    pub fn check(&self) -> Result<(), BadFallback> {
+        match (self.harness, &self.llm) {
+            (None, Some(_)) => Err(BadFallback::NoHarness),
+            (Some(Harness::Pi), Some(l)) if is_claude_model(l) => Err(BadFallback::ClaudeModel(l.clone())),
+            _ => Ok(()),
         }
-        if let Some(l) = self.llm.as_ref().filter(|l| is_claude_model(l)) {
-            return Err(BadFallback::ClaudeModel(l.clone()));
-        }
-        Ok(Some(Layer {
-            harness: Some(harness),
-            llm: self.llm.clone(),
+    }
+
+    /// The layer that a chat starts with when it goes on from one on `from`:
+    /// the other harness, with the model that this names for it.
+    pub fn after(&self, from: Harness) -> Result<Layer, BadFallback> {
+        self.check()?;
+        let to = from.other();
+        Ok(Layer {
+            harness: Some(to),
+            llm: self.llm.clone().filter(|_| self.harness == Some(to)),
             ..Layer::default()
-        }))
+        })
     }
 }
 
@@ -366,6 +365,7 @@ impl Layer {
         self.claude.without = top.claude.without.or(self.claude.without);
         self.fallback.harness = top.fallback.harness.or(self.fallback.harness);
         self.fallback.llm = top.fallback.llm.or(self.fallback.llm);
+        self.switch_at_limit = top.switch_at_limit.or(self.switch_at_limit);
         self
     }
 }
@@ -415,17 +415,22 @@ pub fn is_claude_model(llm: &str) -> bool {
 
 /// Settings for a session not started yet: a Claude model always runs on
 /// the claude CLI. `cli` is the last layer; when it asks for another
-/// harness without naming a model, the configured Claude model is left out
-/// and that harness uses its own default.
+/// harness without naming a model, the configured model of the other one is
+/// left out and that harness uses its own default.
 pub fn resolve_new(layers: impl IntoIterator<Item = Layer>, cli: Layer) -> Settings {
     let other_asked = cli.llm.is_none() && cli.harness.is_some_and(|h| h != Harness::Claude);
-    let mut merged = layers.into_iter().fold(Layer::default(), Layer::over).over(cli);
+    let claude_asked = cli.llm.is_none() && cli.harness == Some(Harness::Claude);
+    let configured = layers.into_iter().fold(Layer::default(), Layer::over);
+    let on_claude = configured.harness == Some(Harness::Claude);
+    let mut merged = configured.over(cli);
     if merged.llm.as_deref().is_some_and(is_claude_model) {
         if other_asked {
             merged.llm = None;
         } else {
             merged.harness = Some(Harness::Claude);
         }
+    } else if claude_asked && !on_claude {
+        merged.llm = None;
     }
     resolve([merged])
 }
@@ -480,18 +485,40 @@ mod tests {
     }
 
     #[test]
-    fn the_fallback_is_merged_by_key_and_never_claude() {
-        let of = |a: &str, b: &str| layer(a).over(layer(b)).fallback.layer();
-        assert_eq!(of("", ""), Ok(None));
-        let l = of("[fallback]\nharness = 'pi'", "[fallback]\nllm = 'xai/grok-4.7'");
-        let l = l.unwrap().unwrap();
-        assert_eq!((l.harness, l.llm.as_deref()), (Some(Harness::Pi), Some("xai/grok-4.7")));
-        assert_eq!(of("[fallback]\nllm = 'x/y'", ""), Err(BadFallback::NoHarness));
-        assert_eq!(of("[fallback]\nharness = 'claude'", ""), Err(BadFallback::Claude));
+    fn the_fallback_is_the_other_harness_and_merged_by_key() {
+        let of = |a: &str, b: &str, from| {
+            let l = layer(a).over(layer(b)).fallback.after(from)?;
+            Ok((l.harness.unwrap(), l.llm))
+        };
+        let (pi, claude) = (Harness::Pi, Harness::Claude);
+        assert_eq!(of("", "", claude), Ok((pi, None)));
+        assert_eq!(of("", "", pi), Ok((claude, None)));
+        let two = ("[fallback]\nharness = 'pi'", "[fallback]\nllm = 'xai/grok-4.7'");
+        assert_eq!(of(two.0, two.1, claude), Ok((pi, Some("xai/grok-4.7".into()))));
+        assert_eq!(of(two.0, two.1, pi), Ok((claude, None)), "its model is pi's");
+        let opus = "[fallback]\nharness = 'claude'\nllm = 'opus'";
+        assert_eq!(of(opus, "", pi), Ok((claude, Some("opus".into()))));
+        assert_eq!(of("[fallback]\nllm = 'x/y'", "", pi), Err(BadFallback::NoHarness));
         assert!(matches!(
-            of("[fallback]\nharness = 'pi'\nllm = 'opus'", ""),
+            of("[fallback]\nharness = 'pi'\nllm = 'opus'", "", claude),
             Err(BadFallback::ClaudeModel(_))
         ));
+    }
+
+    #[test]
+    fn the_harness_asked_for_does_not_get_the_model_of_the_other() {
+        let on = |harness| Layer {
+            harness: Some(harness),
+            ..Layer::default()
+        };
+        let of = |config: &str, asked| resolve_new([layer(config)], on(asked)).llm;
+        assert_eq!(of("harness = 'pi'\nllm = 'xai/grok-4.7'", Harness::Claude), None);
+        assert_eq!(of("llm = 'xai/grok-4.7'", Harness::Claude), None);
+        assert_eq!(of("harness = 'claude'\nllm = 'opus'", Harness::Pi), None);
+        assert_eq!(
+            of("harness = 'claude'\nllm = 'my-gateway'", Harness::Claude).as_deref(),
+            Some("my-gateway")
+        );
     }
 
     #[test]

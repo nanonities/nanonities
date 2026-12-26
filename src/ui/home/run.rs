@@ -3,7 +3,7 @@
 use super::Home;
 use super::input::Action;
 use crate::app::ctx::Ctx;
-use crate::app::fallback;
+use crate::app::fallback::{self, Choice, Offer};
 use crate::app::home_pane;
 use crate::app::mode;
 use crate::app::monitor;
@@ -51,6 +51,17 @@ pub(super) fn send(store: &Store, t: Target, text: String) -> InFlight {
     std::thread::spawn(move || {
         let sent = Ctx::new(Store { root }).and_then(|ctx| submit::submit(&ctx, t, &text));
         let _ = tx.send((text, sent));
+    });
+    rx
+}
+
+/// Asking a harness for its login takes a moment: not on the thread that draws.
+fn switch(store: &Store, offer: Offer) -> Receiver<Result<String>> {
+    let (tx, rx) = mpsc::channel();
+    let root = store.root.clone();
+    std::thread::spawn(move || {
+        let done = Ctx::new(Store { root }).and_then(|ctx| fallback::choose(&ctx, &offer, Choice::Yes));
+        let _ = tx.send(done);
     });
     rx
 }
@@ -111,6 +122,8 @@ struct Pane<'a> {
     /// When the chats were last read; None: read them now.
     loaded: Option<Instant>,
     in_flight: Option<InFlight>,
+    /// A yes to the other harness, and what came of it.
+    switching: Option<Receiver<Result<String>>>,
     closing: Option<JoinHandle<()>>,
     /// The stamp of the last report shown here.
     last_report: Option<String>,
@@ -144,6 +157,7 @@ impl<'a> Pane<'a> {
             shared_target: None,
             loaded: None,
             in_flight: None,
+            switching: None,
             closing: None,
             last_report: home_pane::last_report(&ctx.store).map(|t| t.0),
             last_start: start(ctx),
@@ -191,7 +205,7 @@ impl<'a> Pane<'a> {
         if moved || news.is_some() || self.loaded.is_none_or(|t| t.elapsed() >= REFRESH) {
             // A failed read shows the last one; the next may succeed.
             let _ = self.home.load(self.ctx, &mut self.reader);
-            // The switch to the fallback changes it, and its end.
+            // A switch at a usage limit changes it, and its end.
             if let Ok(default) = self.ctx.default_harness() {
                 self.harnesses = (default, default.other());
                 self.home.editor.default_harness = default;
@@ -230,6 +244,11 @@ impl<'a> Pane<'a> {
             self.in_flight = None;
             self.loaded = None;
             self.home.arrived(&text, sent, Instant::now());
+        }
+        if let Some(done) = self.switching.as_ref().and_then(|w| w.try_recv().ok()) {
+            (self.switching, self.loaded) = (None, None);
+            self.home.switching = false;
+            self.home.status = done.unwrap_or_else(|e| format!("no switch: {e:#}"));
         }
     }
 
@@ -274,10 +293,16 @@ impl<'a> Pane<'a> {
                 run::show(ctx, id, true).map(drop)
             }
             Action::Step(id) => run::show(ctx, id, false).map(drop),
-            Action::Fallback(offer, yes) => {
-                // Read again: the answer changes what new chats start on.
+            Action::Fallback(offer, Choice::Yes) => {
+                self.home.switching = true;
+                self.home.status = format!("switching to {}…", offer.to);
+                self.switching = Some(switch(&ctx.store, offer));
+                Ok(())
+            }
+            Action::Fallback(offer, choice) => {
                 self.loaded = None;
-                fallback::answer(&ctx.store, &offer, yes)
+                self.home.status = fallback::choose(ctx, &offer, choice)?;
+                Ok(())
             }
             Action::Mode => {
                 self.home.status = mode::toggle(ctx)?;

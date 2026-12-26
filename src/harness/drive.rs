@@ -743,7 +743,7 @@ mod tests {
                     error: Some("at the limit".into()),
                     limit: Some(UsageLimit {
                         kind: LimitKind::FiveHour,
-                        resets: resets.parse().unwrap(),
+                        resets: resets.parse().ok(),
                     }),
                 },
                 (_, word) => Event::Ended {
@@ -768,7 +768,10 @@ mod tests {
         s.next();
         s.read("limited 9");
         let hit = s.live.limit.unwrap();
-        assert_eq!((hit.limit.resets, Some(hit.at)), (9, s.live.turn.as_ref().unwrap().at));
+        assert_eq!(
+            (hit.limit.resets, Some(hit.at)),
+            (Some(9), s.live.turn.as_ref().unwrap().at)
+        );
         // A turn that claude starts by itself fails on it again.
         std::thread::sleep(Duration::from_millis(2));
         s.read("began");
