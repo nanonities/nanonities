@@ -110,20 +110,26 @@ read a small part. Claude's `PreToolUse` hook denies it, including a
 subagent's call. Pi blocks on `tool_call`, which is before the text exists.
 The sizes are a starting value, not a measurement (The slice, point 9).
 
-### claude is at its usage limit
+### A harness is at its usage limit
 
-With `[fallback]` configured, `src/app/fallback.rs` offers to go on elsewhere:
+`src/app/fallback.rs` offers to go on on the other one, from claude to pi and
+from pi to claude. No configuration is needed; `[fallback]` only names the model.
 
-1. The driver keeps the 5-hour or weekly limit that a turn failed on
-   (`Live.limit`; `src/domain/limit.rs`). A short error, such as an overload, is
-   not one.
-2. The timeline asks once for all chats. The answer is kept until the reset, in
-   `.nanonities/fallback.json`.
-3. On a yes the sidebar opens, for each stopped chat, a child on the fallback in
-   the same worktree. Its seed is made without a model, as claude cannot answer.
-   New chats start on the fallback until the reset.
+1. The driver keeps the usage limit that a turn failed on (`Live.limit`;
+   `src/domain/limit.rs`). A short error, such as an overload, is not one.
+2. The timeline asks once for all chats, unless both harnesses are at a limit.
+   The answer is kept in `.nanonities/fallback.json`: for claude until the
+   reset, for pi for the stopped turns only. "Never ask" sets
+   `switch_at_limit = false` in the user's own file.
+3. On a yes, n8s asks the other harness whether it has a login
+   (`src/app/login.rs`). Without one, the harness's own login opens in a popup
+   (`src/ui/login_popup.rs`), and the yes counts once that is done.
+4. The sidebar then opens, for each stopped chat, a child on the other harness
+   in the same worktree. Its seed is made without a model, as the one at its
+   limit cannot answer. After claude's limit, new chats start on pi until the
+   reset.
 
-Only headless chats are covered: on claude's own screen no driver sees the
+Only headless chats are covered: on a harness's own screen no driver sees the
 limit.
 
 ### A chat closes, and a build starts

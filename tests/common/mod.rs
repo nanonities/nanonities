@@ -13,7 +13,7 @@ use nanonities::domain::nitty::RETURN;
 use nanonities::store::Store;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -123,6 +123,7 @@ pub fn lines(store: &Store, id: NittyId) -> Vec<String> {
 /// A claude that speaks stream-json when started with `-p`, and writes a
 /// transcript as claude does.
 const CLAUDE: &str = r#"#!/bin/sh
+[ "$1" = auth ] && { echo '{"loggedIn":true}'; exit 0; }
 printf '%s\0' "$@" > "$N8S_RETURN.args"
 for a in "$@"; do
   case "$last" in --session-id|--resume) sid=$a ;; esac
@@ -176,6 +177,11 @@ while IFS= read -r line; do
       case "$line" in *'"behavior":"allow"'*) reply "made it" ;; *) reply "did not" ;; esac ;;
     "Hand this nitty off:"*) echo "handoff of $N8S_NITTY" > "${N8S_RETURN%return.md}handoff.md"; reply "handed off" ;;
     "fill the context") tokens=190000; reply "full" ;;
+    *"Continues nitty"*"reach the limit") reply "going on" ;;
+    *"meet an overload")
+      say '{"type":"assistant","error":"server_error","parent_tool_use_id":null,"message":{"model":"<synthetic>","content":[{"type":"text","text":"API Error: 529 overloaded"}]}}'
+      say '{"type":"result","subtype":"success","is_error":true,"result":"API Error: 529 overloaded"}'
+      continue ;;
     *"reach the limit")
       # As claude does: which limit it was is only in the transcript, a moment later.
       m='"type":"assistant","error":"rate_limit","message":{"model":"<synthetic>","content":[{"type":"text","text":"You have hit your limit"}]}'
@@ -196,6 +202,76 @@ while IFS= read -r line; do
   end
 done
 "#;
+
+/// A pi that speaks `--mode rpc` as far as a first line needs it, stops at a
+/// usage limit or an overload when told to, and has a login once there is a
+/// file `<itself>.login`.
+const PI: &str = r#"#!/bin/sh
+ready() { [ -e "$0.login" ]; }
+case "$1 $2" in
+  "auth check") ready && echo '{"status":"ready"}' || echo '{"status":"missing"}'; exit 0 ;;
+  "auth login")
+    [ "$3" = nope ] && { echo "Unknown provider: nope"; echo "Providers: openai, xai"; exit 1; } >&2
+    printf 'fake key of %s: ' "$3"; read -r key; echo "$3 $key" > "$0.login"; exit 0 ;;
+  "--list-models ") ready && echo "provider  model" || echo "No models available."; exit 0 ;;
+esac
+printf '%s\0' "$@" > "$N8S_RETURN.args"
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$N8S_RETURN.lines"
+  id=$(printf '%s\n' "$line" | sed 's/.*"id":"\(n8s-[0-9]*\)".*/\1/')
+  answer() { printf '%s\n' "{\"id\":\"$id\",\"type\":\"response\",\"command\":\"$1\",\"success\":true,\"data\":$2}"; }
+  fails() { printf '%s\n' "{\"type\":\"message_end\",\"message\":{\"role\":\"assistant\",\"stopReason\":\"error\",\"errorMessage\":\"$1\"}}"; }
+  case "$line" in
+    *'"get_commands"'*) answer get_commands '{"commands":[]}' ;;
+    *'"type":"prompt"'*)
+      answer prompt '{"disposition":"started"}'
+      printf '%s\n' '{"type":"agent_start"}'
+      case "$line" in
+        *"Continues nitty"*) ;;
+        *'reach the limit"'*) fails "403 You have run out of credits" ;;
+        *'meet an overload"'*) fails "529 overloaded_error" ;;
+      esac
+      printf '%s\n' '{"type":"agent_end","messages":[],"willRetry":false}' '{"type":"agent_settled","aborted":false}' ;;
+  esac
+done
+"#;
+
+/// The fake pi, with a login or without one.
+pub fn fake_pi(env: &Env, login: bool) -> PathBuf {
+    let pi = env.dir.path().join("switch-pi");
+    program(&pi, PI);
+    if login {
+        fs::write(pi.with_extension("login"), "").unwrap();
+    }
+    pi
+}
+
+pub fn program(path: &Path, text: &str) {
+    fs::write(path, text).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// Waits until a pane shows `text`, wherever its lines break.
+#[track_caller]
+pub fn sees(env: &Env, pane: &str, text: &str) {
+    let screen = || env.ctx.tmux.capture(pane).unwrap();
+    let words = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let start = Instant::now();
+    while !words(screen()).contains(text) {
+        assert!(start.elapsed().as_secs() < 10, "no {text:?} in\n{}", screen());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Nothing is asked about a switch, for a while.
+#[track_caller]
+pub fn not_asked(env: &Env, pane: &str) {
+    for _ in 0..20 {
+        let screen = env.ctx.tmux.capture(pane).unwrap();
+        assert!(!screen.contains("Should I switch"), "{screen}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
 
 /// The same project with `headless = true` and the fake claude, whose path
 /// comes with it. Only for a binary with one test.
@@ -280,6 +356,20 @@ impl<'a> Terminals<'a> {
         let args = ["-S", &self.server.0, "send-keys"];
         let status = Command::new("tmux").args(args).args(keys).status().unwrap();
         assert!(status.success());
+    }
+
+    /// What it shows, with a popup.
+    pub fn sees(&self, text: &str) {
+        let screen = || {
+            let args = ["-S", &self.server.0, "capture-pane", "-p"];
+            let out = Command::new("tmux").args(args).output().unwrap();
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let start = Instant::now();
+        while !screen().contains(text) {
+            assert!(start.elapsed().as_secs() < 10, "no {text:?} in\n{}", screen());
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
 
     pub fn clients(&self) -> usize {
