@@ -49,6 +49,8 @@ enum Spot {
     Chat(NittyId),
     /// The branches of this heading that are over.
     Fold(NittyId),
+    /// The search in the conversations.
+    Said,
 }
 
 /// Both sections in one list, as the cursor walks them.
@@ -111,6 +113,11 @@ struct Search {
     hits: Vec<Hit>,
     /// The chosen hit.
     at: usize,
+    /// There is a row, above the hits, that looks in the conversations: from
+    /// the first letter until that is done.
+    said_row: bool,
+    /// It is the chosen one, not a hit.
+    on_said: bool,
     /// The first line of the hits shown.
     offset: usize,
     /// The lists' own `offset` when it opened.
@@ -351,7 +358,8 @@ impl App {
     }
 
     fn hit(&self) -> Option<NittyId> {
-        self.search.hits.get(self.search.at).map(|h| h.id)
+        let s = &self.search;
+        s.hits.get(s.at).filter(|_| !s.on_said).map(|h| h.id)
     }
 
     fn searching(&self) -> bool {
@@ -403,7 +411,28 @@ impl App {
                 search::search(&self.search.docs, &input.text, EXCERPT)
             };
             (self.search.at, self.search.offset) = (0, 0);
+            self.search.said_row = !input.text.trim().is_empty();
+            // With nothing else found, Enter goes there at once.
+            self.search.on_said = self.search.said_row && self.search.hits.is_empty();
+            self.status.clear();
         }
+    }
+
+    /// What is typed, looked for in `docs`, which hold the conversations too.
+    /// The first chat found only there is chosen. The next letter filters
+    /// without them again.
+    fn found_said(&mut self, docs: &[Doc]) {
+        let Some(input) = self.input.as_ref().filter(|i| i.kind == Kind::Search) else {
+            return;
+        };
+        let hits = search::search(docs, &input.text, EXCERPT);
+        let first = hits.iter().position(|h| h.field == Field::Said);
+        if first.is_none() && !hits.is_empty() {
+            self.status = "Nothing more in the conversations.".into();
+        }
+        let s = &mut self.search;
+        (s.hits, s.at) = (hits, first.unwrap_or(0));
+        (s.said_row, s.on_said) = (false, false);
     }
 
     fn new_input(&self, kind: Kind, label: &str) -> Input {

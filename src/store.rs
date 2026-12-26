@@ -81,7 +81,8 @@ impl Store {
         Ok(out)
     }
 
-    /// What search reads: every nitty's title, seed and return.
+    /// What search reads: every nitty's title, seed and return. What was said
+    /// is added by `app::conversation::docs_with_said`.
     pub fn docs(&self) -> Result<Vec<crate::domain::search::Doc>> {
         let doc = |n: Nitty| {
             // A return that cannot be read hides only itself.

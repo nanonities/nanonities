@@ -136,7 +136,11 @@ fn list(ctx: &Ctx) -> Result<()> {
 }
 
 fn search(store: &Store, words: &str) -> Result<()> {
-    let hits = search::search(&store.docs()?, words, search::EXCERPT);
+    let hits = search::search(
+        &nanonities::app::conversation::docs_with_said(store)?,
+        words,
+        search::EXCERPT,
+    );
     if hits.is_empty() {
         eprintln!("nothing found");
     }
