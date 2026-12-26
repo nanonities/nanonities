@@ -261,8 +261,10 @@ fn a_split_is_a_heading_with_branches_at_most_two_levels_deep() {
     let mut rows = forest();
     rows[6].question = Some("ctrl+r?".into());
     rows[8].waiting = false;
-    let mut app = App::default();
-    app.cursor = Some(NittyId(1));
+    let mut app = App {
+        cursor: Some(NittyId(1)),
+        ..App::default()
+    };
     let s = body(&mut app, &rows);
     let since = &s[8][s[8].len() - 4..];
     assert_eq!(
@@ -939,7 +941,7 @@ fn the_cursor_walks_the_list_and_follows_a_new_shown_nitty() {
     rows[2].shown = true;
     app.settle(&rows);
     assert_eq!(app.cursor, Some(NittyId(3)), "a cut's reply takes the cursor");
-    app.key(code(KeyCode::Down), &rows, t);
+    app.key(code(KeyCode::Up), &rows, t);
     app.settle(&rows);
     assert_eq!(app.cursor, Some(NittyId(1)), "and it stays where the user moves it");
 }
@@ -1274,7 +1276,7 @@ fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
 fn renders_the_open_chats_then_the_closed_ones() {
     let mut rows = vec![
         item(NittyId(1), None, 1, State::Closed, 1),
-        item(NittyId(2), Some(NittyId(1)), 2, State::Open, 3),
+        item(NittyId(2), None, 2, State::Open, 3),
         item(NittyId(3), None, 1, State::Proposed, 2),
     ];
     rows[0].topic = Some((Id::Local(1), "rust".into()));

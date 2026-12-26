@@ -531,6 +531,20 @@ mod tests {
     }
 
     #[test]
+    fn the_hours_of_a_finished_chat_are_merged_and_in_seconds() {
+        let of = |a: &str, b: &str| resolve([layer(a), layer(b)]).finished;
+        let start = FinishedLimits {
+            after: 3_600,
+            away: 300,
+            real: 8 * 3_600,
+        };
+        assert_eq!(of("", ""), start);
+        let half = FinishedLimits { real: 1_800, ..start };
+        assert_eq!(of("[finished]\nhours = 0.5", "[finished]\nafter = 60"), half);
+        assert_eq!(of("[finished]\nhours = 3", "[finished]\nhours = 0").real, 0);
+    }
+
+    #[test]
     fn defaults_to_pi_and_the_harness_model() {
         let s = resolve([]);
         assert_eq!(s.harness, Harness::Pi);
