@@ -32,6 +32,7 @@ use crate::domain::keys::Keys;
 use crate::domain::nitty::NittyId;
 use crate::domain::search::{self, Doc, Field, Hit};
 use crate::domain::visits::Visits;
+use crate::store::oversize::Oversize;
 use crate::store::topics::Id;
 use crate::ui::menu::Menu;
 use ratatui::layout::Rect;
@@ -192,6 +193,8 @@ pub struct App {
     pub frame: usize,
     /// The chats waiting for a lock (`n8s lock`), and the lock's name.
     pub locks: Vec<(NittyId, String)>,
+    /// The files of shared decisions above their limit.
+    pub oversize: Vec<Oversize>,
 }
 
 impl Default for App {
@@ -233,6 +236,7 @@ impl Default for App {
             readings: BTreeMap::new(),
             frame: 0,
             locks: Vec::new(),
+            oversize: Vec::new(),
         }
     }
 }

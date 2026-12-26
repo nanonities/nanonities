@@ -11,6 +11,7 @@ use crate::domain::nitty::{NittyId, State};
 use crate::domain::search::Doc;
 use crate::domain::text::wide;
 use crate::harness::driver::{Call, Job};
+use crate::store::oversize::Oversize;
 use crate::store::topics::Id;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -731,6 +732,31 @@ fn chats_waiting_for_a_lock_have_a_line_each() {
     );
     app.locks.clear();
     assert!(!screen(&mut app, &rows, 20).iter().any(|l| l.contains("lock")));
+}
+
+#[test]
+fn files_that_are_too_large_are_told_above_the_foot() {
+    let rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
+    let file = |name: &str, size, limit| Oversize {
+        name: name.into(),
+        size,
+        limit,
+    };
+    let mut app = App::default();
+    assert!(!screen(&mut app, &rows, 20).iter().any(|l| l.contains("KB")));
+    app.oversize = vec![file("AGENTS.md", 9, 8), file("n8s/AGENTS.md", 106, 40)];
+    let s = screen(&mut app, &rows, 20);
+    assert_eq!(s[18].trim_end(), "AGENTS.md: 9 of 8 KB");
+    assert_eq!(s[19].trim_end(), "n8s/AGENTS.md: 106 of 40 KB");
+    app.oversize.push(file("z/AGENTS.md", 41, 40));
+    assert_eq!(screen(&mut app, &rows, 20)[19].trim_end(), "2 more files too large");
+    // A long name gives way to the size.
+    app.oversize = vec![file("a-topic-with-a-long-name/AGENTS.md", 41, 40)];
+    let s = screen(&mut app, &rows, 20);
+    assert!(
+        s[19].starts_with("a-topic") && s[19].trim_end().ends_with(": 41 of 40 KB"),
+        "{s:?}"
+    );
 }
 
 #[test]

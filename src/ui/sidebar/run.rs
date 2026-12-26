@@ -21,6 +21,7 @@ use crate::app::target::{self, Target};
 use crate::domain::clock;
 use crate::domain::config::Settings;
 use crate::domain::nitty::NittyId;
+use crate::store::oversize::oversize;
 use crate::store::selected;
 use crate::ui::band;
 use crate::ui::keys::{Bar, Fresh, asked};
@@ -212,6 +213,7 @@ impl<'a> Pane<'a> {
         }
         self.app.foot = foot(&self.rows, 30, clock::seconds());
         self.app.locks = lock::waiting(&ctx.store);
+        self.app.oversize = oversize(&ctx.store);
         self.watched = self.rows.iter().filter_map(watch).collect();
         self.memory.fill(&mut self.rows);
         if let Err(e) = publish(ctx, &self.rows, &mut self.sent) {
