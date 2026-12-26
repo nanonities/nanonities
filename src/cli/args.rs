@@ -153,6 +153,12 @@ pub enum Cmd {
         provider: Option<String>,
         #[arg(long)]
         switch: bool,
+        /// Its logout instead.
+        #[arg(long, conflicts_with = "switch")]
+        out: bool,
+        /// pi saves a key instead of signing in with an account.
+        #[arg(long)]
+        api_key: bool,
     },
     /// Every chat in one scroll, above the main area.
     #[command(hide = true)]

@@ -214,6 +214,7 @@ impl<'a> Pane<'a> {
         } else {
             self.home.poll(false);
         }
+        self.home.suggestions.load(store, &self.home.editor.text());
         self.home.readings = monitor::load(store);
         if moved
             && !here
@@ -318,6 +319,10 @@ impl<'a> Pane<'a> {
                 band::toggle_stats(&ctx.store)?;
                 self.home.follow_band(&ctx.store);
                 Ok(())
+            }
+            Action::Start(text) => {
+                home_pane::show(ctx, Target::New { other: false }, true)?;
+                self.send(text)
             }
             Action::New(other) => home_pane::show(ctx, Target::New { other }, true).map(drop),
             // A second esc, pressed to be sure, would interrupt the turn.

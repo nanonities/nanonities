@@ -10,6 +10,7 @@ pub mod map;
 pub mod menu;
 pub mod pane;
 pub mod sidebar;
+pub mod slash;
 pub mod stats;
 pub mod stats_box;
 pub mod timeline;

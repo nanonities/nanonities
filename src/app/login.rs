@@ -2,6 +2,7 @@
 //! (`login_popup.rs`). n8s never sees a password or a key.
 
 use crate::app::ctx::Ctx;
+use crate::app::target::Target;
 use crate::domain::config::{self, Layer, Settings};
 use crate::domain::harness::Harness;
 use crate::harness::default_command;
@@ -17,10 +18,15 @@ use std::time::Duration;
 /// The longest a harness may take to say whether it has a login.
 const LIMIT: Duration = Duration::from_secs(20);
 
+/// pi's own flag, which the user may write too.
+const API_KEY: &str = "--api-key";
+
 pub struct Login {
     pub harness: Harness,
     /// The one pi logs in to: `xai`. None: any of them, and claude's only one.
     pub provider: Option<String>,
+    /// pi saves a key instead of signing in with an account.
+    pub api_key: bool,
     program: String,
 }
 
@@ -36,17 +42,19 @@ impl Login {
         Login {
             harness: s.harness,
             provider: provider.filter(|_| s.harness == Harness::Pi),
+            api_key: false,
             program: program.unwrap_or_else(|| default_command(s.harness).into()),
         }
     }
 
-    /// The one of `harness`, at `provider` if it is named.
+    /// The one of `harness`, at `provider` if it is named, for pi.
     pub fn at(ctx: &Ctx, harness: Harness, provider: Option<String>) -> Result<Login> {
         let on = Layer {
             harness: Some(harness),
             ..Layer::default()
         };
         let of = Login::of(&config::resolve_new([ctx.configured()?], on));
+        let provider = provider.filter(|_| harness == Harness::Pi);
         Ok(Login { provider, ..of })
     }
 
@@ -91,10 +99,14 @@ impl Login {
         Ok(all.split(',').map(|p| p.trim().to_string()).collect())
     }
 
-    /// Its own login, for the terminal it is run in.
-    pub fn command(&self) -> Command {
+    /// Its own login, or its logout, for the terminal it is run in.
+    pub fn command(&self, out: bool) -> Command {
         let mut c = Command::new(&self.program);
-        c.args(["auth", "login"]).args(&self.provider);
+        c.args(["auth", if out { "logout" } else { "login" }])
+            .args(&self.provider);
+        if self.api_key && !out && self.harness == Harness::Pi {
+            c.arg(API_KEY);
+        }
         c
     }
 
@@ -125,11 +137,36 @@ impl Login {
     }
 }
 
+/// What a user wrote after `/login`, or in the popup: the provider, and
+/// whether it is to save a key.
+pub fn wanted(text: &str) -> (Option<&str>, bool) {
+    let key = text.split_whitespace().any(|w| w == API_KEY);
+    (text.split_whitespace().find(|w| !w.starts_with('-')), key)
+}
+
 /// Opens the login of `harness` in a popup. `switch`: a yes to go on there at
 /// a usage limit waits for it (`fallback.rs`).
 pub fn open(ctx: &Ctx, harness: Harness, provider: Option<&str>, switch: bool) -> Result<()> {
+    popup(ctx, harness, provider, if switch { &["--switch"] } else { &[] })
+}
+
+/// `/login` and `/logout`, for the harness of the chat the line was for.
+/// `text`: what followed.
+pub fn asked(ctx: &Ctx, t: Target, text: &str, out: bool) -> Result<()> {
+    let default = ctx.default_harness()?;
+    let harness = match t {
+        Target::Chat(id) => ctx.store.get(id)?.harness().unwrap_or(default),
+        Target::New { other: true } => default.other(),
+        Target::New { other: false } => default,
+    };
+    let (provider, key) = wanted(text);
+    let flags = [out.then_some("--out"), key.then_some(API_KEY)];
+    popup(ctx, harness, provider, &flags.into_iter().flatten().collect::<Vec<_>>())
+}
+
+fn popup(ctx: &Ctx, harness: Harness, provider: Option<&str>, flags: &[&str]) -> Result<()> {
     let mut argv = vec![ctx.exe(), "login".into(), harness.to_string()];
     argv.extend(provider.map(|p| format!("--provider={p}")));
-    argv.extend(switch.then(|| "--switch".into()));
+    argv.extend(flags.iter().map(|f| f.to_string()));
     ctx.tmux.popup(&argv, &ctx.pane_env(), &ctx.store.root)
 }

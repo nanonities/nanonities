@@ -1404,7 +1404,7 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
     for (sent, cut, status) in [
         (Sent::Here, None, ""),
         (Sent::New(NittyId(2)), None, ""),
-        (Sent::Feedback, None, ""),
+        (Sent::Popup, None, ""),
         (Sent::NewSubject, Some(now), ""),
         (
             Sent::Split,

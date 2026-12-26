@@ -617,6 +617,10 @@ pub fn run(
         if stopped {
             break 'run;
         }
+        if let Some(all) = s.driver.commands() {
+            // Only the list in the input is older without it.
+            let _ = crate::harness::commands::save(store, harness, &all);
+        }
         s.settle(Instant::now());
         late_limit(&mut s, transcript.as_deref());
         let back = s.approved();

@@ -11,6 +11,7 @@
 use crate::domain::clock::seconds;
 use crate::domain::entry::fold;
 use crate::domain::limit::UsageLimit;
+use crate::domain::slash::Slash;
 use crate::harness::driver::{Answer, Ask, Driver, Event, Question, command};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -18,6 +19,28 @@ use std::time::{Duration, Instant};
 
 /// pi's own commands that its protocol has a request for.
 const OWN: [&str; 3] = ["compact", "model", "thinking"];
+/// Its other ones, which need its own screen (pi 1.11.0, `slash-commands.js`);
+/// its protocol does not list them.
+const SCREEN: [(&str, &str); 18] = [
+    ("settings", "its settings"),
+    ("tree", "go to another branch of the session"),
+    ("scoped-models", "the models its key goes through"),
+    ("export", "write the session to a file"),
+    ("import", "take a session from a file"),
+    ("share", "share the session"),
+    ("bug", "report a bug to pi's developers"),
+    ("copy", "copy the last reply"),
+    ("name", "name the session"),
+    ("session", "about the session"),
+    ("changelog", "what changed in pi"),
+    ("hotkeys", "its keys"),
+    ("fork", "a new session from an earlier line"),
+    ("clone", "a copy of the session"),
+    ("trust", "trust the project"),
+    ("resume", "another session"),
+    ("reload", "read its extensions and settings again"),
+    ("quit", "end pi"),
+];
 /// The longest line made of what an extension or a failed try says.
 const TOLD_MAX: usize = 200;
 
@@ -25,6 +48,8 @@ const TOLD_MAX: usize = 200;
 pub struct Pi {
     /// The commands of extensions, templates and skills.
     commands: BTreeSet<String>,
+    /// All it has, until they are taken.
+    told: Option<Vec<Slash>>,
     requests: u32,
     /// The request of the last line, until pi answers it.
     open: Option<String>,
@@ -163,6 +188,26 @@ impl Pi {
                 .flatten()
                 .map(|c| s(&c["name"]).to_string())
                 .collect();
+            let theirs = v["data"]["commands"].as_array().into_iter().flatten();
+            let mut told: Vec<Slash> = theirs
+                .map(|c| Slash::new(s(&c["name"]), "", s(&c["description"])))
+                .collect();
+            let own = [
+                Slash::new("model", "<provider/id>", "the model of this chat"),
+                Slash::new("compact", "<what to keep>", "make the context of this chat smaller"),
+                Slash::new("thinking", "<level>", "off, minimal, low, medium, high, xhigh or max"),
+            ];
+            let screen = SCREEN.map(|(name, what)| Slash {
+                screen: true,
+                ..Slash::new(name, "", what)
+            });
+            for c in own.into_iter().chain(screen) {
+                // An extension may take the name.
+                if !self.commands.contains(&c.name) {
+                    told.push(c);
+                }
+            }
+            self.told = Some(told);
             // Whatever it says, it takes lines now.
             return vec![Event::Ready];
         }
@@ -255,6 +300,10 @@ impl Driver for Pi {
             _ if OWN.contains(&name) => None,
             _ => Some(format!("/{name} needs pi's own screen: alt+shift+r opens it.")),
         }
+    }
+
+    fn commands(&mut self) -> Option<Vec<Slash>> {
+        self.told.take()
     }
 
     fn line(&mut self, text: &str) -> Vec<String> {
@@ -400,6 +449,13 @@ mod tests {
             ],
         );
         assert_eq!(e, [Event::Ready]);
+        let told = p.commands().unwrap();
+        let screen = |name: &str| told.iter().find(|s| s.name == name).map(|s| s.screen);
+        assert_eq!(
+            [screen("ask"), screen("thinking"), screen("tree")],
+            [Some(false), Some(false), Some(true)]
+        );
+        assert_eq!(p.commands(), None, "once");
         p
     }
 

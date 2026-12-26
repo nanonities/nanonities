@@ -9,6 +9,7 @@ use anyhow::Result;
 use clap::Parser;
 use nanonities::app::ctx::Ctx;
 use nanonities::app::launch::Opened;
+use nanonities::app::login::Login;
 use nanonities::app::run::{self, Closed};
 use nanonities::app::{create, feedback, lock, moves, shift};
 use nanonities::domain::classify::Verdict;
@@ -66,7 +67,13 @@ fn main() -> Result<()> {
             harness,
             provider,
             switch,
-        } => login_popup::run(&ctx()?, harness, provider, switch)?,
+            out,
+            api_key,
+        } => {
+            let ctx = ctx()?;
+            let login = Login::at(&ctx, harness, provider)?;
+            login_popup::run(&ctx, Login { api_key, ..login }, switch, out)?
+        }
         Cmd::Feedback { id, take } => write_feedback(&ctx()?, id, take)?,
         Cmd::Timeline => timeline::run(&ctx()?)?,
         Cmd::Home => home::run(&ctx()?)?,

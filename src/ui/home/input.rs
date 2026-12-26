@@ -7,6 +7,7 @@ use crate::app::target::Target;
 use crate::domain::activity::Doing;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
+use crate::domain::slash::{self, Own, Slash};
 use crate::harness::drive::Request;
 use crate::harness::driver::Answer;
 use crate::ui::compose::EditorAction;
@@ -44,6 +45,8 @@ pub(super) enum Action {
     Close(NittyId),
     /// The input is for a new chat, and has the keyboard.
     New(bool),
+    /// The same, and this line opens it.
+    Start(String),
     /// The line about to be moved to a new chat stays.
     KeepHere,
     /// The left pane does it.
@@ -82,6 +85,16 @@ pub(super) enum AskButton {
 
 impl Home {
     pub(super) fn event(&mut self, e: Event, now: Instant) -> Action {
+        let before = self.editor.text();
+        let action = self.does(e, now);
+        let after = self.editor.text();
+        if after != before {
+            self.suggestions.typed(&after);
+        }
+        action
+    }
+
+    fn does(&mut self, e: Event, now: Instant) -> Action {
         match e {
             Event::Key(k) => return self.key(k, now),
             Event::Mouse(m) => return self.mouse(m, now),
@@ -237,6 +250,9 @@ impl Home {
             return Action::None;
         }
         self.report = None;
+        if self.suggests(&k) {
+            return Action::None;
+        }
         if let Some(a) = asked(&self.keys, &k, !self.editor.is_empty() && self.menu.is_none()) {
             // The same key closes the menu, another one acts at once.
             return match self.menu.take() {
@@ -296,8 +312,13 @@ impl Home {
             }
             _ => {
                 if self.editor.key(k) == EditorAction::Send {
-                    // `/feedback` answers no question.
-                    if self.typing().is_some() && crate::app::feedback::command(&self.editor.text()).is_none() {
+                    let text = self.editor.text();
+                    let own = slash::own(&text);
+                    if let Some((own @ (Own::Clear | Own::Close | Own::Help), rest)) = own {
+                        return self.own(own, rest, now);
+                    }
+                    // A command of n8s answers no question.
+                    if self.typing().is_some() && own.is_none() {
                         // Not taken: what was typed is not lost.
                         if self.current(now).is_none() {
                             return Action::None;
@@ -316,7 +337,84 @@ impl Home {
         Action::None
     }
 
+    /// A command of n8s that this pane does itself.
+    fn own(&mut self, own: Own, rest: &str, now: Instant) -> Action {
+        if own == Own::Clear && !rest.is_empty() && self.sending {
+            self.status = "the line before this one is still on its way".into();
+            return Action::None;
+        }
+        self.editor.take();
+        match own {
+            Own::Clear if !rest.is_empty() => {
+                self.set_target(Target::New { other: false });
+                Action::Start(rest.to_string())
+            }
+            Own::Clear => self.act(Verb::New, 0, false, now),
+            Own::Close => self.act(Verb::Close, 0, false, now),
+            _ => self.act(Verb::Menu, 0, false, now),
+        }
+    }
+
+    /// The commands the list shows; none: it is not open.
+    pub(super) fn listed(&self) -> Vec<Slash> {
+        let line = self.editor.text();
+        if self.covered() || !line.starts_with('/') {
+            return Vec::new();
+        }
+        let default = self.editor.default_harness;
+        let harness = match self.destination() {
+            Target::New { other: true } => default.other(),
+            Target::New { other: false } => default,
+            Target::Chat(id) => self.known.get(&id).and_then(|k| k.nitty.harness()).unwrap_or(default),
+        };
+        self.suggestions.matching(harness, self.typing().is_some(), &line)
+    }
+
+    /// Whether the open list takes the key.
+    fn suggests(&mut self, k: &KeyEvent) -> bool {
+        if !k.modifiers.is_empty() {
+            return false;
+        }
+        let all = self.listed();
+        let Some(at) = all.get(self.suggestions.at(all.len())) else {
+            return false;
+        };
+        match k.code {
+            KeyCode::Up => self.suggestions.step(-1, all.len()),
+            KeyCode::Down => self.suggestions.step(1, all.len()),
+            KeyCode::Tab => self.complete(&at.name),
+            KeyCode::Esc => self.suggestions.close(),
+            // One chosen with the arrows is sent; else what was typed is.
+            KeyCode::Enter if self.suggestions.moved => {
+                self.editor.take();
+                self.editor.insert(&format!("/{}", at.name));
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn complete(&mut self, name: &str) {
+        self.editor.take();
+        self.editor.insert(&format!("/{name} "));
+    }
+
     pub(super) fn mouse(&mut self, m: MouseEvent, now: Instant) -> Action {
+        if self.suggestions.holds(m.column, m.row) {
+            let all = self.listed();
+            match m.kind {
+                MouseEventKind::ScrollUp => self.suggestions.step(-1, all.len()),
+                MouseEventKind::ScrollDown => self.suggestions.step(1, all.len()),
+                MouseEventKind::Down(MouseButton::Left) => {
+                    if let Some(s) = self.suggestions.click(m.row).and_then(|i| all.get(i)) {
+                        self.complete(&s.name);
+                    }
+                }
+                _ => {}
+            }
+            return Action::None;
+        }
         if let Some(open) = &mut self.menu {
             match m.kind {
                 MouseEventKind::ScrollUp => open.menu.step(-1),
