@@ -11,6 +11,7 @@
 use crate::domain::clock::Timestamp;
 use crate::domain::entry::fold;
 use crate::domain::limit::UsageLimit;
+use crate::domain::slash::Slash;
 use crate::harness::driver::{Answer, Ask, Driver, Event, Job, Question, command};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -21,6 +22,11 @@ pub struct Claude {
     commands: BTreeSet<String>,
     /// Those that act on a terminal of its own.
     terminal: BTreeSet<String>,
+    /// The first of these two as claude described them, and the list last
+    /// told; `tell` when it was not taken yet.
+    described: Vec<Slash>,
+    told: Vec<Slash>,
+    tell: bool,
     /// The user cut the turn.
     interrupted: bool,
     requests: u32,
@@ -242,6 +248,10 @@ impl Driver for Claude {
             .then(|| format!("/{name} needs claude's own screen: alt+shift+r opens it."))
     }
 
+    fn commands(&mut self) -> Option<Vec<Slash>> {
+        std::mem::take(&mut self.tell).then(|| self.told.clone())
+    }
+
     fn line(&mut self, text: &str) -> Vec<String> {
         self.interrupted = false;
         self.refused = None;
@@ -310,6 +320,12 @@ impl Driver for Claude {
             "control_response" => {
                 let commands = &v["response"]["response"]["commands"];
                 if let Some(all) = commands.as_array() {
+                    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+                    self.described = all
+                        .iter()
+                        .map(|c| Slash::new(&text(&c["name"]), &text(&c["argumentHint"]), &text(&c["description"])))
+                        .filter(|c| !c.name.is_empty())
+                        .collect();
                     self.commands = all
                         .iter()
                         .flat_map(|c| names(&c["aliases"]).chain(c["name"].as_str().map(String::from)))
@@ -326,6 +342,20 @@ impl Driver for Claude {
             "control_cancel_request" => vec![Event::Unasked(id.to_string())],
             "system" if v["subtype"] == "init" => {
                 self.terminal = names(&v["terminal_slash_commands"]).collect();
+                let mut now = self.described.clone();
+                for name in &self.terminal {
+                    match now.iter_mut().find(|c| c.name == *name) {
+                        Some(c) => c.screen = true,
+                        // Of an alias, the command itself is in the list.
+                        None if self.commands.contains(name) => {}
+                        None => now.push(Slash {
+                            screen: true,
+                            ..Slash::new(name, "", "")
+                        }),
+                    }
+                }
+                self.tell = self.tell || now != self.told;
+                self.told = now;
                 vec![Event::Began]
             }
             "system" if v["subtype"] == "background_tasks_changed" => vec![Event::Jobs(
@@ -508,6 +538,12 @@ mod tests {
             ),
             Event::Began
         );
+        let told = c.commands().unwrap();
+        assert_eq!(
+            told.iter().map(|s| (s.name.as_str(), s.screen)).collect::<Vec<_>>(),
+            [("usage", false), ("doctor", true)]
+        );
+        assert_eq!(c.commands(), None, "once");
         assert_eq!(
             one(
                 &mut c,

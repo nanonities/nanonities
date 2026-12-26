@@ -15,6 +15,7 @@ pub mod prompt;
 pub mod relay;
 pub mod search;
 pub mod shift;
+pub mod slash;
 pub mod split;
 pub mod text;
 pub mod turn;

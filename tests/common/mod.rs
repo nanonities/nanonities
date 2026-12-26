@@ -121,9 +121,14 @@ pub fn lines(store: &Store, id: NittyId) -> Vec<String> {
 }
 
 /// A claude that speaks stream-json when started with `-p`, and writes a
-/// transcript as claude does.
+/// transcript as claude does. It has a login unless there is a file
+/// `<itself>.logout`.
 const CLAUDE: &str = r#"#!/bin/sh
-[ "$1" = auth ] && { echo '{"loggedIn":true}'; exit 0; }
+case "$1 $2" in
+  "auth status") [ -e "$0.logout" ] && echo '{"loggedIn":false}' || echo '{"loggedIn":true}'; exit 0 ;;
+  "auth logout") : > "$0.logout"; exit 0 ;;
+  "auth login") printf 'fake login of claude: '; read -r _; rm -f "$0.logout"; exit 0 ;;
+esac
 printf '%s\0' "$@" > "$N8S_RETURN.args"
 for a in "$@"; do
   case "$last" in --session-id|--resume) sid=$a ;; esac
@@ -212,7 +217,8 @@ case "$1 $2" in
   "auth check") ready && echo '{"status":"ready"}' || echo '{"status":"missing"}'; exit 0 ;;
   "auth login")
     [ "$3" = nope ] && { echo "Unknown provider: nope"; echo "Providers: openai, xai"; exit 1; } >&2
-    printf 'fake key of %s: ' "$3"; read -r key; echo "$3 $key" > "$0.login"; exit 0 ;;
+    printf 'fake key of %s: ' "$3"; read -r key; echo "$3 $key${4:+ $4}" > "$0.login"; exit 0 ;;
+  "auth logout") rm -f "$0.login"; exit 0 ;;
   "--list-models ") ready && echo "provider  model" || echo "No models available."; exit 0 ;;
 esac
 printf '%s\0' "$@" > "$N8S_RETURN.args"

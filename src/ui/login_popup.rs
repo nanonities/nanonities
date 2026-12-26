@@ -1,57 +1,76 @@
-//! The popup of a harness's login (`login.rs`): which provider, for pi, and
-//! then the harness's own login in the same terminal.
+//! The popup of a harness's login or logout (`login.rs`): which provider, for
+//! pi, and then the harness's own command in the same terminal.
 
 use crate::app::ctx::Ctx;
 use crate::app::fallback;
-use crate::app::login::Login;
+use crate::app::home_pane::{self, Report};
+use crate::app::login::{Login, wanted};
 use crate::domain::harness::Harness;
 use anyhow::{Context, Result};
 use std::io::{BufRead, Write};
 
-/// `switch`: a yes to go on on this harness waits for the login.
-pub fn run(ctx: &Ctx, harness: Harness, provider: Option<String>, switch: bool) -> Result<()> {
-    let done = login(ctx, harness, provider);
+/// `switch`: a yes to go on on this harness waits for the login. `out`: its
+/// logout instead.
+pub fn run(ctx: &Ctx, login: Login, switch: bool, out: bool) -> Result<()> {
+    let harness = login.harness;
+    let done = act(ctx, login, out);
     if switch {
-        fallback::logged_in(&ctx.store, matches!(done, Ok(true)))?;
+        fallback::logged_in(&ctx.store, matches!(done, Ok(Some(true))))?;
     }
     let why = match done {
-        Ok(true) => return Ok(()),
-        Ok(false) => format!("{harness} still has no login."),
+        // Left before the harness was asked.
+        Ok(None) if !switch => return Ok(()),
+        Ok(Some(ready)) if ready != out => {
+            let what = if out { "logged out" } else { "logged in" };
+            if !switch {
+                home_pane::report(ctx, &Report::Note(format!("{harness}: {what}")))?;
+            }
+            return Ok(());
+        }
+        // Its logout leaves what is not in its own file.
+        Ok(_) if out => format!("{harness} still has a login, from the environment or its configuration."),
+        Ok(_) => format!("{harness} still has no login."),
         Err(e) => format!("{e:#}"),
     };
     // The popup closes with this process.
     ask(&format!("\n{why} Press enter to close.")).map(drop)
 }
 
-/// Whether there is a login at the end.
-fn login(ctx: &Ctx, harness: Harness, provider: Option<String>) -> Result<bool> {
-    let mut login = Login::at(ctx, harness, provider)?;
-    let dir = &ctx.store.root;
+/// Whether there is a login at the end; none when the user left the list of
+/// providers.
+fn act(ctx: &Ctx, mut login: Login, out: bool) -> Result<Option<bool>> {
+    let (harness, dir) = (login.harness, &ctx.store.root);
     if harness == Harness::Pi && login.provider.is_none() {
         let all = login.providers(dir)?;
-        println!("pi logs in to one of these providers:\n");
+        let what = if out { "logs out of" } else { "logs in to" };
+        println!("pi {what} one of these providers:\n");
         for (i, p) in all.iter().enumerate() {
             println!("{:>4}  {p}", i + 1);
         }
         println!();
+        if !out {
+            println!("With --api-key after it, pi saves a key instead of signing in with an account.\n");
+        }
         let mut says = "Which one? Its number or name, or nothing to leave: ";
         login.provider = loop {
             let line = ask(says)?;
             if line.is_empty() {
-                return Ok(false);
+                return Ok(None);
             }
-            if let Some(p) = chosen(&all, &line) {
+            let (name, key) = wanted(&line);
+            if let Some(p) = name.and_then(|n| chosen(&all, n)) {
+                login.api_key |= key;
                 break Some(p.clone());
             }
             says = "Not one of them. Its number or name, or nothing to leave: ";
         };
     }
-    println!("The login of {harness} itself:\n");
-    let mut c = login.command();
+    println!("The {} of {harness} itself:\n", if out { "logout" } else { "login" });
+    let mut c = login.command(out);
     c.current_dir(dir)
         .status()
         .with_context(|| format!("running {harness}"))?;
-    login.ready(dir)
+    login.ready(dir).map(Some)
 }
 
 fn chosen<'a>(all: &'a [String], line: &str) -> Option<&'a String> {

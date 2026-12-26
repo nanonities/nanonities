@@ -189,6 +189,11 @@ impl Home {
         if self.menu.is_some() {
             return ["↑↓ choose", "↵ do it", "esc back"].map(String::from).into();
         }
+        if !self.listed().is_empty() {
+            return ["↑↓ choose", "tab complete", "esc close the list"]
+                .map(String::from)
+                .into();
+        }
         let mut out = if self.list.is_some() || self.reading() {
             vec![Some("↑↓ scroll".into()), esc("back")]
         } else if self.stays() {

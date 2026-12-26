@@ -23,6 +23,7 @@
 //! changed.
 //!
 //! alt+shift+m shows the map (`map.rs`) in a band above the timeline;
+//! `/` lists the slash commands over the input (`slash.rs`), and
 //! a click on the left pane's foot shows the statistics (`stats_box.rs`) there.
 
 mod actions;
@@ -51,6 +52,7 @@ use crate::domain::nitty::{NittyId, State};
 use crate::harness::drive::Live;
 use crate::ui::compose::Editor;
 use crate::ui::map::Map;
+use crate::ui::slash::Suggestions;
 use crate::ui::stats_box::StatsBox;
 use crate::ui::timeline;
 use anyhow::Result;
@@ -116,6 +118,8 @@ pub struct Home {
     tall: bool,
     keys: Keys,
     menu: Option<Opened>,
+    /// The slash commands, over the input while one is typed.
+    suggestions: Suggestions,
     /// The columns of the input's text, as last drawn.
     typed: usize,
     /// A new prompt waits to be split, and the chats with a line that waits:
@@ -262,7 +266,7 @@ impl Home {
         self.sending = false;
         self.held_since = matches!(sent, Ok(Sent::NewSubject)).then_some(now);
         self.status = match sent {
-            Ok(Sent::Here | Sent::New(_) | Sent::NewSubject | Sent::Feedback) => String::new(),
+            Ok(Sent::Here | Sent::New(_) | Sent::NewSubject | Sent::Popup) => String::new(),
             Ok(Sent::Split) => "several subjects: each opens a chat; esc keeps one chat".into(),
             Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; esc keeps it here".into(),
             Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),

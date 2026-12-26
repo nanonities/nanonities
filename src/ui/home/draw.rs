@@ -603,6 +603,15 @@ impl Home {
             f.set_cursor_position(at);
         }
 
+        // Over the timeline, never over what is asked.
+        let end = if ask_height > 0 { ask.y } else { input.y };
+        let over = Rect {
+            height: end.saturating_sub(area.y),
+            ..area
+        };
+        let listed = self.listed();
+        self.suggestions.draw(f, over, &listed);
+
         let below = match (self.list, &self.full) {
             _ if self.menu.is_some() => 0,
             (Some(top), _) => self.size.0.saturating_sub(top + self.size.1),

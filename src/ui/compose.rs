@@ -6,13 +6,16 @@
 
 use crate::app::ctx::Ctx;
 use crate::app::run;
+use crate::app::submit;
+use crate::app::target::Target;
 use crate::domain::harness::Harness;
 use crate::domain::keys::{Keys, Verb};
+use crate::domain::slash::{self, Own};
 use crate::domain::text::columns;
 use crate::store::Store;
 use crate::store::selected;
 use crate::ui::keys::{Bar, Fresh, asked_typing, pass, tip};
-use anyhow::Result;
+use anyhow::{Result, bail};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::execute;
@@ -393,7 +396,21 @@ pub fn draw(f: &mut Frame, ed: &Editor, keys: &Keys) {
 /// subjects: then the sidebar opens their chats a second later.
 fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
     let text = ed.text();
-    if crate::app::feedback::taken(ctx, None, &text)? {
+    let target = Target::New { other: ed.other };
+    let done = match slash::own(&text) {
+        // It is a new chat already.
+        Some((Own::Clear, rest)) => {
+            let rest = rest.to_string();
+            ed.take();
+            ed.insert(&rest);
+            fs::write(draft_path(&ctx.store), rest)?;
+            return Ok(());
+        }
+        Some((Own::Close, _)) => bail!("no chat to close here"),
+        Some((Own::Help, _)) => pass(ctx, Verb::Menu, 0).map(|()| true)?,
+        _ => submit::popup(ctx, target, &text)?,
+    };
+    if done {
         let _ = fs::remove_file(draft_path(&ctx.store));
         ed.take();
         return Ok(());

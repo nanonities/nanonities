@@ -2,6 +2,7 @@
 //! Flags checked against `pi --help` (pi 1.9.1) and `claude --help`.
 
 pub mod approve;
+pub mod commands;
 pub mod drive;
 pub mod drive_claude;
 pub mod drive_pi;

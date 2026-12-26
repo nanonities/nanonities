@@ -3,6 +3,7 @@
 
 use crate::domain::clock::Timestamp;
 use crate::domain::limit::UsageLimit;
+use crate::domain::slash::Slash;
 use serde::{Deserialize, Serialize};
 
 /// One harness, headless: its flags, and its protocol as lines on stdin and
@@ -17,6 +18,11 @@ pub trait Driver {
     /// Why a line cannot go to the headless harness (a slash command that
     /// needs its own screen), told to the user.
     fn refuse(&self, line: &str) -> Option<String>;
+    /// The slash commands it has, for the list in the input: once each time
+    /// the harness told others.
+    fn commands(&mut self) -> Option<Vec<Slash>> {
+        None
+    }
     /// A line of the user; never called while a turn runs.
     fn line(&mut self, text: &str) -> Vec<String>;
     /// Ends the running turn, not the session.

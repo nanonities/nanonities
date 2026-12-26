@@ -17,6 +17,7 @@ use crate::domain::harness::Harness;
 use crate::domain::limit::{Hit, LimitKind, UsageLimit};
 use crate::domain::nitty::{NittyId, Session};
 use crate::domain::shift::WAIT;
+use crate::domain::slash::Slash;
 use crate::domain::text::whole;
 use crate::domain::turn;
 use crate::domain::turn::Turn;
@@ -1404,7 +1405,7 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
     for (sent, cut, status) in [
         (Sent::Here, None, ""),
         (Sent::New(NittyId(2)), None, ""),
-        (Sent::Feedback, None, ""),
+        (Sent::Popup, None, ""),
         (Sent::NewSubject, Some(now), ""),
         (
             Sent::Split,
@@ -1626,4 +1627,121 @@ fn the_cursor_is_the_terminals_and_adds_no_column() {
     let row: String = (0..70).map(|x| b[(x, at.y)].symbol()).collect();
     assert!(row.contains("> a 日 本  word "), "{row}");
     assert_eq!(b[(at.x, at.y)].symbol(), "r");
+}
+
+fn commands(live: Live) -> (Home, tempfile::TempDir) {
+    let (h, d) = home(live);
+    let store = Store {
+        root: d.path().to_path_buf(),
+    };
+    let theirs = [
+        Slash::new("compress", "", "of claude"),
+        Slash::new("review", "", "a skill"),
+    ];
+    crate::harness::commands::save(&store, Harness::Claude, &theirs).unwrap();
+    crate::harness::commands::save(&store, Harness::Pi, &[Slash::new("comport", "", "of pi")]).unwrap();
+    (h, d)
+}
+
+/// As the pane does it: a key, and then what the harnesses have.
+fn strike(h: &mut Home, d: &tempfile::TempDir, code: KeyCode) -> Action {
+    let k = KeyEvent::new(code, KeyModifiers::NONE);
+    let action = h.event(Event::Key(k), Instant::now() + SEEN);
+    let store = Store {
+        root: d.path().to_path_buf(),
+    };
+    h.suggestions.load(&store, &h.editor.text());
+    action
+}
+
+fn types(h: &mut Home, d: &tempfile::TempDir, text: &str) {
+    for c in text.chars() {
+        assert_eq!(strike(h, d, KeyCode::Char(c)), Action::None);
+    }
+}
+
+fn names(h: &Home) -> Vec<String> {
+    h.listed().into_iter().map(|s| s.name).collect()
+}
+
+#[test]
+fn a_slash_lists_the_commands_and_typing_filters_them() {
+    let (mut h, d) = commands(Live::default());
+    assert!(!screen(&mut h).contains("── commands"));
+    types(&mut h, &d, "/");
+    let s = screen(&mut h);
+    assert!(s.contains("── commands · 1 of 11 ") && s.contains(" /login "), "{s}");
+    types(&mut h, &d, "comp");
+    assert_eq!(names(&h), ["compact", "compress"], "those of the chat's harness");
+    let s = screen(&mut h);
+    assert!(s.contains("/compress  of claude") && !s.contains("/login"), "{s}");
+    types(&mut h, &d, " x");
+    assert!(names(&h).is_empty(), "its name is complete");
+    assert!(!screen(&mut h).contains("── commands"));
+}
+
+#[test]
+fn keys_go_to_the_list_only_while_it_is_open() {
+    let busy = || Live {
+        busy: true,
+        turn: turn(Vec::new()),
+        ..Live::default()
+    };
+    let interrupt = tell(NittyId(1), Request::Interrupt);
+    let (mut h, d) = commands(busy());
+    types(&mut h, &d, "/comp");
+    assert_eq!(strike(&mut h, &d, KeyCode::Esc), Action::None, "the turn goes on");
+    assert!(names(&h).is_empty());
+    types(&mut h, &d, "r");
+    assert!(names(&h).is_empty(), "closed for this command");
+    assert_eq!(strike(&mut h, &d, KeyCode::Esc), interrupt);
+
+    // Enter sends what was typed, or the one chosen with the arrows.
+    let (mut h, d) = commands(Live::default());
+    types(&mut h, &d, "/comp");
+    assert_eq!(strike(&mut h, &d, KeyCode::Enter), Action::Send("/comp".into()));
+    types(&mut h, &d, "/comp");
+    strike(&mut h, &d, KeyCode::Down);
+    assert_eq!(strike(&mut h, &d, KeyCode::Enter), Action::Send("/compress".into()));
+    types(&mut h, &d, "/comp");
+    strike(&mut h, &d, KeyCode::Up);
+    strike(&mut h, &d, KeyCode::Up);
+    strike(&mut h, &d, KeyCode::Up);
+    assert_eq!(
+        strike(&mut h, &d, KeyCode::Tab),
+        Action::None,
+        "round, and only completed"
+    );
+    assert_eq!(h.editor.text(), "/compress ");
+}
+
+#[test]
+fn a_click_on_a_command_completes_it() {
+    let (mut h, d) = commands(Live::default());
+    types(&mut h, &d, "/comp");
+    let row = |s: &str| s.lines().position(|l| l.contains("/compress")).unwrap();
+    let y = row(&screen(&mut h));
+    mouse(&mut h, MouseEventKind::Down(MouseButton::Left), y);
+    assert_eq!(h.editor.text(), "/compress ");
+}
+
+#[test]
+fn the_commands_of_n8s_act_and_are_not_sent() {
+    let (mut h, d) = commands(Live::default());
+    let run = |h: &mut Home, line: &str| {
+        types(h, &d, line);
+        let action = strike(h, &d, KeyCode::Enter);
+        assert_eq!(h.editor.text(), "", "{line}");
+        action
+    };
+    assert_eq!(run(&mut h, "/help"), Action::None);
+    assert!(h.menu.is_some());
+    h.menu = None;
+    assert_eq!(
+        run(&mut h, "/clear look at lexers"),
+        Action::Start("look at lexers".into())
+    );
+    assert_eq!(h.destination(), Target::New { other: false });
+    h.set_target(Target::Chat(NittyId(1)));
+    assert_eq!(run(&mut h, "/close"), Action::Close(NittyId(1)));
 }

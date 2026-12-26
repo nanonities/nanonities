@@ -3,6 +3,7 @@
 use crate::app::ctx::Ctx;
 use crate::app::headless::{CONFIRM, PATIENCE, drives, running, send, stop, takes, wait};
 use crate::app::home_pane::{self, HOME, Report, home, in_main, show};
+use crate::app::login;
 use crate::app::run::{self, closed};
 use crate::app::shift;
 use crate::app::target::Target;
@@ -12,6 +13,7 @@ use crate::domain::config::Layer;
 use crate::domain::entry::Entry;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
+use crate::domain::slash::{self, Own};
 use crate::harness::drive::driven;
 use crate::harness::driver;
 use crate::harness::thread;
@@ -100,16 +102,28 @@ pub enum Sent {
     New(NittyId),
     /// The chat's harness has its own screen, with the line typed in it.
     Screen(NittyId),
-    /// It was `/feedback`: its popup opens.
-    Feedback,
+    /// It was a command of n8s: its popup opens.
+    Popup,
+}
+
+/// Takes the line if it is a command of n8s that has a popup.
+pub fn popup(ctx: &Ctx, t: Target, text: &str) -> Result<bool> {
+    match slash::own(text) {
+        Some((Own::Feedback, _)) => {
+            let from = if let Target::Chat(id) = t { Some(id) } else { None };
+            crate::app::feedback::taken(ctx, from, text)
+        }
+        Some((Own::Login, rest)) => login::asked(ctx, t, rest, false).map(|()| true),
+        Some((Own::Logout, rest)) => login::asked(ctx, t, rest, true).map(|()| true),
+        _ => Ok(false),
+    }
 }
 
 /// A line of the user, for a chat or for a new one. It is judged here,
 /// before any harness has it.
 pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
-    let from = if let Target::Chat(id) = t { Some(id) } else { None };
-    if crate::app::feedback::taken(ctx, from, text)? {
-        return Ok(Sent::Feedback);
+    if popup(ctx, t, text)? {
+        return Ok(Sent::Popup);
     }
     let id = match t {
         Target::Chat(id) => id,
