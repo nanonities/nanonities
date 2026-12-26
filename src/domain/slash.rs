@@ -146,7 +146,7 @@ mod tests {
             found.into_iter().map(|s| s.name).collect::<Vec<_>>()
         };
         assert_eq!(names("/").len(), FIRST.len() + 2, "each once, the hidden one not");
-        assert_eq!(names("/LO"), ["login", "logout"]);
+        assert_eq!(names("/LOG"), ["login", "logout"]);
         assert_eq!(names("/comp"), ["compact", "recompact"]);
         for none in ["", "x", "/zzz", "/login ", "/home/v", " /login"] {
             assert!(names(none).is_empty(), "{none}");

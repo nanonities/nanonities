@@ -71,8 +71,9 @@ fn main() -> Result<()> {
             api_key,
         } => {
             let ctx = ctx()?;
-            let login = Login::at(&ctx, harness, provider)?;
-            login_popup::run(&ctx, Login { api_key, ..login }, switch, out)?
+            let mut login = Login::at(&ctx, harness, provider)?;
+            login.api_key = api_key;
+            login_popup::run(&ctx, login, switch, out)?
         }
         Cmd::Feedback { id, take } => write_feedback(&ctx()?, id, take)?,
         Cmd::Timeline => timeline::run(&ctx()?)?,
