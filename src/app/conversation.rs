@@ -5,6 +5,7 @@
 
 use crate::domain::entry::Entry;
 use crate::domain::nitty::Nitty;
+use crate::domain::search::Doc;
 use crate::domain::text::truncate;
 use crate::domain::turn::{Turn, turns};
 use crate::harness::thread;
@@ -33,6 +34,33 @@ pub(crate) fn turns_of(store: &Store, n: &Nitty) -> Vec<Turn> {
             .map(|(t, _)| thread::timed(n, &t))
             .unwrap_or_default(),
     )
+}
+
+/// What was said in a chat, by the user and by the harness: no tool calls and
+/// no tool output.
+pub(crate) fn said(store: &Store, n: &Nitty) -> Vec<String> {
+    let mut out = Vec::new();
+    for t in turns_of(store, n) {
+        out.push(t.prompt);
+        out.extend(t.entries.into_iter().filter_map(|e| match e {
+            Entry::Assistant(s) => Some(s),
+            _ => None,
+        }));
+    }
+    out
+}
+
+/// Every chat for a search in the conversations too: `Store::docs`, and what
+/// was said. It reads every transcript.
+pub fn docs_with_said(store: &Store) -> Result<Vec<Doc>> {
+    let all = store.all()?;
+    let docs = store.docs()?.into_iter();
+    Ok(docs
+        .map(|d| match all.iter().find(|n| n.id == d.id) {
+            Some(n) => d.with_said(&said(store, n).join("\n")),
+            None => d,
+        })
+        .collect())
 }
 
 /// A chat's prompts and replies as Markdown, without tool calls.

@@ -51,6 +51,8 @@ pub enum Action {
     Stats,
     /// Reads the texts and opens the filter with this in it.
     Search(String),
+    /// Reads the transcripts too, and looks in them for what is typed.
+    SearchSaid,
     /// Closes; in the middle of a turn, only when asked twice.
     Close(NittyId),
     Continue(NittyId),
@@ -124,6 +126,7 @@ impl App {
                 }
                 KeyCode::Down => return self.step(rows, 1),
                 KeyCode::Up => return self.step(rows, -1),
+                KeyCode::Enter if self.search.on_said => return Action::SearchSaid,
                 KeyCode::Enter => {
                     let Some(id) = self.hit() else { return Action::None };
                     self.end_search();
@@ -197,8 +200,17 @@ impl App {
     /// lands on.
     pub fn step(&mut self, rows: &[Item], by: isize) -> Action {
         if self.searching() {
-            let last = self.search.hits.len().saturating_sub(1);
-            self.search.at = self.search.at.saturating_add_signed(by).min(last);
+            // The row for the conversations is above the first hit.
+            let above = isize::from(self.search.said_row);
+            let last = self.search.hits.len() as isize - 1;
+            let now = if self.search.on_said {
+                -1
+            } else {
+                self.search.at as isize
+            };
+            let to = now.saturating_add(by).min(last).max(-above);
+            self.search.on_said = to < 0 && self.search.said_row;
+            self.search.at = to.max(0) as usize;
             let shown = |id| rows.iter().any(|r| r.id == id && r.shown);
             return match self.hit() {
                 Some(id) if !shown(id) => Action::Preview(id),
@@ -269,6 +281,7 @@ impl App {
                 self.toggle_fold(of, rows);
                 Action::None
             }
+            Some(Spot::Said) if self.searching() => Action::SearchSaid,
             Some(Spot::Chat(id)) if (self.input.is_none() || self.searching()) && rows.iter().any(|r| r.id == id) => {
                 if self.searching() {
                     self.end_search();

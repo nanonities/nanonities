@@ -1,5 +1,6 @@
-//! Search over titles, seeds and returns. Pure: the texts come in, the hits
-//! come out, in order. No index: every search reads everything given.
+//! Search over titles, seeds, returns and what was said. Pure: the texts come
+//! in, the hits come out, in order. No index: every search reads everything
+//! given.
 
 use crate::domain::nitty::NittyId;
 
@@ -13,6 +14,8 @@ pub enum Field {
     Title,
     Seed,
     Return,
+    /// The user's prompts and the replies.
+    Said,
 }
 
 impl Field {
@@ -21,6 +24,7 @@ impl Field {
             Field::Title => "title",
             Field::Seed => "seed",
             Field::Return => "return",
+            Field::Said => "said",
         }
     }
 }
@@ -75,6 +79,7 @@ pub struct Doc {
     title: Text,
     seed: Text,
     ret: Text,
+    said: Text,
 }
 
 impl Doc {
@@ -84,6 +89,15 @@ impl Doc {
             title: Text::new(title),
             seed: Text::new(seed),
             ret: Text::new(ret),
+            said: Text::new(""),
+        }
+    }
+
+    /// The same chat, with its prompts and replies to search in too.
+    pub fn with_said(self, said: &str) -> Doc {
+        Doc {
+            said: Text::new(said),
+            ..self
         }
     }
 
@@ -94,6 +108,7 @@ impl Doc {
             (Field::Title, &self.title),
             (Field::Seed, &self.seed),
             (Field::Return, &self.ret),
+            (Field::Said, &self.said),
         ];
         let mut last: Option<(Field, &Text, usize)> = None;
         for word in words {
@@ -121,8 +136,8 @@ pub struct Hit {
 }
 
 /// The chats that hold every word of `query`, ignoring case: matched in the
-/// title first, then in the seed, then in the return; the newest first in
-/// each. Nothing for an empty query.
+/// title first, then in the seed, in the return, in what was said; the newest
+/// first in each. Nothing for an empty query.
 pub fn search(docs: &[Doc], query: &str, width: usize) -> Vec<Hit> {
     let words: Vec<Vec<char>> = query
         .split_whitespace()
@@ -164,6 +179,22 @@ mod tests {
         );
         assert_eq!(found(&docs, "  "), []);
         assert_eq!(found(&docs, "nowhere"), []);
+    }
+
+    #[test]
+    fn what_was_said_ranks_last_even_when_newer() {
+        let docs = [
+            Doc::new(NittyId(1), "a", "", "tmux"),
+            Doc::new(NittyId(2), "tmux", "", "").with_said("tmux"),
+            Doc::new(NittyId(3), "b", "about panes", "").with_said("then tmux"),
+            Doc::new(NittyId(4), "c", "", "").with_said("no match"),
+        ];
+        use Field::*;
+        assert_eq!(
+            found(&docs, "tmux"),
+            [(NittyId(2), Title), (NittyId(1), Return), (NittyId(3), Said)]
+        );
+        assert_eq!(found(&docs, "tmux panes"), [(NittyId(3), Said)]);
     }
 
     #[test]

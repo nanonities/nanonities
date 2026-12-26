@@ -190,7 +190,8 @@ impl App {
         if self.menu.is_some() {
             out = own(&["↑↓ choose", "↵ do it", "esc back"]);
         } else if self.searching() {
-            out = own(&["↑↓ choose", "↵ open", "esc back"]);
+            let enter = if self.search.on_said { "↵ search" } else { "↵ open" };
+            out = own(&["↑↓ choose", enter, "esc back"]);
             out.push(t(Verb::Close, "close"));
         } else if self.input.is_some() {
             out = own(&["↵ ok", "esc cancel"]);
