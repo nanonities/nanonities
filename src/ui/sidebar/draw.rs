@@ -6,6 +6,7 @@ use crate::app::rows::Item;
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::search::Field;
 use crate::domain::text::{self, truncate};
+use crate::store::oversize::Oversize;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
@@ -14,6 +15,8 @@ use ratatui::widgets::{Paragraph, Wrap};
 
 /// How many lines the chats waiting for a lock may take. A starting value.
 const LOCK_LINES: usize = 3;
+/// The same for the files that are too large. A starting value.
+const OVERSIZE_LINES: usize = 2;
 /// The mark of a running session with network traffic, one per `FRAME`.
 pub(super) const MOVING: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// The mark of a chat with jobs in the background, one per `TURN` frames.
@@ -47,12 +50,17 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     } else {
         Vec::new()
     };
-    let [head, list, input, locks, status, foot, keys] = Layout::vertical([
+    let [head, list, input, locks, status, oversize, foot, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(input_height),
         Constraint::Length(app.locks.len().min(LOCK_LINES) as u16),
         Constraint::Length(if app.status.is_empty() { 0 } else { 2 }),
+        Constraint::Length(if app.input.is_none() {
+            app.oversize.len().min(OVERSIZE_LINES) as u16
+        } else {
+            0
+        }),
         Constraint::Length(foot_height),
         Constraint::Length(help.len() as u16),
     ])
@@ -124,6 +132,10 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
             status,
         );
     }
+    f.render_widget(
+        Paragraph::new(oversize_lines(&app.oversize, oversize.width as usize)).dark_gray(),
+        oversize,
+    );
     let hint = if app.focused {
         Style::default().dim()
     } else {
@@ -151,6 +163,19 @@ fn lock_lines(locks: &[(NittyId, String)], width: usize) -> Vec<Line<'static>> {
         )
     };
     locks.iter().enumerate().take(LOCK_LINES).map(line).collect()
+}
+
+/// One line per file that is too large, its size always in view; the last one
+/// counts the rest.
+fn oversize_lines(files: &[Oversize], width: usize) -> Vec<Line<'static>> {
+    let line = |(k, o): (usize, &Oversize)| {
+        if k + 1 == OVERSIZE_LINES && files.len() > OVERSIZE_LINES {
+            return Line::from(format!("{} more files too large", files.len() - k));
+        }
+        let size = format!(": {} of {} KB", o.size, o.limit);
+        Line::from(truncate(&o.name, width.saturating_sub(size.len())) + &size)
+    };
+    files.iter().enumerate().take(OVERSIZE_LINES).map(line).collect()
 }
 
 /// The headings of the two sections; a section without chats has none.
