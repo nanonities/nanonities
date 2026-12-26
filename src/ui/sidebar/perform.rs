@@ -172,6 +172,7 @@ pub(super) fn perform(ctx: &Ctx, app: &mut App, action: Action, rows: &[Item]) -
             };
         }
         Action::Search(text) => app.start_search(ctx.store.docs()?, &text, rows),
+        Action::SearchSaid => app.found_said(&crate::app::conversation::docs_with_said(&ctx.store)?),
         Action::Close(id) => {
             let report = submit::ask_close(ctx, id);
             let flow = |id| rows.iter().find(|r| r.id == id).map(|r| r.flow);

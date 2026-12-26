@@ -1,8 +1,7 @@
 //! What `n8s find` looks through, and in which order: the chats shown above
 //! this one, those its line was typed in, its topic, then the rest.
 
-use crate::app::conversation::turns_of;
-use crate::domain::entry::Entry;
+use crate::app::conversation::said;
 use crate::domain::find::{Found, Source, find, passages};
 use crate::domain::nitty::{Nitty, NittyId};
 use crate::store::flow::before;
@@ -36,22 +35,12 @@ fn order<'a>(all: &'a [Nitty], topics: &Topics, me: Option<NittyId>) -> Vec<&'a 
 
 /// What was said in a chat, by the user and by the harness, and its return.
 fn source(store: &Store, n: &Nitty) -> Source {
-    let mut said = Vec::new();
-    for t in turns_of(store, n) {
-        said.extend(passages(&t.prompt));
-        for e in &t.entries {
-            if let Entry::Assistant(s) = e {
-                said.extend(passages(s));
-            }
-        }
-    }
-    if let Ok(Some(ret)) = n.read_return() {
-        said.extend(passages(&ret));
-    }
+    let mut texts = said(store, n);
+    texts.extend(n.read_return().ok().flatten());
     Source {
         id: n.id,
         title: n.title.clone(),
-        passages: said,
+        passages: texts.iter().flat_map(|t| passages(t)).collect(),
     }
 }
 

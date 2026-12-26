@@ -1271,7 +1271,9 @@ fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
     let s = screen(&mut app, &rows, 16);
     assert_eq!(s[1].trim_end(), "10 FOUND");
     assert!(
-        s[2].starts_with("›t19") && s[3].starts_with("  seed …out jokes, long eno…"),
+        s[2].starts_with(" search the conv")
+            && s[3].starts_with("›t19")
+            && s[4].starts_with("  seed …out jokes, long eno…"),
         "{s:?}"
     );
     for _ in 0..30 {
@@ -1289,15 +1291,13 @@ fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
     assert_eq!(screen(&mut app, &rows, 16), lists);
     assert_eq!(app.cursor, Some(NittyId(14)));
 
-    // Enter shows the chosen chat, a closed one too;
-    // with nothing found it does nothing.
+    // Enter shows the chosen chat, a closed one too.
     app.start_search(docs(), "", &rows);
     app.paste("jokes\n", &rows);
     for _ in 0..8 {
         app.key(code(KeyCode::Down), &rows, t);
     }
     app.key(key('x'), &rows, t);
-    assert_eq!(app.key(enter(), &rows, t), Action::None);
     assert!(screen(&mut app, &rows, 16)[1].starts_with("NOTHING FOUND"));
     app.key(code(KeyCode::Backspace), &rows, t);
     for _ in 0..8 {
@@ -1324,6 +1324,70 @@ fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
     // What acts on a chat takes the one chosen, and ends the filter.
     assert_eq!(app.key(alt('x'), &rows, t), Action::Close(NittyId(19)));
     assert_eq!((app.cursor, app.input.is_none()), (Some(NittyId(19)), true));
+}
+
+#[test]
+fn the_conversations_are_searched_on_enter_only() {
+    let t = Instant::now();
+    let rows: Vec<Item> = (1..=3)
+        .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
+        .collect();
+    let docs = || -> Vec<Doc> {
+        (1..=3)
+            .map(|i| Doc::new(NittyId(i), if i == 1 { "teal" } else { "t" }, "", ""))
+            .collect()
+    };
+    let said = || -> Vec<Doc> { docs().into_iter().map(|d| d.with_said("a teal lamp")).collect() };
+    let mut app = App {
+        focused: true,
+        ..App::default()
+    };
+    app.start_search(docs(), "", &rows);
+    assert!(!screen(&mut app, &rows, 16).iter().any(|l| l.contains("conversations")));
+
+    // Typing only filters; with a hit, Enter would show it, and Up goes to
+    // the conversations.
+    for c in "teal".chars() {
+        assert_eq!(app.key(key(c), &rows, t), Action::None);
+    }
+    assert_eq!(app.hit(), Some(NittyId(1)));
+    assert_eq!(app.key(code(KeyCode::Up), &rows, t), Action::None);
+    let s = screen(&mut app, &rows, 16);
+    assert!(
+        s[2].starts_with("›search the conversations") && s[15].starts_with("↵ search"),
+        "{s:?}"
+    );
+    assert_eq!(app.key(code(KeyCode::Down), &rows, t), Action::Preview(NittyId(1)));
+    app.key(code(KeyCode::Up), &rows, t);
+    assert_eq!(app.key(enter(), &rows, t), Action::SearchSaid);
+
+    // Those found there come last, the first of them chosen: Enter shows it.
+    app.found_said(&said());
+    let s = screen(&mut app, &rows, 16);
+    assert!(
+        s[1].starts_with("3 FOUND") && s[2].starts_with(" teal") && s[4].starts_with("  said a teal lamp"),
+        "{s:?}"
+    );
+    assert_eq!(app.key(enter(), &rows, t), Action::Show(NittyId(3)));
+
+    // Nothing else holds it: Enter goes there at once. The next letter
+    // filters without the conversations again.
+    app.start_search(docs(), "", &rows);
+    app.paste("lam", &rows);
+    assert_eq!(app.key(enter(), &rows, t), Action::SearchSaid);
+    app.found_said(&said());
+    assert_eq!(app.search.hits.len(), 3);
+    assert_eq!(app.key(key('p'), &rows, t), Action::None);
+    assert_eq!((app.search.hits.len(), app.hit()), (0, None));
+    screen(&mut app, &rows, 16);
+    assert_eq!(app.click(2, &rows), Action::SearchSaid);
+
+    // Nothing there either: Enter has nothing left to do.
+    app.found_said(&docs());
+    assert_eq!(app.key(enter(), &rows, t), Action::None);
+    app.start_search(docs(), "teal", &rows);
+    app.found_said(&docs());
+    assert!(app.status.starts_with("Nothing more") && app.hit() == Some(NittyId(1)));
 }
 
 #[test]

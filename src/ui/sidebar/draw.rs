@@ -39,7 +39,8 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     // Only what is typed here has its keys here; the rest is on the key bar
     // (`tmux.conf`).
     let help = if app.searching() {
-        vec![Line::from("↵ open  ↑↓ choose  esc back")]
+        let enter = if app.search.on_said { "↵ search" } else { "↵ open" };
+        vec![Line::from(format!("{enter}  ↑↓ choose  esc back"))]
     } else if let Some(i) = &app.input {
         let mut help = vec![Line::from("↵ ok   esc cancel")];
         if matches!(i.kind, Kind::Move(_)) {
@@ -446,10 +447,20 @@ fn draw_hits(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
         n => format!("{n} FOUND"),
     };
     let mut all: Vec<(Option<Spot>, Line)> = vec![(None, Line::from(count.bold()))];
+    if app.search.said_row {
+        let on = app.search.on_said;
+        let mut style = Style::default();
+        if on && app.focused {
+            style = style.add_modifier(Modifier::REVERSED);
+        }
+        let lead = if on { "›" } else { " " };
+        let line = format!("{:<width$}", format!("{lead}search the conversations"));
+        all.push((Some(Spot::Said), Line::from(Span::styled(line, style))));
+    }
     // The chosen hit's lines; the first hit keeps the heading in view.
-    let (mut top, mut end) = (0, 1);
+    let (mut top, mut end) = (0, all.len());
     for (i, h) in app.search.hits.iter().enumerate() {
-        let chosen = i == app.search.at;
+        let chosen = i == app.search.at && !app.search.on_said;
         if chosen && i > 0 {
             top = all.len();
         }
