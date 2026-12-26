@@ -21,6 +21,18 @@ pub(crate) fn split_next(ret: &str) -> Option<(&str, &str)> {
     section(ret, |name| name.eq_ignore_ascii_case("next"))
 }
 
+/// A return's tasks, in its order, one for each section `Next`, and what
+/// comes before the first of them.
+pub(crate) fn split_all(ret: &str) -> Option<(&str, Vec<&str>)> {
+    let (mut settled, last) = split_next(ret)?;
+    let mut tasks = vec![last];
+    while let Some((before, task)) = split_next(settled) {
+        settled = before;
+        tasks.insert(0, task);
+    }
+    Some((settled, tasks))
+}
+
 /// Writes `return.md`, unless the session has written it.
 pub fn write(root: &Path, n: &Nitty) -> Result<()> {
     if n.read_return()?.is_some() {
@@ -178,6 +190,12 @@ mod tests {
         assert_eq!(split_next("a\n# next:\nb"), Some(("a", "b")));
         assert_eq!(split_next("a\n## Next\n"), None);
         assert_eq!(split_next("a\n## Next steps\nb"), None);
+        assert_eq!(
+            split_all("a\n\n## Next\n\nX\n\n## Next\n\nY\nz\n"),
+            Some(("a", vec!["X", "Y\nz"]))
+        );
+        assert_eq!(split_all("a\n## Next\nX"), Some(("a", vec!["X"])));
+        assert_eq!(split_all("a"), None);
         assert_eq!(split_next("Next\nb\n```\n## Next\nc\n```"), None);
     }
 
