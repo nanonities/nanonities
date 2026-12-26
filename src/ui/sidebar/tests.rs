@@ -44,9 +44,18 @@ fn sign(v: Verb) -> KeyEvent {
     key(v.sign())
 }
 
+/// The ids of both sections' entries, with all folds open.
+fn split(rows: &[Item]) -> [Vec<u32>; 2] {
+    let ids = |s: Vec<Vec<Stop>>| {
+        let stops = s.into_iter().flatten();
+        stops.filter_map(|s| Some(rows[s.entry()?.k].id.0)).collect()
+    };
+    tree::sections(rows, Folds::All).map(ids)
+}
+
 /// The list's ids.
 fn ids(rows: &[Item]) -> Vec<u32> {
-    listed(rows).into_iter().map(|k| rows[k].id.0).collect()
+    split(rows).concat()
 }
 
 fn screen(app: &mut App, rows: &[Item], height: u16) -> Vec<String> {
@@ -188,102 +197,206 @@ fn closed_conversations_have_their_own_section_below() {
 }
 
 #[test]
-fn only_what_works_asks_or_did_not_start_is_recent() {
-    // Apart, so that each is a row; the newest first.
+fn what_works_or_is_blocked_comes_first_then_the_latest_message() {
     let mut rows: Vec<Item> = (1..=8)
-        .map(|i| item(NittyId(i), None, 1, State::Open, 100 - u64::from(i)))
+        .map(|i| item(NittyId(i), None, 1, State::Open, 100_000 - u64::from(i)))
         .collect();
-    let done = |r: &mut Item| (r.waiting, r.since) = (true, 1_000);
-    done(&mut rows[0]);
+    let over = |r: &mut Item, since: u64| (r.waiting, r.since, r.kept) = (true, since, Some(since));
+    // 1 finished and 4 asks, both kept; 5 was resumed, 6 did not start.
+    over(&mut rows[0], 200);
     rows[1].run = Run::Ended;
     (rows[2].state, rows[2].run) = (State::Closed, Run::None);
-    done(&mut rows[3]);
-    // It asks, and still does when its process ended.
+    over(&mut rows[3], 300);
     (rows[3].question, rows[3].run) = (Some("red?".into()), Run::Ended);
-    // "waiting for you": no turn ended.
     rows[4].waiting = true;
     (rows[5].state, rows[5].run) = (State::Proposed, Run::None);
-    done(&mut rows[7]);
-    rows[7].asks = true;
-    let split = |rows: &[Item]| sections(rows).map(|s| s.into_iter().map(|k| rows[k].id).collect::<Vec<_>>());
-    assert_eq!(
-        split(&rows),
-        [
-            vec![NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8)],
-            vec![NittyId(1), NittyId(2), NittyId(3)]
-        ]
-    );
-    // The state the row shows decides: 1 works on in an older chat of 3's.
-    rows[2].flow = NittyId(1);
-    assert_eq!(split(&rows)[1], [NittyId(1), NittyId(2)]);
-    rows[0].waiting = false;
-    assert_eq!(
-        split(&rows),
-        [
-            vec![NittyId(1), NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8)],
-            vec![NittyId(2)]
-        ]
-    );
-    // What finished and stays ends the list, the last to finish at the
-    // bottom, whether its process still runs or not.
-    (rows[0].waiting, rows[0].kept) = (true, Some(1_002));
-    done(&mut rows[1]);
-    rows[1].kept = Some(1_001);
-    assert_eq!(
-        split(&rows),
-        [
-            vec![
-                NittyId(4),
-                NittyId(5),
-                NittyId(6),
-                NittyId(7),
-                NittyId(8),
-                NittyId(2),
-                NittyId(1)
-            ],
-            vec![]
-        ]
-    );
-    rows[1].kept = Some(1_003);
-    assert_eq!(
-        split(&rows)[0],
-        [
-            NittyId(4),
-            NittyId(5),
-            NittyId(6),
-            NittyId(7),
-            NittyId(8),
-            NittyId(1),
-            NittyId(2)
-        ]
-    );
-    // Stopped in the middle of a turn, it goes down at once.
-    rows[1].waiting = false;
-    assert_eq!(
-        split(&rows),
-        [
-            vec![NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8), NittyId(1)],
-            vec![NittyId(2)]
-        ]
-    );
-    // A new line brings it to the top.
-    (rows[0].waiting, rows[0].wrote) = (false, 200);
-    assert_eq!(
-        split(&rows),
-        [
-            vec![NittyId(1), NittyId(4), NittyId(5), NittyId(6), NittyId(7), NittyId(8)],
-            vec![NittyId(2)]
-        ]
-    );
+    // 7 works, and 8 cannot go on.
+    (rows[7].waiting, rows[7].asks) = (true, true);
+    assert_eq!(split(&rows), [vec![7, 8, 4, 1, 5, 6], vec![2, 3]]);
+    // A newer answer or a newer line goes on top of the rest.
+    rows[0].since = 400;
+    assert_eq!(split(&rows)[0], [7, 8, 1, 4, 5, 6]);
+    rows[4].wrote = 500_000;
+    assert_eq!(split(&rows)[0], [7, 8, 5, 1, 4, 6]);
+    // Not kept any more, both go down, the question with its line.
+    (rows[0].kept, rows[3].kept) = (None, None);
+    assert_eq!(split(&rows), [vec![7, 8, 5, 6], vec![1, 4, 2, 3]]);
+    assert!(rows[3].says(1_000).starts_with("asks: red?"));
     // Resumed, then its process ended: it waits for nothing.
-    rows[4].run = Run::Ended;
+    (rows[4].run, rows[4].question) = (Run::Ended, Some("blue?".into()));
+    assert_eq!(split(&rows)[0], [7, 8, 6]);
+}
+
+/// 1 split into 2 to 5; 3 went on in 6, and 5 split into 7 and 8, which split
+/// into 9 and 10. 2 and 4 are closed.
+fn forest() -> Vec<Item> {
+    let mut rows: Vec<Item> = [0, 1, 1, 1, 1, 3, 5, 5, 8, 8]
+        .into_iter()
+        .zip(1..)
+        .map(|(up, i)| {
+            let up = Some(NittyId(up)).filter(|u| u.0 > 0);
+            let mut r = item(NittyId(i), up, 1, State::Open, u64::from(i));
+            (r.waiting, r.since) = (true, u64::from(i));
+            r
+        })
+        .collect();
+    for (i, flow) in [(1, 10), (3, 6), (5, 10), (8, 10)] {
+        rows[i - 1].flow = NittyId(flow);
+    }
+    for i in [2, 4] {
+        (rows[i - 1].state, rows[i - 1].run) = (State::Closed, Run::None);
+    }
+    rows
+}
+
+/// The list on screen without the title bar and the section's heading.
+fn body(app: &mut App, rows: &[Item]) -> Vec<String> {
+    let s = screen(app, rows, 30);
+    let lines = s.iter().skip(3).map(|l| l.trim_end().to_string());
+    lines.take_while(|l| !l.is_empty()).collect()
+}
+
+#[test]
+fn a_split_is_a_heading_with_branches_at_most_two_levels_deep() {
+    let mut rows = forest();
+    rows[6].question = Some("ctrl+r?".into());
+    rows[8].waiting = false;
+    let mut app = App::default();
+    app.cursor = Some(NittyId(1));
+    let s = body(&mut app, &rows);
+    let since = &s[8][s[8].len() - 4..];
     assert_eq!(
-        split(&rows),
+        s,
         [
-            vec![NittyId(1), NittyId(4), NittyId(6), NittyId(7), NittyId(8)],
-            vec![NittyId(2), NittyId(5)]
-        ]
+            "›t1".to_string(),
+            " │ 4 of 6 done · 1 asks".into(),
+            " ├─ ✓ t6".into(),
+            " ├─ t5".into(),
+            " │  │ 1 of 3 done · 1 asks".into(),
+            " │  ├─ ◆ t7".into(),
+            " │  │    asks: ctrl+r?".into(),
+            " │  ├─ t8".into(),
+            s[8].clone(),
+            s[9].clone(),
+            s[10].clone(),
+            " └─ ‹ 2 closed".into(),
+        ],
+        "{since}"
     );
+    assert_eq!(s[8], " │  │  │ 1 of 2 done");
+    assert!(s[9].starts_with(" │  ├─ ● t9"), "{}", s[9]);
+    assert_eq!(s[10], " │  └─ ✓ t10");
+}
+
+#[test]
+fn a_tree_moves_as_one() {
+    let mut rows = forest();
+    rows.push(item(NittyId(11), None, 1, State::Open, 5_000));
+    (rows[10].waiting, rows[10].since, rows[10].kept) = (true, 90, Some(90));
+    let tree = [1, 6, 5, 7, 8, 9, 10, 2, 4];
+    assert_eq!(split(&rows), [vec![11], tree.to_vec()]);
+    // One due there takes all of it, and its latest message its place.
+    rows[6].kept = Some(7);
+    assert_eq!(split(&rows)[0], [&[11], &tree[..]].concat());
+    rows[5].since = 100;
+    assert_eq!(split(&rows)[0], [&tree[..], &[11]].concat());
+    // One at work puts it on top, though it wrote before.
+    (rows[5].since, rows[6].waiting) = (6, false);
+    assert_eq!(split(&rows)[0], [&tree[..], &[11]].concat());
+}
+
+#[test]
+fn a_single_child_is_not_indented() {
+    // 2 goes on from 1: one row. Written in again, 1 has its own above it.
+    let mut rows = vec![
+        item(NittyId(1), None, 1, State::Open, 10),
+        item(NittyId(2), Some(NittyId(1)), 2, State::Open, 20),
+    ];
+    rows[0].flow = NittyId(2);
+    assert_eq!(ids(&rows), [2]);
+    (rows[0].flow, rows[0].wrote) = (NittyId(1), 30);
+    assert_eq!(ids(&rows), [1, 2]);
+    let s = screen(&mut App::default(), &rows, 12);
+    assert!(s[3].starts_with(" ● t1") && s[6].starts_with(" ● t2"), "{s:?}");
+}
+
+#[test]
+fn a_heading_shows_its_own_chat_only_when_that_goes_on() {
+    let mut rows = forest();
+    let first = |rows: &[Item]| body(&mut App::default(), rows)[0].clone();
+    rows[0].question = Some("left behind?".into());
+    assert_eq!(first(&rows), " t1");
+    rows[0].asks = true;
+    assert_eq!(first(&rows), " ! t1");
+    // Written in after the split, it is a conversation of its own, which the
+    // counts under it leave out.
+    (rows[0].asks, rows[0].flow) = (false, NittyId(1));
+    let s = body(&mut App::default(), &rows);
+    assert_eq!((s[0].as_str(), s[1].as_str()), (" ◆ t1", " │ 6 of 6 done"));
+}
+
+#[test]
+fn clicks_and_keys_work_on_a_heading_a_branch_and_a_fold() {
+    let rows = forest();
+    let mut app = App {
+        cursor: Some(NittyId(10)),
+        focused: true,
+        ..App::default()
+    };
+    let at = |app: &mut App, what: &str| {
+        let s = screen(app, &rows, 30);
+        s.iter()
+            .position(|l| l.contains(what))
+            .unwrap_or_else(|| panic!("{what}: {s:?}")) as u16
+    };
+    let y = at(&mut app, "t1 ");
+    for y in [y, y + 1] {
+        assert_eq!(app.click(y, &rows), Action::Show(NittyId(1)));
+    }
+    let y = at(&mut app, "✓ t6");
+    assert_eq!(app.click(y, &rows), Action::Show(NittyId(6)));
+    // The fold opens and folds with a click, and nothing is shown.
+    let y = at(&mut app, "‹ 2 closed");
+    assert_eq!(app.click(y, &rows), Action::None);
+    let y = at(&mut app, "⌄ 2 closed");
+    let s = screen(&mut app, &rows, 30);
+    assert!(
+        s[usize::from(y)].starts_with("›├─") && s[usize::from(y) + 1].starts_with(" ├─   t2"),
+        "{s:?}"
+    );
+    assert!(s[usize::from(y) + 2].starts_with(" └─   t4"), "{s:?}");
+    assert_eq!(app.click(y, &rows), Action::None);
+    at(&mut app, "‹ 2 closed");
+
+    // The keyboard stops at it; enter opens it, and close is not for it.
+    app.at_fold = None;
+    app.cursor = Some(NittyId(10));
+    let now = Instant::now();
+    assert_eq!(app.step(&rows, 1), Action::None);
+    assert_eq!(app.at_fold, Some(NittyId(1)));
+    assert_eq!(app.key(alt('x'), &rows, now), Action::None);
+    assert_eq!(app.step(&rows, 1), Action::None, "nothing under it");
+    assert_eq!(app.key(enter(), &rows, now), Action::None);
+    assert_eq!(app.step(&rows, 1), Action::Preview(NittyId(2)));
+    assert_eq!(app.key(alt('x'), &rows, now), Action::Close(NittyId(2)));
+    assert_eq!(app.step(&rows, -1), Action::None);
+    assert_eq!(app.key(enter(), &rows, now), Action::None);
+    assert_eq!(app.step(&rows, -1), Action::Preview(NittyId(10)));
+    // A heading is a chat too.
+    app.cursor = Some(NittyId(6));
+    assert_eq!(app.step(&rows, -1), Action::Preview(NittyId(1)));
+    assert_eq!(app.key(alt('x'), &rows, now), Action::Close(NittyId(1)));
+    // One that a filter found in a fold has its row while the cursor is there.
+    app.cursor = Some(NittyId(4));
+    at(&mut app, "⌄ 2 closed");
+    app.cursor = Some(NittyId(1));
+    at(&mut app, "‹ 2 closed");
+    // The filter lists them all, but the conversation it was opened from.
+    let mut shown = rows.clone();
+    shown[5].shown = true;
+    app.start_search(Vec::new(), "", &shown);
+    let hits: Vec<u32> = app.search.hits.iter().map(|h| h.id.0).collect();
+    assert_eq!(hits, [1, 5, 7, 8, 9, 10, 2, 4]);
 }
 
 #[test]
@@ -301,7 +414,7 @@ fn a_stopped_older_chat_does_not_speak_for_its_conversation() {
         (r.waiting, r.run) = (true, Run::Ended);
     }
     rows[0].question = Some("red?".into());
-    assert!(sections(&rows)[0].is_empty());
+    assert!(split(&rows)[0].is_empty());
     assert_eq!(screen(&mut App::default(), &rows, 12)[4].trim_end(), "   closed");
 }
 
@@ -462,7 +575,7 @@ fn jobs_in_the_background_show_with_their_time_and_stay_on_top() {
         crate::app::monitor::plain(&rows[0].live_says(None, now, 26)),
         "bg: Run the t… +1 · 4m 10s"
     );
-    assert_eq!(sections(&rows), [vec![1, 0], vec![]]);
+    assert_eq!(split(&rows)[1], [] as [u32; 0]);
     // An ask comes first.
     rows[0].asks = true;
     assert_eq!(rows[0].mark(), "!");
@@ -1232,7 +1345,11 @@ fn an_event_changes_the_state_or_asks_for_something() {
     assert_eq!(app.event(down.clone(), &rows, now), Action::Preview(NittyId(1)));
     let up = mouse(MouseEventKind::ScrollUp, 0);
     assert_eq!(app.event(up, &rows, now), Action::Preview(NittyId(2)));
-    let line = app.lines.iter().position(|l| *l == Some(NittyId(1))).unwrap() as u16;
+    let line = app
+        .lines
+        .iter()
+        .position(|l| *l == Some(Spot::Chat(NittyId(1))))
+        .unwrap() as u16;
     let click = mouse(MouseEventKind::Down(MouseButton::Left), app.list_top + line);
     assert_eq!(app.event(click, &rows, now), Action::Show(NittyId(1)));
     // While a text is typed, the wheel leaves the cursor and a paste is text.

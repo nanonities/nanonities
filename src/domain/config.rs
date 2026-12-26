@@ -209,8 +209,8 @@ impl From<&IdleCfg> for IdleLimits {
     }
 }
 
-/// When a finished chat moves from the end of "Recent chats" to "Closed
-/// chats" (`finished.rs`).
+/// When a chat whose turn ended, with a question or without, moves from "Recent
+/// chats" to "Closed chats" (`finished.rs`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FinishedCfg {
@@ -219,11 +219,16 @@ pub struct FinishedCfg {
     pub after: Option<f64>,
     /// Minutes after a key in which the user still counts as active.
     pub away: Option<f64>,
+    /// Real hours since it was last on screen, those with n8s closed
+    /// included, fractions allowed; 0: never by the clock alone.
+    pub hours: Option<f64>,
 }
 
 impl FinishedCfg {
     pub const AFTER: f64 = 60.0;
     pub const AWAY: f64 = 5.0;
+    /// A starting value.
+    pub const HOURS: f64 = 8.0;
 }
 
 /// `[finished]` with its defaults applied, in seconds.
@@ -231,6 +236,8 @@ impl FinishedCfg {
 pub struct FinishedLimits {
     pub after: u64,
     pub away: u64,
+    /// Of `hours`.
+    pub real: u64,
 }
 
 impl From<&FinishedCfg> for FinishedLimits {
@@ -239,6 +246,7 @@ impl From<&FinishedCfg> for FinishedLimits {
         FinishedLimits {
             after: secs(c.after.unwrap_or(FinishedCfg::AFTER)),
             away: secs(c.away.unwrap_or(FinishedCfg::AWAY)),
+            real: secs(c.hours.unwrap_or(FinishedCfg::HOURS) * 60.0),
         }
     }
 }
@@ -361,6 +369,7 @@ impl Layer {
         self.idle.quiet = top.idle.quiet.or(self.idle.quiet);
         self.finished.after = top.finished.after.or(self.finished.after);
         self.finished.away = top.finished.away.or(self.finished.away);
+        self.finished.hours = top.finished.hours.or(self.finished.hours);
         self.claude.connectors = top.claude.connectors.or(self.claude.connectors);
         self.claude.without = top.claude.without.or(self.claude.without);
         self.fallback.harness = top.fallback.harness.or(self.fallback.harness);

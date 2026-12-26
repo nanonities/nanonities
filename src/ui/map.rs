@@ -68,7 +68,21 @@ struct Lanes {
 }
 
 /// A chat, and those that came out of it, oldest first.
-type Kids = BTreeMap<NittyId, Vec<NittyId>>;
+pub(crate) type Kids = BTreeMap<NittyId, Vec<NittyId>>;
+
+/// The tree of these chats, each with its parent: what came out of each, and
+/// the ones at the top, whose parent is not among them.
+pub(crate) fn kin(chats: impl Iterator<Item = (NittyId, Option<NittyId>)>) -> (Kids, Vec<NittyId>) {
+    let up: BTreeMap<NittyId, Option<NittyId>> = chats.collect();
+    let (mut kids, mut roots) = (Kids::new(), Vec::new());
+    for (id, parent) in &up {
+        match parent.filter(|p| up.contains_key(p)) {
+            Some(p) => kids.entry(p).or_default().push(*id),
+            None => roots.push(*id),
+        }
+    }
+    (kids, roots)
+}
 
 impl Lanes {
     /// The trees, the one written in last on top.
@@ -78,14 +92,8 @@ impl Lanes {
             ..Lanes::default()
         };
         let by_id: BTreeMap<NittyId, &Node> = nodes.iter().map(|n| (n.id, n)).collect();
-        let (mut kids, mut roots) = (Kids::new(), Vec::new());
+        let (kids, mut roots) = kin(nodes.iter().map(|n| (n.id, n.up)));
         let up = |n: &Node| n.up.filter(|u| by_id.contains_key(u));
-        for n in by_id.values() {
-            match up(n) {
-                Some(up) => kids.entry(up).or_default().push(n.id),
-                None => roots.push(n.id),
-            }
-        }
         // By chat: the last line in it or under it.
         let mut newest: BTreeMap<NittyId, u64> = BTreeMap::new();
         for n in by_id.values() {

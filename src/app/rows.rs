@@ -57,8 +57,8 @@ pub struct Item {
     pub topic: Option<(Id, String)>,
     /// Its conversation: the id of the first chat of it.
     pub flow: NittyId,
-    /// When its conversation finished, in seconds since the epoch, while that
-    /// keeps it in "Recent chats"; `finished.rs` fills it in.
+    /// When its conversation's last turn ended, in seconds since the epoch, while
+    /// that keeps it in "Recent chats"; `finished.rs` fills it in.
     pub kept: Option<u64>,
 }
 
@@ -130,16 +130,28 @@ impl Item {
         self.state == State::Open && self.waiting && !self.asks && self.question.is_none() && self.since > 0
     }
 
-    /// Whether its row is in "Recent chats": it works, needs the user, did
-    /// not start, or finished and stays. What is stopped or closed is below.
+    /// Its last turn ended, with a question or without. What it asks in the
+    /// middle of a turn is `asks`.
+    pub(crate) fn over(&self) -> bool {
+        self.state == State::Open && self.waiting && !self.asks && self.since > 0
+    }
+
+    /// The last message in it, the user's or the answer that ended a turn, in
+    /// milliseconds since the epoch.
+    pub(crate) fn latest(&self) -> u64 {
+        self.wrote.max(if self.over() { self.since * 1000 } else { 0 })
+    }
+
+    /// Whether it belongs in "Recent chats": it works, cannot go on without
+    /// the user, did not start, or its turn ended and it stays. What is
+    /// stopped or closed is below.
     pub(crate) fn current(&self) -> bool {
         match self.state {
             State::Proposed => true,
             State::Closed => false,
-            State::Open if self.finished() => self.kept.is_some(),
-            State::Open if self.waiting => {
-                self.asks || self.question.is_some() || (self.since == 0 && self.run == Run::Running)
-            }
+            State::Open if self.over() => self.kept.is_some(),
+            // No turn ended: resumed, and nothing was written yet.
+            State::Open if self.waiting => self.asks || self.run == Run::Running,
             State::Open => self.run == Run::Running,
         }
     }
@@ -149,8 +161,12 @@ impl Item {
 /// one: the most urgent, else `r`. An older one counts only in the middle of
 /// a turn: a question its last turn ended with was left behind.
 pub(crate) fn speaks<'a>(rows: &'a [Item], r: &'a Item) -> &'a Item {
-    rows.iter()
-        .filter(|o| o.flow == r.flow && (o.id == r.id || midturn(o.mark())))
+    voice(rows.iter().filter(|o| o.flow == r.flow), r)
+}
+
+/// The same among the chats `of`, whose latest one is `r`.
+pub(crate) fn voice<'a>(of: impl Iterator<Item = &'a Item>, r: &'a Item) -> &'a Item {
+    of.filter(|o| o.id == r.id || midturn(o.mark()))
         .max_by_key(|o| (urgency(o.mark()), o.id == r.id, o.wrote))
         .unwrap_or(r)
 }

@@ -1,6 +1,6 @@
 //! What a key or a click does to the state, and what it asks for (`Action`).
 
-use super::{App, Kind, listed};
+use super::{App, Kind, Spot, What};
 use crate::app::rows::Item;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
@@ -171,6 +171,10 @@ impl App {
         }
         self.status.clear();
         match key.code {
+            KeyCode::Enter | KeyCode::Right if self.at_fold.is_some() => {
+                self.at_fold.into_iter().for_each(|of| self.toggle_fold(of, rows));
+                Action::None
+            }
             KeyCode::Down => self.step(rows, 1),
             KeyCode::Up => self.step(rows, -1),
             KeyCode::Enter | KeyCode::Right => self.selected(rows).map_or(Action::None, |s| Action::Show(s.id)),
@@ -201,14 +205,21 @@ impl App {
                 _ => Action::None,
             };
         }
-        let list = listed(rows);
+        let list = self.sections(rows).concat().concat();
         // None is selected: the first one is.
         let at = self.position(rows, &list);
         let to = at.map_or(0, |i| i.saturating_add_signed(by).min(list.len().saturating_sub(1)));
-        let Some(&k) = list.get(to) else { return Action::None };
-        if at == Some(to) {
+        let Some(stop) = list.get(to).filter(|_| at != Some(to)) else {
             return Action::None;
-        }
+        };
+        let k = match &stop.what {
+            What::Fold { of, .. } => {
+                self.at_fold = Some(*of);
+                return Action::None;
+            }
+            What::Chat(e) => e.k,
+        };
+        self.at_fold = None;
         self.cursor = Some(rows[k].id);
         if at.is_some() && rows[k].shown {
             Action::None
@@ -254,11 +265,15 @@ impl App {
             return Action::None;
         };
         match self.lines.get(i).copied().flatten() {
-            Some(id) if (self.input.is_none() || self.searching()) && rows.iter().any(|r| r.id == id) => {
+            Some(Spot::Fold(of)) if self.input.is_none() => {
+                self.toggle_fold(of, rows);
+                Action::None
+            }
+            Some(Spot::Chat(id)) if (self.input.is_none() || self.searching()) && rows.iter().any(|r| r.id == id) => {
                 if self.searching() {
                     self.end_search();
                 }
-                self.cursor = Some(id);
+                (self.cursor, self.at_fold) = (Some(id), None);
                 Action::Show(id)
             }
             _ => Action::None,
