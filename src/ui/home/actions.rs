@@ -4,7 +4,7 @@ use super::Home;
 use super::asks::Key;
 use super::input::Action;
 use super::known::ChatSnapshot;
-use crate::app::fallback::Offer;
+use crate::app::fallback::{Choice, Offer};
 use crate::app::target::Target;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
@@ -66,8 +66,9 @@ impl Home {
             if !a.detail.trim().is_empty() {
                 first.push(item(Verb::View));
             }
-        } else if self.switch().is_some() {
-            first.extend([item(Verb::Yes), item(Verb::No)]);
+        } else if let Some(offer) = self.switch() {
+            first.extend(offer.installed.then(|| item(Verb::Yes)));
+            first.extend([item(Verb::No), item(Verb::Never)]);
         }
         if self.queue().len() > 1 {
             first.push(item(Verb::List));
@@ -99,7 +100,14 @@ impl Home {
         };
         let answers = matches!(
             verb,
-            Verb::Yes | Verb::No | Verb::YesChat | Verb::YesAll | Verb::YesKind | Verb::Option | Verb::View
+            Verb::Yes
+                | Verb::No
+                | Verb::Never
+                | Verb::YesChat
+                | Verb::YesAll
+                | Verb::YesKind
+                | Verb::Option
+                | Verb::View
         );
         self.sync(now);
         if answers && (open.ask != self.asked_now() || open.offer.as_ref() != self.switch()) {
@@ -121,7 +129,9 @@ impl Home {
         match verb {
             Verb::Yes if permission => return self.answer(Answer::Allow, now),
             Verb::No if self.ask().is_some() => return self.answer(Answer::Deny, now),
-            Verb::Yes | Verb::No => return self.choose(verb == Verb::Yes, now),
+            Verb::Yes => return self.choose(Choice::Yes, now),
+            Verb::No => return self.choose(Choice::No, now),
+            Verb::Never => return self.choose(Choice::Never, now),
             Verb::YesChat => return self.auto(false, now),
             Verb::YesAll => return self.auto(true, now),
             Verb::YesKind => return self.lasting(now),
@@ -193,7 +203,11 @@ impl Home {
                 t(Verb::View, "show all"),
             ]
         } else if let Some(offer) = self.switch() {
-            vec![t(Verb::Yes, &format!("switch to {}", offer.to)), t(Verb::No, "no")]
+            let yes = offer
+                .installed
+                .then(|| t(Verb::Yes, &format!("switch to {}", offer.to)));
+            let no = [t(Verb::No, "no"), t(Verb::Never, "never ask")];
+            yes.into_iter().chain(no).collect()
         } else if self.busy() {
             vec![esc("interrupt"), t(Verb::New, "new chat")]
         } else {

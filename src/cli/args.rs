@@ -144,6 +144,16 @@ pub enum Cmd {
         #[arg(long)]
         take: bool,
     },
+    /// The popup with a harness's own login. With --switch, a yes to go on
+    /// there at a usage limit waits for it.
+    #[command(hide = true)]
+    Login {
+        harness: Harness,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        switch: bool,
+    },
     /// Every chat in one scroll, above the main area.
     #[command(hide = true)]
     Timeline,

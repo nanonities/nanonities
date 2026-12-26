@@ -2,7 +2,7 @@
 
 use super::Home;
 use super::asks::offered;
-use crate::app::fallback::Offer;
+use crate::app::fallback::{Choice, Offer};
 use crate::app::target::Target;
 use crate::domain::activity::Doing;
 use crate::domain::keys::Verb;
@@ -32,8 +32,8 @@ pub(super) enum Action {
     Open(NittyId),
     /// As [`Action::Focus`]; the keyboard stays where it is.
     Step(NittyId),
-    /// The user's answer: whether to switch to the fallback.
-    Fallback(Offer, bool),
+    /// The user's answer: whether to switch to the other harness.
+    Fallback(Offer, Choice),
     /// Turns auto mode on or off.
     Mode,
     /// Shows or hides the map.
@@ -74,8 +74,8 @@ pub(super) enum AskButton {
     Full,
     /// Opens or closes the list of what waits.
     List,
-    /// Whether to switch to the fallback.
-    Switch(bool),
+    /// Whether to switch to the other harness.
+    Switch(Choice),
     /// The input writes to the chat that asks.
     Write(NittyId),
 }
@@ -365,7 +365,7 @@ impl Home {
                 Some((_, AskButton::Answer(answer))) => return self.answer(answer, now),
                 Some((_, AskButton::Auto(all))) => return self.auto(all, now),
                 Some((_, AskButton::Lasting)) => return self.lasting(now),
-                Some((_, AskButton::Switch(yes))) => return self.choose(yes, now),
+                Some((_, AskButton::Switch(choice))) => return self.choose(choice, now),
                 Some((_, AskButton::Full)) => self.toggle_full(),
                 Some((_, AskButton::List)) => self.toggle_list(),
                 Some((_, AskButton::Write(id))) => return self.open(id),

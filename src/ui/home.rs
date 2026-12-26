@@ -89,10 +89,12 @@ pub struct Home {
     answered: BTreeSet<Key>,
     /// The ask the user went to: it goes before older ones.
     picked: Option<Key>,
-    /// Whether to switch to the fallback, and since when it is on screen.
+    /// Whether to switch to the other harness, and since when it is on screen.
     offer: Option<(Offer, Instant)>,
-    /// Until when new chats start on the fallback.
+    /// Until when new chats start on the other harness.
     switched: Option<u64>,
+    /// A yes to the switch is on its way: it is not asked meanwhile.
+    switching: bool,
     /// A line is being judged and sent.
     sending: bool,
     /// A line was sent since the start.

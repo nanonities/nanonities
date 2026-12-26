@@ -19,7 +19,7 @@ use nanonities::domain::split::Plan;
 use nanonities::harness::{approve, drive};
 use nanonities::store::topics::{self, Topics};
 use nanonities::store::{Store, held, note, notice};
-use nanonities::ui::{feedback_popup, home, pane, sidebar, timeline, view};
+use nanonities::ui::{feedback_popup, home, login_popup, pane, sidebar, timeline, view};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -62,6 +62,11 @@ fn main() -> Result<()> {
         Cmd::Lock { name, command } => std::process::exit(lock::run(&cwd, &name, &command)?),
         Cmd::Sidebar => sidebar::run(&ctx()?)?,
         Cmd::Classify { id } => classify(&ctx()?, id)?,
+        Cmd::Login {
+            harness,
+            provider,
+            switch,
+        } => login_popup::run(&ctx()?, harness, provider, switch)?,
         Cmd::Feedback { id, take } => write_feedback(&ctx()?, id, take)?,
         Cmd::Timeline => timeline::run(&ctx()?)?,
         Cmd::Home => home::run(&ctx()?)?,

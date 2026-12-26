@@ -5,6 +5,7 @@ pub mod compose;
 pub mod feedback_popup;
 pub mod home;
 pub mod keys;
+pub mod login_popup;
 pub mod map;
 pub mod menu;
 pub mod pane;

@@ -408,11 +408,11 @@ impl<'a> Pane<'a> {
         }
     }
 
-    /// Claude is at its limit, and the user said yes to the fallback.
+    /// A harness is at its limit, and the user said yes to the other one.
     fn start_fallbacks(&mut self) {
         for id in fallback::due(self.ctx).unwrap_or_default() {
             self.came_of(match fallback::start(self.ctx, id) {
-                Ok(child) => format!("{id}: at claude's limit; {child} goes on."),
+                Ok(child) => format!("{id}: at its usage limit; {child} goes on."),
                 Err(e) => format!("{id}: the switch did not start: {e:#}"),
             });
         }

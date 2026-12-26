@@ -42,7 +42,7 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
 /// already.
 pub fn start(ctx: &Ctx) -> Result<()> {
     ctx.keys()?;
-    ctx.fallback()?.layer()?;
+    ctx.fallback()?.check()?;
     let settings = ctx.launch_settings()?;
     let again = !ctx.tmux.attached();
     let empty = settings.headless && settings.start == config::Start::Empty && again;
