@@ -23,6 +23,7 @@ use crate::harness::Harness;
 use crate::harness::approve::Approvals;
 use crate::harness::driver::blank;
 use crate::harness::driver::{Answer, Ask, Call, Driver, Event, Job};
+use crate::harness::end::end_child;
 use crate::store::Store;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -52,8 +53,6 @@ const TICK: Duration = Duration::from_millis(50);
 const WAKES: Duration = Duration::from_secs(1);
 /// How long the transcript is read for the limit a turn failed on.
 const LATE: Duration = Duration::from_secs(2);
-/// How long a harness told to stop may take before it is killed.
-const GRACE: Duration = Duration::from_secs(2);
 
 /// The driver of a harness, if n8s can drive it headless.
 pub fn driver(h: Harness) -> Option<Box<dyn Driver>> {
@@ -524,25 +523,6 @@ fn send(to: &mut Option<ChildStdin>, lines: Vec<String>) {
     }
 }
 
-/// Ends the harness: at once in the middle of a turn, else by closing its
-/// stdin, and by force when it does not end.
-fn stop(child: &mut Child, busy: bool) {
-    let pid = child.id() as libc::pid_t;
-    let started = Instant::now();
-    let mut told = false;
-    while matches!(child.try_wait(), Ok(None)) {
-        if !told && (busy || started.elapsed() > GRACE / 2) {
-            told = true;
-            // SAFETY: our own child, not waited for yet, so the pid is its.
-            unsafe { libc::kill(pid, libc::SIGTERM) };
-        }
-        if started.elapsed() > GRACE {
-            let _ = child.kill();
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
 pub fn run(
     store: &Store,
     id: NittyId,
@@ -639,7 +619,7 @@ pub fn run(
         send(&mut to, next);
     }
     drop(to);
-    stop(&mut child, s.live.busy || !stopped);
+    end_child(&mut child);
     let status = child.wait()?;
     std::thread::sleep(Duration::from_millis(20));
     if let Some(l) = err.try_iter().filter(|l| !l.trim().is_empty()).last() {

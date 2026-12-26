@@ -10,6 +10,7 @@
 
 use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
+use crate::harness::end;
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -705,8 +706,32 @@ impl Tmux {
         Ok(self.run(&["display-message", "-p", "-t", &pane, "#{pane_active}"])? == "1")
     }
 
-    /// Ends a pane and its process (SIGHUP); its window goes with it when
-    /// it was the only pane.
+    /// Ends a pane as [`Tmux::kill`] does; one whose harness ended may have
+    /// closed by itself.
+    pub fn close(&self, pane: &str) -> Result<()> {
+        match self.kill(pane) {
+            Err(e) if self.panes()?.iter().any(|p| p.id == pane) => Err(e),
+            _ => Ok(()),
+        }
+    }
+
+    /// Ends the harness of a chat's pane, if one runs; the pane stays. Waits
+    /// for that, so not on a thread that draws.
+    pub fn end_harness(&self, p: &Pane) -> Result<()> {
+        if p.role == "nitty"
+            && p.state == "running"
+            && !p.dead
+            && let Some(pid) = p.pid
+        {
+            for harness in end::children(pid)? {
+                end::end(harness);
+            }
+        }
+        Ok(())
+    }
+
+    /// Ends a pane without a harness, and its process (SIGHUP); its window
+    /// goes with it when it was the only pane.
     pub fn kill(&self, pane: &str) -> Result<()> {
         self.run(&["kill-pane", "-t", pane]).map(drop)
     }

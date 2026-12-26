@@ -209,20 +209,25 @@ pub fn end(ctx: &Ctx, id: NittyId) -> Result<()> {
     crate::app::returns::write(&ctx.store.root, &n)?;
     ctx.store.close(id)?;
     crate::app::headless::close(ctx, &n)?;
-    if let Some(p) = pane.filter(|p| ctx.tmux.pane_of(id).is_ok_and(|q| q.is_some_and(|q| q.id == p.id))) {
-        let main = ctx.tmux.workspace()?.is_some_and(|ws| ws.main == p.id);
-        if main && crate::app::headless::drives(ctx, &n, &Layer::default())? {
-            crate::app::home_pane::show(ctx, crate::app::target::Target::Chat(id), true)?;
-            ctx.tmux.kill(&p.id)?;
-        } else if main {
-            let argv = [ctx.exe(), "pane".into(), id.to_string()];
-            ctx.tmux
-                .respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])?;
-        } else {
-            ctx.tmux.kill(&p.id)?;
-        }
+    let Some(p) = pane else { return Ok(()) };
+    let still = || Ok::<_, anyhow::Error>(ctx.tmux.pane_of(id)?.is_some_and(|q| q.id == p.id));
+    let main = || Ok::<_, anyhow::Error>(ctx.tmux.workspace()?.is_some_and(|ws| ws.main == p.id));
+    if !still()? {
+        return Ok(());
     }
-    Ok(())
+    if main()? && crate::app::headless::drives(ctx, &n, &Layer::default())? {
+        crate::app::home_pane::show(ctx, crate::app::target::Target::Chat(id), true)?;
+    }
+    ctx.tmux.end_harness(&p)?;
+    // Asked again: while the harness ended, the user may have shown the pane
+    // or left it, and it may have closed by itself.
+    if still()? && main()? {
+        let argv = [ctx.exe(), "pane".into(), id.to_string()];
+        ctx.tmux
+            .respawn(&p.id, &ctx.store.root, &argv, &ctx.pane_env(), &[(STATE, "card")])
+    } else {
+        ctx.tmux.close(&p.id)
+    }
 }
 
 /// A chat closed under the timeline. When none of its conversation is open

@@ -21,8 +21,6 @@ use crate::store::Store;
 use crate::store::flow::Flows;
 use anyhow::{Context, Result, bail};
 use std::fs;
-use std::process::Command;
-use std::time::Instant;
 
 /// The conversation whose close was asked for while a turn ran; the file's time is
 /// when.
@@ -232,29 +230,8 @@ pub fn toggle(ctx: &Ctx, id: Option<NittyId>, now: bool) -> Result<Toggled> {
 
 /// Ends the harness in its own screen, and waits until the pane says so.
 fn end_screen(ctx: &Ctx, p: &Pane) -> Result<()> {
-    let children = |sig: libc::c_int| -> Result<()> {
-        let Some(pid) = p.pid else { return Ok(()) };
-        let out = Command::new("pgrep")
-            .args(["-P", &pid.to_string()])
-            .output()
-            .context("running pgrep")?;
-        for child in String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| l.trim().parse::<libc::pid_t>().ok())
-        {
-            // SAFETY: a plain kill, of the harness `n8s pane` runs.
-            unsafe { libc::kill(child, sig) };
-        }
-        Ok(())
-    };
-    let started = Instant::now();
-    children(libc::SIGTERM)?;
-    let mut forced = false;
-    wait("ending the harness", || {
-        if !forced && started.elapsed() > PATIENCE / 2 {
-            forced = true;
-            children(libc::SIGKILL)?;
-        }
+    ctx.tmux.end_harness(p)?;
+    wait("ending the harness", PATIENCE, || {
         Ok(!ctx.tmux.panes()?.iter().any(|q| q.id == p.id && running(q)))
     })
 }

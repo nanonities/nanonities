@@ -22,6 +22,7 @@ mod run;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod work;
 
 pub use self::run::run;
 
