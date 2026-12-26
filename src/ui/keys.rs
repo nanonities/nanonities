@@ -68,6 +68,13 @@ pub fn asked(keys: &Keys, k: &KeyEvent, typing: bool) -> Option<Asked> {
     Some(Asked { verb, i, sign: false })
 }
 
+/// The same for the prompt, whose ctrl+k cuts the line when there is text and
+/// finds a chat when there is none. On another key, `find` always finds.
+pub fn asked_typing(keys: &Keys, k: &KeyEvent, typing: bool) -> Option<Asked> {
+    let cuts = typing && k.code == KeyCode::Char('k') && k.modifiers == KeyModifiers::CONTROL;
+    asked(keys, k, typing).filter(|a| !(cuts && a.verb == Verb::Find))
+}
+
 /// Has the left pane do it. It gets the keyboard for what goes on there.
 pub fn pass(ctx: &Ctx, verb: Verb, i: usize) -> Result<()> {
     let Some(ws) = ctx.tmux.workspace()? else { return Ok(()) };
@@ -160,5 +167,16 @@ mod tests {
                 sign: true
             })
         );
+    }
+
+    #[test]
+    fn ctrl_k_finds_only_from_an_empty_prompt_unless_it_was_given_away() {
+        let k = KeyEvent::new(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        let at = |keys: &Keys, typing| asked_typing(keys, &k, typing).map(|a| a.verb);
+        assert_eq!(at(&Keys::default(), false), Some(Verb::Find));
+        assert_eq!(at(&Keys::default(), true), None);
+        let own = [("map".to_string(), "C-k".to_string())].into();
+        let theirs = Keys::new(&own, &Default::default(), "M-s").unwrap();
+        assert_eq!(at(&theirs, true), Some(Verb::Map));
     }
 }
