@@ -104,6 +104,7 @@ fn main() -> Result<()> {
 fn workspace(cwd: &Path) -> Result<()> {
     let store = Store::find(cwd).or_else(|_| Store::init(cwd))?;
     let ctx = Ctx::new(store)?;
+    embedding::preload();
     run::start(&ctx)?;
     ctx.tmux.attach()
 }

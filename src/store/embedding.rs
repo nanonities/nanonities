@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Turned off with `N8S_SIMILARITY=off`: no line is cut by its subject then.
@@ -26,6 +26,9 @@ pub const SWITCH: &str = "N8S_SIMILARITY";
 pub const FOR_A_LINE: Duration = Duration::from_secs(2);
 /// The time where a screen waits.
 pub const FOR_A_SCREEN: Duration = Duration::from_millis(300);
+
+/// How often typing asks for the model: far less than the process idles.
+const PRELOAD_EVERY: Duration = Duration::from_mins(1);
 
 /// Only the start of a text is read: more made no better match, and takes
 /// longer.
@@ -109,6 +112,25 @@ pub fn warm(texts: &[String]) {
     }
 }
 
+/// Has the model loaded, in the background, for a line that is about to come:
+/// n8s opens, or the user types. Cheap enough for every key.
+pub fn preload() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    if BINARY.get().is_none() {
+        return;
+    }
+    let mut last = LAST.lock().unwrap_or_else(PoisonError::into_inner);
+    if due(*last, Instant::now()) {
+        *last = Some(Instant::now());
+        // A question about nothing: it starts the process, or keeps it.
+        std::thread::spawn(|| send(Ask::default(), FOR_A_LINE).is_ok());
+    }
+}
+
+fn due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|l| now.saturating_duration_since(l) >= PRELOAD_EVERY)
+}
+
 /// Why there is no answer.
 enum Missing {
     /// No process can be reached: asking again does not help.
@@ -189,6 +211,14 @@ mod tests {
     #[test]
     fn a_library_test_asks_no_process() {
         assert_eq!(scores("a", &["b".into()], 1, FOR_A_LINE), Alike::Never);
+    }
+
+    #[test]
+    fn typing_asks_for_the_model_once_a_minute() {
+        let start = Instant::now();
+        assert!(due(None, start));
+        assert!(!due(Some(start), start + Duration::from_secs(59)));
+        assert!(due(Some(start), start + PRELOAD_EVERY));
     }
 
     #[test]
