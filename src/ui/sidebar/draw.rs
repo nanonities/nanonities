@@ -325,6 +325,10 @@ fn age(since: u64, now: u64) -> String {
     }
 }
 
+/// On a row whose prompt cache has probably expired: dim and before the
+/// percent, whose colors are the budget's.
+const COLD: &str = " ❄";
+
 /// The two lines of an entry.
 fn draw_entry(
     app: &App,
@@ -389,7 +393,8 @@ fn draw_entry(
     let tells = !branch || r.held >= warn;
     let usage = r.usage.filter(|_| tells).map(|p| format!(" {p}%")).unwrap_or_default();
     let mark_room = if mark.is_empty() { 0 } else { 2 };
-    let used = wide(lead) + wide(&before) + mark_room + usage.len() + time.len();
+    let cold = if r.cools() { COLD } else { "" };
+    let used = wide(lead) + wide(&before) + mark_room + usage.len() + time.len() + wide(cold);
     let title = fit(&rows[e.first].title, width.saturating_sub(used));
     let blank = match e.under {
         Some(_) => format!("{}{below}│ ", " ".repeat(wide(lead))),
@@ -422,6 +427,7 @@ fn draw_entry(
             Span::styled(if mark.is_empty() { "" } else { " " }, style),
             Span::styled(title, style),
             Span::styled(time, under),
+            Span::styled(cold, under),
             Span::styled(usage, meter),
         ]),
         Line::from_iter(std::iter::once(Span::styled(blank, under)).chain(state)),

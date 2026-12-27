@@ -21,8 +21,10 @@ use crate::domain::nitty::{NittyId, State};
 use crate::domain::shift::WAIT;
 use crate::domain::text::{columns, visible, whole, wide, wrap};
 use crate::harness::driver::{self, Answer, Ask};
+use crate::harness::usage::tokens;
 use crate::ui::band;
 use crate::ui::compose;
+use crate::ui::keys::tip;
 use crate::ui::timeline::{CLOSE, CLOSE_WIDTH};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -387,6 +389,10 @@ impl Home {
         }
         if !self.status.is_empty() {
             return self.status.clone();
+        }
+        if let Some((_, held)) = self.cold_here() {
+            let go = tip(&self.keys, Verb::Continue, "continue in a new chat · ").unwrap_or_default();
+            return format!("cold cache, {} tokens: {go}↵ send here", tokens(held));
         }
         if let Some(l) = self.live() {
             let queued = l

@@ -1253,6 +1253,34 @@ fn the_meter_warns_then_marks_the_cut() {
 }
 
 #[test]
+fn a_cold_chat_has_a_dim_mark_before_the_percent() {
+    let mut rows = vec![
+        item(NittyId(1), None, 1, State::Open, 2),
+        item(NittyId(2), None, 1, State::Open, 1),
+    ];
+    for r in &mut rows {
+        (r.usage, r.held, r.cold) = (Some(40), 80_000, true);
+    }
+    // The other one is in a turn.
+    rows[0].waiting = true;
+    let mut app = App {
+        budget: (70_000, 100_000),
+        ..App::default()
+    };
+    let mut term = Terminal::new(TestBackend::new(30, 16)).unwrap();
+    term.draw(|f| draw(f, &mut app, &rows, "proj")).unwrap();
+    let b = term.backend().buffer();
+    let found: Vec<_> = (0..16)
+        .flat_map(|y| (0..30).map(move |x| (x, y)))
+        .filter(|at| b[*at].symbol() == "❄")
+        .collect();
+    let [(x, y)] = found[..] else { panic!("{found:?}") };
+    use ratatui::style::Color::{DarkGray, Yellow};
+    assert_eq!(b[(x, y)].style().fg, Some(DarkGray));
+    assert_eq!((b[(x + 2, y)].symbol(), b[(x + 2, y)].style().fg), ("4", Some(Yellow)));
+}
+
+#[test]
 fn search_filters_while_typing_and_esc_leaves_the_lists_as_they_were() {
     let t = Instant::now();
     let rows: Vec<Item> = (1..=20)

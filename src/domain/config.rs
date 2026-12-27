@@ -156,6 +156,9 @@ impl ClaudeCfg {
 pub struct BudgetCfg {
     pub warn: Option<u64>,
     pub cut: Option<u64>,
+    /// A line for a chat whose cache is cold and that holds as much is not
+    /// sent at once: continuing is suggested first. 0: off.
+    pub cold: Option<u64>,
     /// The relay (`relay.rs`): inside a turn, the handoff is asked for at
     /// `relay` tokens and every other tool refused at `stop`. 0: off.
     pub relay: Option<u64>,
@@ -165,6 +168,8 @@ pub struct BudgetCfg {
 impl BudgetCfg {
     pub const WARN: u64 = 70_000;
     pub const CUT: u64 = 100_000;
+    /// A starting value.
+    pub const COLD: u64 = 50_000;
     /// Replayed on 37 sessions: a lower relay costs more than it saves.
     pub const RELAY: u64 = 120_000;
     pub const STOP: u64 = 150_000;
@@ -375,6 +380,7 @@ impl Layer {
         self.shift.split_below = top.shift.split_below.or(self.shift.split_below);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
+        self.budget.cold = top.budget.cold.or(self.budget.cold);
         self.budget.relay = top.budget.relay.or(self.budget.relay);
         self.budget.stop = top.budget.stop.or(self.budget.stop);
         self.idle.after = top.idle.after.or(self.idle.after);
@@ -415,6 +421,8 @@ pub struct Settings {
     /// Tokens of context: the row's warning, and the budget cut.
     pub budget_warn: u64,
     pub budget_cut: u64,
+    /// The context from which a cold chat suggests to continue.
+    pub budget_cold: u64,
     /// The same inside a turn: the handoff is asked for, then tools are refused.
     pub budget_relay: u64,
     pub budget_stop: u64,
@@ -483,6 +491,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         split_below: merged.shift.split_below(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
+        budget_cold: merged.budget.cold.unwrap_or(BudgetCfg::COLD),
         budget_relay: merged.budget.relay.unwrap_or(BudgetCfg::RELAY),
         budget_stop: merged.budget.stop.unwrap_or(BudgetCfg::STOP),
         idle: (&merged.idle).into(),
@@ -618,6 +627,9 @@ mod tests {
             layer("[budget]\ncut = 0"),
         ]);
         assert_eq!((s.budget_warn, s.budget_cut), (40_000, 0));
+        assert_eq!(s.budget_cold, BudgetCfg::COLD);
+        let s = resolve([layer("[budget]\ncold = 60_000"), layer("[budget]\ncold = 0")]);
+        assert_eq!(s.budget_cold, 0);
         assert_eq!((s.budget_relay, s.budget_stop), (BudgetCfg::RELAY, BudgetCfg::STOP));
         let s = resolve([
             layer("[budget]\nrelay = 40_000\nstop = 50_000"),
