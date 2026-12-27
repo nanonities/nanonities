@@ -214,7 +214,7 @@ fn chats_run_headless_under_one_input() {
             .collect::<Vec<_>>()
     };
     wait_for("one recent row", || {
-        recent().len() == 1 && recent()[0].contains("the first subject, more")
+        recent().len() == 1 && recent()[0].contains("First subject")
     });
 
     // The older chat, chosen in the left pane: the line still goes to the
@@ -559,10 +559,10 @@ fn chats_run_headless_under_one_input() {
         let lines: Vec<&str> = s.lines().collect();
         lines.windows(2).any(|w| w[0].contains(a) && w[1].contains(b))
     };
-    wait_for("the end on the left", || left("✓ paint the wall green", "finished · "));
+    wait_for("the end on the left", || left("✓ Paint the wall", "finished · "));
     let side = t.capture(&t.workspace().unwrap().unwrap().sidebar).unwrap();
     assert!(
-        !side.contains("Paint the wall") && !side.contains("asks: you said Is it"),
+        !side.contains("paint the wall green") && !side.contains("asks: you said Is it"),
         "{side}"
     );
     assert!(

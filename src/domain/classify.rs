@@ -217,6 +217,19 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     if na == 0.0 || nb == 0.0 { 0.0 } else { dot / (na * nb) }
 }
 
+/// What the user wrote in a conversation, for the line typed at its end; the
+/// prompts are oldest first. The latest comes first here, as the model reads
+/// only the start of a long text. Some harnesses record the line before it is
+/// cut, so a last prompt that holds it is left out.
+pub fn written(prompts: &[String], line: &str) -> String {
+    let before = match prompts.split_last() {
+        Some((last, before)) if last.contains(line.trim()) => before,
+        _ => prompts,
+    };
+    let latest_first: Vec<&str> = before.iter().rev().map(|p| p.trim()).collect();
+    latest_first.join("\n")
+}
+
 /// Where a new subject goes: under the most similar of `candidates`, the
 /// later one on a tie (callers list them shallow first), or at the top
 /// (`None`) when none reaches `above`.
@@ -254,6 +267,15 @@ mod tests {
 
     fn cfg() -> ShiftCfg {
         ShiftCfg::default()
+    }
+
+    #[test]
+    fn what_was_written_is_latest_first_without_the_line_itself() {
+        let prompts = ["one".to_string(), "two".into(), "so, three?".into()];
+        assert_eq!(written(&prompts, "four"), "so, three?\ntwo\none");
+        assert_eq!(written(&prompts, " three? "), "two\none");
+        assert_eq!(written(&prompts, "one"), "so, three?\ntwo\none", "said before, not now");
+        assert_eq!(written(&[], "four"), "");
     }
 
     #[test]

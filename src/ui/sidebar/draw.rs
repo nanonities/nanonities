@@ -390,7 +390,7 @@ fn draw_entry(
     let usage = r.usage.filter(|_| tells).map(|p| format!(" {p}%")).unwrap_or_default();
     let mark_room = if mark.is_empty() { 0 } else { 2 };
     let used = wide(lead) + wide(&before) + mark_room + usage.len() + time.len();
-    let title = fit(&r.title, width.saturating_sub(used));
+    let title = fit(&rows[e.first].title, width.saturating_sub(used));
     let blank = match e.under {
         Some(_) => format!("{}{below}│ ", " ".repeat(wide(lead))),
         None => format!("{}{below}{}", " ".repeat(wide(lead)), " ".repeat(mark_room)),

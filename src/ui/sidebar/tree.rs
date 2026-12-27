@@ -34,8 +34,11 @@ pub(super) struct Counts {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Entry {
-    /// The row it is named after, and that it opens.
+    /// The row it opens: the latest of a conversation.
     pub k: usize,
+    /// The row it is named after: the first of a conversation. A heading keeps
+    /// its own title.
+    pub first: usize,
     /// The rows it stands for.
     pub of: Vec<usize>,
     /// Of a chat that splits.
@@ -185,8 +188,13 @@ impl<'a> Trees<'a> {
             .copied()
             .max_by_key(|k| (self.rows[*k].wrote, self.rows[*k].id));
         let k = last.filter(|_| !splits).unwrap_or(self.at[&seat]);
+        let first = of
+            .iter()
+            .copied()
+            .min_by_key(|k| (self.rows[*k].level, self.rows[*k].id));
         let mut entry = Entry {
             k,
+            first: first.filter(|_| !splits).unwrap_or(k),
             own: !splits || self.rows[k].flow == seat,
             closed: of.iter().all(|k| self.rows[*k].state == State::Closed),
             of,

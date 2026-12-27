@@ -410,7 +410,7 @@ impl App {
                     .iter()
                     .filter_map(Stop::entry)
                     .filter(|e| from.is_none_or(|id| !e.holds(rows, id)))
-                    .map(|e| recent_hit(&rows[e.k]))
+                    .map(|e| recent_hit(&rows[e.k], &rows[e.first].title))
                     .collect()
             } else {
                 search::search(&self.search.docs, &input.text, EXCERPT)
@@ -458,11 +458,12 @@ fn went(id: NittyId, topic: &str) -> String {
     format!("{id} → # {short}")
 }
 
-/// A row of the filter while nothing is typed.
-fn recent_hit(r: &Item) -> Hit {
+/// A row of the filter while nothing is typed: the chat it opens, and the title
+/// of its conversation.
+fn recent_hit(r: &Item, title: &str) -> Hit {
     Hit {
         id: r.id,
-        title: r.title.clone(),
+        title: title.to_string(),
         field: Field::Title,
         excerpt: String::new(),
     }

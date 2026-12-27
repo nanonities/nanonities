@@ -274,7 +274,7 @@ fn a_split_is_a_heading_with_branches_at_most_two_levels_deep() {
         [
             "›t1".to_string(),
             " │ 4 of 6 done · 1 asks".into(),
-            " ├─ ✓ t6".into(),
+            " ├─ ✓ t3".into(),
             " ├─ t5".into(),
             " │  │ 1 of 3 done · 1 asks".into(),
             " │  ├─ ◆ t7".into(),
@@ -325,15 +325,15 @@ fn in_recent_chats_a_branch_that_is_due_below_folds() {
     assert_eq!(body(&mut app, &rows).join("|"), tree);
     // The cursor's chat opens its fold.
     app.cursor = Some(NittyId(6));
-    assert!(body(&mut app, &rows).iter().any(|l| l.starts_with("›├─ ✓ t6")));
+    assert!(body(&mut app, &rows).iter().any(|l| l.starts_with("›├─ ✓ t3")));
     // Written in again, it is out of it.
     rows[5].waiting = false;
     app.cursor = Some(NittyId(1));
-    assert!(body(&mut app, &rows).iter().any(|l| l.starts_with(" ├─ ● t6")));
+    assert!(body(&mut app, &rows).iter().any(|l| l.starts_with(" ├─ ● t3")));
     // In Closed chats the finished ones stay in sight: only closed ones fold.
     (rows[5].waiting, rows[8].kept) = (true, None);
     let s = body(&mut app, &rows);
-    assert!(s.contains(&" ├─ ✓ t6".to_string()) && s.contains(&" └─ ‹ 2 closed".to_string()));
+    assert!(s.contains(&" ├─ ✓ t3".to_string()) && s.contains(&" └─ ‹ 2 closed".to_string()));
 }
 
 #[test]
@@ -349,6 +349,35 @@ fn a_single_child_is_not_indented() {
     assert_eq!(ids(&rows), [1, 2]);
     let s = screen(&mut App::default(), &rows, 12);
     assert!(s[3].starts_with(" ● t1") && s[6].starts_with(" ● t2"), "{s:?}");
+}
+
+#[test]
+fn a_row_is_named_after_its_first_chat_and_opens_the_latest() {
+    // 1 to 3 in a row; under 3, once it splits, 4 with 6, and 5.
+    let mut rows = vec![
+        item(NittyId(1), None, 1, State::Open, 10),
+        item(NittyId(2), Some(NittyId(1)), 2, State::Open, 20),
+        item(NittyId(3), Some(NittyId(2)), 3, State::Open, 30),
+    ];
+    for r in &mut rows {
+        (r.flow, r.waiting) = (NittyId(3), true);
+    }
+    rows[2].question = Some("red?".into());
+    assert_eq!(ids(&rows), [3]);
+    let s = body(&mut App::default(), &rows);
+    assert_eq!((s[0].as_str(), s[1].as_str()), (" ◆ t1", "   asks: red?"));
+    rows.extend([
+        item(NittyId(4), Some(NittyId(3)), 4, State::Open, 40),
+        item(NittyId(5), Some(NittyId(3)), 4, State::Open, 50),
+        item(NittyId(6), Some(NittyId(4)), 5, State::Open, 60),
+    ]);
+    for r in &mut rows[..4] {
+        r.flow = NittyId(6);
+    }
+    let s = body(&mut App::default(), &rows).join("\n");
+    let has = |t: &str| s.contains(t);
+    assert!(has("t3") && has("t4") && has("t5"), "the heading and its branches: {s}");
+    assert!(!has("t1") && !has("t2") && !has("t6"), "{s}");
 }
 
 #[test]
@@ -384,7 +413,7 @@ fn clicks_and_keys_work_on_a_heading_a_branch_and_a_fold() {
     for y in [y, y + 1] {
         assert_eq!(app.click(y, &rows), Action::Show(NittyId(1)));
     }
-    let y = at(&mut app, "✓ t6");
+    let y = at(&mut app, "✓ t3");
     assert_eq!(app.click(y, &rows), Action::Show(NittyId(6)));
     // The fold opens and folds with a click, and nothing is shown.
     let y = at(&mut app, "‹ 2 closed");
@@ -681,26 +710,26 @@ fn a_conversation_is_one_recent_row_with_its_most_urgent_mark() {
     rows[3].waiting = true;
     assert_eq!(ids(&rows), [3, 4]);
     let line = |rows: &[Item], y: usize| screen(&mut App::default(), rows, 24)[y].trim_end().to_string();
-    assert_eq!((line(&rows, 3).as_str(), line(&rows, 6).as_str()), (" ✓ t3", " ✓ t4"));
+    assert_eq!((line(&rows, 3).as_str(), line(&rows, 6).as_str()), (" ✓ t1", " ✓ t4"));
     assert!((8..24).all(|y| line(&rows, y).is_empty()), "nothing below them");
     // The second line is of the chat that has the mark.
     // A question that an older one ended with was left behind.
     rows[0].question = Some("blue?".into());
     assert_eq!(
         (line(&rows, 3).as_str(), line(&rows, 4).as_str()),
-        (" ✓ t3", "   waiting for you")
+        (" ✓ t1", "   waiting for you")
     );
     rows[2].question = Some("red?".into());
     assert_eq!(
         (line(&rows, 3).as_str(), line(&rows, 4).as_str()),
-        (" ◆ t3", "   asks: red?")
+        (" ◆ t1", "   asks: red?")
     );
     rows[1].waiting = false;
-    assert!(line(&rows, 3).starts_with(" ● t3") && line(&rows, 4).starts_with("   running"));
+    assert!(line(&rows, 3).starts_with(" ● t1") && line(&rows, 4).starts_with("   running"));
     rows[0].asks = true;
     assert_eq!(
         (line(&rows, 3).as_str(), line(&rows, 4).as_str()),
-        (" ! t3", "   asks: blue?")
+        (" ! t1", "   asks: blue?")
     );
     assert_eq!(line(&rows, 6), " ✓ t4", "4 is another conversation");
     // The cursor on an older chat of it is on its row.
@@ -712,7 +741,7 @@ fn a_conversation_is_one_recent_row_with_its_most_urgent_mark() {
         &rows,
         24,
     );
-    assert!(s[3].starts_with("›! t3"), "{s:?}");
+    assert!(s[3].starts_with("›! t1"), "{s:?}");
 }
 
 #[test]
