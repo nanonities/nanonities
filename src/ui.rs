@@ -7,6 +7,7 @@ pub mod home;
 pub mod keys;
 pub mod login_popup;
 pub mod map;
+pub(crate) mod markdown;
 pub mod menu;
 pub mod pane;
 pub mod sidebar;

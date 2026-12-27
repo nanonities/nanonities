@@ -6,6 +6,7 @@ use crate::domain::entry::Entry;
 use crate::domain::nitty::NittyId;
 use crate::domain::text::{truncate, wrap};
 use crate::domain::turn::{ASKED, Turn};
+use crate::ui::markdown;
 use ratatui::style::{Style, Stylize};
 use ratatui::text::{Line, Span};
 use std::collections::HashMap;
@@ -125,7 +126,8 @@ pub(super) fn body(t: &Turn, width: usize, show: Steps) -> (Vec<Line<'static>>, 
     for run in shown.chunk_by(|a, b| matches!((a, b), (Entry::Tool(_), Entry::Tool(_)))) {
         out.push(Line::from(""));
         match run {
-            [Entry::User(s) | Entry::Assistant(s)] => out.extend(wrap(s, width).into_iter().map(Line::from)),
+            [Entry::User(s)] => out.extend(wrap(s, width).into_iter().map(Line::from)),
+            [Entry::Assistant(s)] => out.extend(markdown::lines(s, width)),
             tools => {
                 let all: Vec<&str> = tools
                     .iter()
