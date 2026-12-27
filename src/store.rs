@@ -1,6 +1,7 @@
 //! The files of a project's nitties, under `<root>/.nanonities/`: reading,
 //! writing and creating them. What each file is: `nitty.rs`.
 
+pub mod cases;
 pub mod config_file;
 pub mod embedding;
 mod error;

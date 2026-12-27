@@ -17,7 +17,7 @@ use crate::domain::classify;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{AGENTS, Nitty};
 use crate::store::Store;
-use crate::store::embedding;
+use crate::store::embedding::{self, Alike};
 use crate::store::error::{Error, OnFile, Result};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -25,6 +25,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
 pub const FILE: &str = "topics.toml";
 /// What topics were called, in file and folder names, until 2026-12-23.
@@ -216,9 +217,8 @@ fn with_title(text: &str, title: &str) -> String {
     format!("# {title}\n{rest}")
 }
 
-/// A scorer: the cosine of a text against each of some texts, or none
-/// when there is no model.
-pub type Score<'a> = &'a dyn Fn(&str, &[String]) -> Option<Vec<f32>>;
+/// A scorer: how alike a text is to each of some texts.
+pub type Score<'a> = &'a dyn Fn(&str, &[String]) -> Alike;
 
 impl Topics {
     pub fn load(store: &Store) -> Result<Topics> {
@@ -308,8 +308,10 @@ impl Topics {
     /// Puts every top-level nitty in a topic. `tops` are their ids and
     /// what each is about (`classify::about`). A nitty already in a topic
     /// stays there; a new one joins the topic holding its most similar
-    /// nitty when that reaches `above`, else opens a topic. Gone nitties
-    /// leave; an empty local topic goes. Whether anything changed.
+    /// nitty when that reaches `above`, else opens a topic. Without all its
+    /// scores yet it is left for the next time, and so are those after it, or
+    /// the groups would depend on what was slow. Gone nitties leave; an empty
+    /// local topic goes. Whether anything changed.
     pub fn assign(&mut self, tops: &[(NittyId, String)], above: f32, score: Score) -> bool {
         let before = self.clone();
         for c in &mut self.list {
@@ -320,6 +322,7 @@ impl Topics {
             if self.of(*id).is_some() {
                 continue;
             }
+            // An empty text is like no other, and never gets a score.
             let members: Vec<(usize, String)> = self
                 .list
                 .iter()
@@ -329,17 +332,28 @@ impl Topics {
                         .iter()
                         .filter_map(move |m| tops.iter().find(|(t, _)| t == m).map(|(_, a)| (k, a.clone())))
                 })
+                .filter(|(_, a)| !a.trim().is_empty())
                 .collect();
             let texts: Vec<String> = members.iter().map(|(_, a)| a.clone()).collect();
-            let best = if texts.is_empty() { None } else { score(about, &texts) }.and_then(|scores| {
-                let mut best: Option<(usize, f32)> = None;
-                for ((k, _), s) in members.iter().zip(scores) {
-                    if s >= above && best.is_none_or(|(_, b)| s > b) {
-                        best = Some((*k, s));
+            let alike = if texts.is_empty() || about.trim().is_empty() {
+                Alike::Never
+            } else {
+                score(about, &texts)
+            };
+            let mut best: Option<(usize, f32)> = None;
+            match alike {
+                Alike::Later => break,
+                Alike::Scores(scores) if scores.iter().any(Option::is_none) => break,
+                Alike::Never => {}
+                Alike::Scores(scores) => {
+                    for ((k, _), s) in members.iter().zip(scores.into_iter().flatten()) {
+                        if s >= above && best.is_none_or(|(_, b)| s > b) {
+                            best = Some((*k, s));
+                        }
                     }
                 }
-                best.map(|(k, _)| k)
-            });
+            }
+            let best = best.map(|(k, _)| k);
             match best {
                 Some(k) => self.list[k].nitties.push(*id),
                 None => {
@@ -445,8 +459,10 @@ pub fn share(store: &Store, number: u32, name: &str) -> Result<Id> {
 }
 
 /// The topics with every top-level nitty in one, saved when that
-/// changed. The model is loaded only when a new nitty has to be placed.
-pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
+/// changed. The model is asked only when a new nitty has to be placed, and
+/// waited for at most `within` for each; one it has no scores for yet is in
+/// no topic until a later sync.
+pub fn sync(store: &Store, all: &[Nitty], above: f32, within: Duration) -> Result<Topics> {
     let tops_of = |all: &[Nitty]| -> Vec<(NittyId, String)> {
         let tops = all.iter().filter(|n| n.ancestors.is_empty());
         tops.map(|n| (n.id, classify::about(&n.title, &n.seed))).collect()
@@ -466,17 +482,17 @@ pub fn sync(store: &Store, all: &[Nitty], above: f32) -> Result<Topics> {
     // Read again: a chat may have moved to or from the top meanwhile.
     let tops = tops_of(&store.all()?);
     ch = Topics::load(store)?;
-    let score = |text: &str, texts: &[String]| embedding::scores(text, texts).ok();
+    let score = |text: &str, texts: &[String]| embedding::scores(text, texts, texts.len(), within);
     if ch.assign(&tops, above, &score) {
         ch.save(store)?;
     }
     Ok(ch)
 }
 
-/// Every nitty, and the topics synced with them.
+/// Every nitty, and the topics synced with them, for a screen.
 pub fn load_synced(store: &Store, above: f32) -> Result<(Vec<Nitty>, Topics)> {
     let all = store.all()?;
-    let ch = sync(store, &all, above)?;
+    let ch = sync(store, &all, above, embedding::FOR_A_SCREEN)?;
     Ok((all, ch))
 }
 
@@ -485,9 +501,10 @@ mod tests {
     use super::*;
 
     /// Texts score 1 against texts sharing their first word, 0 otherwise.
-    fn first_word(text: &str, texts: &[String]) -> Option<Vec<f32>> {
+    fn first_word(text: &str, texts: &[String]) -> Alike {
         let w = |t: &str| t.split_whitespace().next().unwrap_or("").to_string();
-        Some(texts.iter().map(|t| if w(t) == w(text) { 1.0 } else { 0.0 }).collect())
+        let score = |t: &String| Some(if w(t) == w(text) { 1.0 } else { 0.0 });
+        Alike::Scores(texts.iter().map(score).collect())
     }
 
     fn tops(list: &[(NittyId, &str)]) -> Vec<(NittyId, String)> {
@@ -527,7 +544,7 @@ mod tests {
         ch.move_to(NittyId(2), Some(Id::Local(1))).unwrap();
         assert_eq!(ch.list.len(), 1, "the emptied topic goes");
         // A scorer that would now split them changes nothing already placed.
-        let never = |_: &str, texts: &[String]| Some(vec![0.0; texts.len()]);
+        let never = |_: &str, texts: &[String]| Alike::Scores(vec![Some(0.0); texts.len()]);
         assert!(!ch.assign(
             &tops(&[(NittyId(1), "rust parser"), (NittyId(2), "cooking pasta")]),
             0.5,
@@ -539,13 +556,29 @@ mod tests {
     #[test]
     fn without_a_model_each_nitty_is_its_own_topic() {
         let mut ch = Topics::default();
-        let none = |_: &str, _: &[String]| None;
+        let none = |_: &str, _: &[String]| Alike::Never;
         ch.assign(
             &tops(&[(NittyId(1), "rust parser"), (NittyId(2), "rust lexer")]),
             0.5,
             &none,
         );
         assert_eq!(ch.list.len(), 2);
+    }
+
+    #[test]
+    fn a_nitty_without_scores_waits_for_the_next_time() {
+        let mut ch = Topics::default();
+        let t = tops(&[
+            (NittyId(1), "rust parser"),
+            (NittyId(2), "rust lexer"),
+            (NittyId(3), ""),
+        ]);
+        ch.assign(&t, 0.5, &|_, _| Alike::Later);
+        assert_eq!(ch.list.len(), 1, "the first is compared to nothing");
+        assert!(!ch.assign(&t, 0.5, &|_, texts| Alike::Scores(vec![None; texts.len()])));
+        ch.assign(&t, 0.5, &first_word);
+        assert_eq!(ch.of(NittyId(2)), ch.of(NittyId(1)));
+        assert_eq!(ch.of(NittyId(3)).unwrap().nitties, [NittyId(3)], "without a text");
     }
 
     #[test]
@@ -586,7 +619,7 @@ mod tests {
         store.create(Some(a.id), "child", "").unwrap();
         let all = store.all().unwrap();
         let mut ch = Topics::default();
-        let none = |_: &str, _: &[String]| None;
+        let none = |_: &str, _: &[String]| Alike::Never;
         let t: Vec<(NittyId, String)> = all
             .iter()
             .filter(|n| n.ancestors.is_empty())
@@ -599,7 +632,7 @@ mod tests {
         assert_eq!(back.list.len(), 1, "a child is never a topic's member");
         assert_eq!(Topics::title(&back.list[0], &all), "first");
         // Already settled: sync needs no model.
-        assert_eq!(sync(&store, &all, 0.5).unwrap(), ch);
+        assert_eq!(sync(&store, &all, 0.5, Duration::ZERO).unwrap(), ch);
         assert!(dir.path().join(".nanonities/topics.toml").is_file());
         assert!(!dir.path().join("nanonities").exists(), "nothing for git");
         let child = all.iter().find(|n| n.title == "child").unwrap();
@@ -727,7 +760,7 @@ mod tests {
         assert_eq!(Topics::title(&ch.list[0], &all), "How it is built");
         // A chat moved there: only the local file says so.
         let n = store.create(None, "a chat", "").unwrap();
-        ch.assign(&[(n.id, "a chat".into())], 0.5, &|_, _| None);
+        ch.assign(&[(n.id, "a chat".into())], 0.5, &|_, _| Alike::Never);
         ch.move_to(n.id, Some(Id::Shared("n8s".into()))).unwrap();
         ch.save(&store).unwrap();
         assert_eq!(Topics::load(&store).unwrap(), ch);

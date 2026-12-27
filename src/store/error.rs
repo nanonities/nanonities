@@ -64,10 +64,10 @@ pub enum Error {
     #[error("{0} could not be changed in the configuration; edit it by hand")]
     CannotChange(String),
 
-    #[error("loading {name}: {why}")]
-    Model { name: &'static str, why: String },
-    #[error("no embedding")]
-    NoEmbedding,
+    #[error("the similarity model: {0}")]
+    Model(String),
+    #[error("no folder for caches: neither XDG_CACHE_HOME nor HOME is set")]
+    NoCache,
 }
 
 /// Gives an I/O error the file it is about.

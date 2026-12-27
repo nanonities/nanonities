@@ -41,7 +41,13 @@ pub fn prepare(ctx: &Ctx, id: NittyId, cli: Layer, message: Option<&str>) -> Res
             // A new top-level nitty joins its topic now, so the first
             // message can point to the topic's file.
             if n.ancestors.is_empty() {
-                crate::store::topics::sync(&ctx.store, &ctx.store.all()?, settings.join_above).ok();
+                crate::store::topics::sync(
+                    &ctx.store,
+                    &ctx.store.all()?,
+                    settings.join_above,
+                    crate::store::embedding::FOR_A_LINE,
+                )
+                .ok();
             }
             let mut first = create::first_message(&ctx.store, &n);
             if let Some(m) = message {

@@ -10,6 +10,7 @@
 
 use crate::domain::nitty::Nitty;
 use crate::domain::nitty::NittyId;
+use crate::store::cases::{self, Case};
 use crate::store::topics::{Topic, Topics};
 use crate::store::{Store, log};
 use anyhow::{Context, Result, bail};
@@ -51,6 +52,15 @@ pub fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Ni
     if regroup(&mut topics, id, n.ancestors.first().copied(), parent.is_none()) {
         topics.save(store)?;
     }
+    let from = n.parent();
+    cases::add(
+        store,
+        &Case::Moved {
+            chat: id,
+            from,
+            to: parent,
+        },
+    );
     Ok(moved)
 }
 

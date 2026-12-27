@@ -118,11 +118,8 @@ fn a_new_chat_can_read_those_before_it_and_a_close_collects_the_last_reply() {
         assert!(at(child) < at(n.id), "{first}");
         assert!(first.ends_with("\n\nbuy a new bicycle"), "{first}");
         let flows = Flows::new(&store.all().unwrap());
-        for id in [child, third] {
-            let c = store.get(id).unwrap();
-            let shown = [c.ancestors.clone(), vec![id]].concat();
-            assert_eq!(flows.path(id), shown, "by parent, wherever the line was typed");
-        }
+        // Without the similarity model each goes on under the one before it.
+        assert_eq!(flows.path(third), [n.id, child, third], "one conversation");
         assert_eq!(
             [child, third].map(|id| store.get(id).unwrap().from),
             [Some(n.id), Some(child)]

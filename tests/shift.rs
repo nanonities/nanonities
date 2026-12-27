@@ -10,12 +10,14 @@ use nanonities::app::create;
 use nanonities::app::launch;
 use nanonities::app::run;
 use nanonities::app::shift;
+use nanonities::domain::classify::Verdict;
 use nanonities::domain::config::Layer;
 use nanonities::domain::harness::Harness;
 use nanonities::domain::keys::Verb;
 use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::Session;
 use nanonities::domain::nitty::{ASKING, RETURN, WAITING, WROTE};
+use nanonities::store::embedding::{self, Alike};
 use nanonities::store::held;
 use std::fs;
 use std::io::Write;
@@ -154,12 +156,13 @@ fn a_claude_nitty_cuts_a_new_subject() {
     );
 }
 
-/// Needs `minishlab/blink-8M`, downloaded on first use:
-/// `cargo test -- --ignored`.
+/// Needs the similarity model, downloaded on first use:
+/// `cargo test --release -- --ignored`.
 #[test]
 #[ignore]
 fn the_claude_hook_blocks_a_new_subject() {
     let Some(env) = common::setup() else { return };
+    common::model();
     let store = &env.ctx.store;
     let n = store
         .create(None, "Rust parser error recovery", "about parsers")
@@ -182,19 +185,20 @@ fn the_claude_hook_blocks_a_new_subject() {
         hook(
             &env,
             n.id,
-            "and recover from a missing semicolon in the parser too",
+            "recover from a missing semicolon in the parser too",
             &transcript
         ),
         ""
     );
 }
 
-/// Needs `minishlab/blink-8M`. A line that answers the last reply in words
+/// Needs the similarity model. A line that answers the last reply in words
 /// stays, though it is far from the title and the user's own lines.
 #[test]
 #[ignore]
 fn a_line_answering_the_last_reply_in_words_stays() {
     let Some(env) = common::setup() else { return };
+    common::model();
     let store = &env.ctx.store;
     let n = store
         .create(None, "Rust parser error recovery", "about parsers")
@@ -225,13 +229,14 @@ fn a_line_answering_the_last_reply_in_words_stays() {
     );
 }
 
-/// Needs `minishlab/blink-8M`. A new subject goes at the end of the conversation
+/// Needs the similarity model. A new subject goes at the end of the conversation
 /// it was typed in when it goes on with it; else under the most similar nitty
 /// anywhere in the tree, or at the top.
 #[test]
 #[ignore]
 fn a_new_subject_is_placed_by_meaning() {
     let Some(env) = common::setup() else { return };
+    common::model();
     let (ctx, store) = (&env.ctx, &env.ctx.store);
     store
         .create(
@@ -280,12 +285,13 @@ fn a_new_subject_is_placed_by_meaning() {
     assert_eq!(p, Some(NittyId(1)), "the parser topic, not the lexer benchmark");
 }
 
-/// Needs `minishlab/blink-8M`. A line typed in one chat goes on with another
+/// Needs the similarity model. A line typed in one chat goes on with another
 /// one's topic: it is shown under that one, and its seed names both.
 #[test]
 #[ignore]
 fn a_line_typed_in_one_chat_is_shown_under_another() {
     let Some(env) = common::setup() else { return };
+    common::model();
     let (ctx, store) = (&env.ctx, &env.ctx.store);
     run::workspace(ctx).unwrap();
     let new = |title: &str, seed: &str| store.create(None, title, seed).unwrap().id;
@@ -546,20 +552,28 @@ fn an_answer_over_budget_is_a_budget_cut() {
     }
 }
 
-/// Needs `minishlab/blink-8M`. A line between the two scores stays under
+/// Needs the similarity model. A line between the two scores stays under
 /// budget and is a new subject over it; one like the reply still goes on.
 #[test]
 #[ignore]
 fn over_budget_a_doubtful_line_is_a_new_subject() {
     let Some(env) = common::setup() else { return };
+    common::model();
     env.ctx
         .store
         .create(None, "Rust parser error recovery", "about parsers")
         .unwrap();
     let doubtful = "how do I recover a deleted file in git";
-    let context = "Rust parser error recovery\nhow does the parser recover from a missing semicolon";
-    let score = nanonities::store::embedding::score(doubtful, context).unwrap();
-    assert!(score > 0.37 && score < 0.53, "{score}");
+    let home = [
+        "Rust parser error recovery",
+        "how does the parser recover from a missing semicolon",
+    ]
+    .map(String::from);
+    let Alike::Scores(scores) = embedding::scores(doubtful, &home, 2, embedding::FOR_A_LINE) else {
+        panic!("no scores");
+    };
+    let score = scores.into_iter().flatten().reduce(f32::max).unwrap();
+    assert!(score > 0.37 && score < 0.56, "{score}");
     let reply = "It skips to the next statement.\n\nShould I remove the old worktrees and commit the channel file?";
     let under = transcript_of_1(&env, reply, 1000);
     assert_eq!(hook_at(&env, NittyId(1), doubtful, &under), "");
@@ -789,11 +803,12 @@ fn a_split_line_opens_its_new_parts() {
     );
 }
 
-/// Needs `minishlab/blink-8M`.
+/// Needs the similarity model.
 #[test]
 #[ignore]
 fn the_claude_hook_splits_a_line_of_several_subjects() {
     let Some(env) = common::setup() else { return };
+    common::model();
     let store = &env.ctx.store;
     let n = store
         .create(None, "Rust parser error recovery", "about parsers")
@@ -898,11 +913,12 @@ fn a_new_prompt_opens_a_chat_per_subject() {
     assert!(!shift::new_waits(store) && store.get(NittyId(4)).is_err());
 }
 
-/// Needs `minishlab/blink-8M`.
+/// Needs the similarity model.
 #[test]
 #[ignore]
 fn a_new_prompt_is_split_only_when_its_subjects_differ() {
     let Some(env) = common::setup() else { return };
+    common::model();
     let ctx = &env.ctx;
     let store = &ctx.store;
     let parser = "make the parser recover from a missing semicolon in match arms";
@@ -988,35 +1004,33 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
     assert!(!n.file(ASKING).exists());
 }
 
-/// Needs `minishlab/blink-8M`. What the header tells of the chats before is
-/// not this chat's subject: a line about it is still a new one.
+/// Needs the similarity model. The chat a line was typed in is part of the new
+/// chat's conversation: a line about it stays, one about neither leaves.
 #[test]
 #[ignore]
-fn the_summary_of_earlier_chats_is_not_the_subject() {
+fn a_line_about_the_chat_it_came_from_stays() {
     let Some(env) = common::setup() else { return };
+    common::model();
     let (ctx, store) = (&env.ctx, &env.ctx.store);
     let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
     store.create(None, "Pasta recipes for dinner", dinner).unwrap();
-    let seed = "New subject, from nitty 1 \"Pasta recipes for dinner\".\nParent: /p\n\nhow does the parser recover from a missing semicolon";
-    let n = create::create_from(store, None, "Rust parser error recovery", seed, Some(NittyId(1))).unwrap();
-    let first = create::first_message(store, &n);
-    assert!(first.contains(dinner), "{first}");
-    let judge = |line: &str| {
-        shift::judge(
-            ctx,
-            n.id,
-            std::slice::from_ref(&first),
-            "It skips to the next statement.",
-            line,
-        )
-        .unwrap()
+    let judge = |from: Option<NittyId>, line: &str| {
+        let seed = "how does the parser recover from a missing semicolon";
+        let n = create::create_from(store, None, "Rust parser error recovery", seed, from).unwrap();
+        let first = create::first_message(store, &n);
+        let reply = "It skips to the next statement.";
+        shift::judge(ctx, n.id, std::slice::from_ref(&first), reply, line).unwrap()
     };
+    let tomorrow = "which pasta and tomatoes should I cook for dinner tomorrow";
+    let here = Some(NittyId(1));
+    assert_eq!(judge(here, tomorrow), Verdict::Same);
+    assert_eq!(judge(None, tomorrow), Verdict::Shift);
     assert_eq!(
-        judge("which pasta and tomatoes should I cook for dinner tomorrow"),
-        nanonities::domain::classify::Verdict::Shift
+        judge(here, "recover from a missing semicolon in the parser too"),
+        Verdict::Same
     );
     assert_eq!(
-        judge("and recover from a missing semicolon in the parser too"),
-        nanonities::domain::classify::Verdict::Same
+        judge(here, "remove the old worktrees and commit the channel file"),
+        Verdict::Shift
     );
 }

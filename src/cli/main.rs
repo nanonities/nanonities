@@ -7,7 +7,7 @@ mod hooks;
 use self::args::{ApprovalsCmd, Cli, Cmd, TopicCmd};
 use anyhow::Result;
 use clap::Parser;
-use nanonities::app::ctx::Ctx;
+use nanonities::app::ctx::{Ctx, this_binary};
 use nanonities::app::launch::Opened;
 use nanonities::app::login::Login;
 use nanonities::app::run::{self, Closed};
@@ -19,7 +19,7 @@ use nanonities::domain::search::{self, Field};
 use nanonities::domain::split::Plan;
 use nanonities::harness::{approve, drive};
 use nanonities::store::topics::{self, Topics};
-use nanonities::store::{Store, held, note, notice};
+use nanonities::store::{Store, embedding, held, note, notice};
 use nanonities::ui::{feedback_popup, home, login_popup, pane, sidebar, timeline, view};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -28,7 +28,9 @@ fn main() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let store = || Store::find(&cwd);
     let ctx = || Ctx::new(Store::find(&cwd)?);
-    let Some(command) = Cli::parse().command else {
+    let command = Cli::parse().command;
+    embedding::enable(this_binary()?);
+    let Some(command) = command else {
         return workspace(&cwd);
     };
     match command {
@@ -85,6 +87,7 @@ fn main() -> Result<()> {
         Cmd::Notice { id } => print_notice(&store()?, id)?,
         Cmd::Offer { id, budget, split } => offer(&store()?, id, budget, split)?,
         Cmd::Pane { id, other, argv } => pane::run(&ctx()?, id, other, argv)?,
+        Cmd::Similarity => embedding::server::run()?,
         Cmd::ClaudeSubmit => hooks::submit(&cwd),
         Cmd::ClaudeStop => hooks::stop(),
         Cmd::ClaudeAsk => hooks::ask(),

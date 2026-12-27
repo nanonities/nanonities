@@ -17,16 +17,17 @@
 //! since it has no nitty yet: then each subject opens a chat, or, with
 //! Alt+Shift+s, the whole prompt opens one.
 
-use crate::app::conversation::turns_of;
+use crate::app::alike::{self, Chats, Until};
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::classify::{self, Verdict};
 use crate::domain::clock;
-use crate::domain::config::ShiftCfg;
+use crate::domain::config::{Settings, ShiftCfg};
 use crate::domain::harness::Harness;
+use crate::domain::nitty::Nitty;
 use crate::domain::nitty::NittyId;
-use crate::domain::nitty::{Nitty, without_header};
+use crate::domain::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX};
 use crate::domain::relay::Relay;
 use crate::domain::shift::{Accepted, HandingOff, HoldReason, Offer, SubjectShift, WAIT};
 use crate::domain::split::{self, Plan};
@@ -34,7 +35,7 @@ use crate::domain::text::{self, title_of};
 use crate::domain::turn;
 use crate::harness::thread::claude_user_lines;
 use crate::store::Store;
-use crate::store::embedding;
+use crate::store::cases::{self, Case};
 use crate::store::held::{self, through};
 use crate::store::notice;
 use anyhow::{Context, Result};
@@ -42,105 +43,94 @@ use std::fs;
 use std::path::PathBuf;
 
 /// Whether `message` is still nitty `id`'s subject, given its recent user
-/// lines (oldest first) and the session's last reply. The model is loaded
-/// only when a score is needed. A session's first line is never cut: it is
-/// the seed, with its `[nanonities]` header, and always belongs to its own
-/// nitty. A closing request is never cut either: it has no subject of its
-/// own. A line that answers the last reply is not cut either, only the
-/// budget can still move it: it names one of the numbered points, says yes
-/// or no to a question, or is similar to one of the reply's lines. Any other
-/// line may be split: see [`split_plan`]. Over budget, the same subject takes
-/// a higher score, since the session is left anyway.
+/// lines (oldest first) and the session's last reply. A session's first line
+/// is never cut: it is the seed, with its `[nanonities]` header, and always
+/// belongs to its own nitty. A line that by its words stays (`classify.rs`) is
+/// not cut either, only the budget can still move it. Any other line is
+/// scored, and may be split: see [`split_plan`]. Without all the scores of its
+/// own conversation it stays.
 pub fn judge(ctx: &Ctx, id: NittyId, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
-    // The first message tells of the chats before too, in its header and in the
-    // seed's first line: not what this one is about.
-    let own = |l: &str| {
-        let line = without_header(l);
-        if line.len() < l.len() {
-            classify::about("", line)
-        } else {
-            line.to_string()
-        }
-    };
-    let lines: Vec<String> = lines.iter().map(|l| own(turn::strip(l))).collect();
     let message = turn::strip(message);
+    let n = ctx.store.get(id)?;
+    let lines: Vec<String> = lines
+        .iter()
+        .filter(|l| !l.starts_with(CLOSING_PREFIX) && !l.starts_with(HANDOFF_PREFIX))
+        .map(|l| turn::clean(&n, l))
+        .collect();
     if lines.iter().all(|l| l.trim().is_empty())
         || message.trim_start().starts_with("[nanonities]")
         || classify::is_closing(message)
     {
         return Ok(Verdict::Same);
     }
-    let n = ctx.store.get(id)?;
     let settings = ctx.launch_settings()?;
-    let context = classify::context(&n.title, lines.iter().map(String::as_str), settings.window);
-    let cfg = ShiftCfg {
-        min_words: Some(settings.min_words),
-        same_above: Some(settings.same_above),
-        same_above_over_budget: Some(settings.same_above_over_budget),
-        window: Some(settings.window),
-        here_above: Some(settings.here_above),
-        place_above: Some(settings.place_above),
-        join_above: Some(settings.join_above),
-        answer_above: Some(settings.answer_above),
-        split_below: Some(settings.split_below),
-    };
-    let answer = classify::is_answer(message, reply) || classify::is_yes_no(message, reply);
-    let score = if answer || text::words(message) < cfg.min_words() || context.trim().is_empty() {
-        None
-    } else {
-        embedding::score(message, &context).ok()
-    };
+    let cfg = bars(&settings);
     let over = over_budget(ctx, &n, settings.budget_cut);
-    let mut v = if answer {
-        Verdict::Same
-    } else {
-        classify::verdict(message, &context, score, over, &cfg)
-    };
-    if v == Verdict::Shift
-        && embedding::reply_score(message, reply, cfg.min_words()).is_ok_and(|s| s >= cfg.answer_above())
+    let stays = || Ok(if over { Verdict::Budget } else { Verdict::Same });
+    if text::words(message) < cfg.min_words()
+        || classify::is_answer(message, reply)
+        || classify::is_yes_no(message, reply)
+        || classify::points_back(message, reply)
     {
-        v = Verdict::Same;
+        return stays();
     }
-    if !answer {
-        v = match split_plan(message, &context, reply, &cfg) {
-            // Without a part that stays, a line that belongs here as a whole
-            // is not split.
-            Ok(Some(p)) if p.new.is_empty() => v,
-            Ok(Some(p)) if !p.here.is_empty() || (v == Verdict::Shift && p.new.len() > 1) => Verdict::Split(p),
-            _ => v,
-        };
+    let until = Until::for_a_line();
+    let chats = Chats::read(&ctx.store)?;
+    let more = classify::reply_lines(reply, cfg.min_words()).into_iter().chain(lines);
+    let home = chats.home(id, message, more);
+    let Some(scored) = chats.score(id, message, home.clone(), until) else {
+        return stays();
+    };
+    let leaves = scored.leaves(over, &cfg);
+    match split_plan(message, &home, &cfg, until) {
+        // Without a part that stays, a line that belongs here as a whole
+        // is not split.
+        Some(p) if !p.new.is_empty() && (!p.here.is_empty() || (leaves && p.new.len() > 1)) => Ok(Verdict::Split(p)),
+        _ if leaves => Ok(Verdict::Shift),
+        _ => stays(),
     }
-    if v == Verdict::Same && over {
-        return Ok(Verdict::Budget);
-    }
-    Ok(v)
 }
 
-/// Where the parts of `message` go, or none when it has no parts. A part
-/// stays when it would as a line of its own; it is new only when it is
-/// also under `split_below` for the session's subject and for every part
-/// that stays.
-fn split_plan(message: &str, context: &str, reply: &str, cfg: &ShiftCfg) -> Result<Option<Plan>> {
-    let below = cfg.split_below();
-    let parts = split::parts(message, cfg.min_words());
-    if below <= 0.0 || parts.is_empty() || context.trim().is_empty() {
-        return Ok(None);
+/// The scores a line is judged by, as they are configured.
+fn bars(s: &Settings) -> ShiftCfg {
+    ShiftCfg {
+        min_words: Some(s.min_words),
+        same_above: Some(s.same_above),
+        other_margin: Some(s.other_margin),
+        unlike_below: Some(s.unlike_below),
+        same_above_over_budget: Some(s.same_above_over_budget),
+        place_above: Some(s.place_above),
+        join_above: Some(s.join_above),
+        split_below: Some(s.split_below),
     }
-    let texts: Vec<String> = parts
-        .iter()
-        .map(|r| split::unnumbered(&message[r.clone()]).to_string())
-        .collect();
+}
+
+/// Where the parts of `message` go, or none when it has no parts, or not all
+/// their scores are known. A part is new only when it is under `split_below`
+/// for every text of its conversation (`home`) and for every part that stays.
+fn split_plan(message: &str, home: &[String], cfg: &ShiftCfg, until: Until) -> Option<Plan> {
+    let below = cfg.split_below();
+    let texts = part_texts(message, cfg.min_words());
+    if below <= 0.0 || texts.is_empty() {
+        return None;
+    }
+    let asked = [home, &texts].concat();
     let mut stays = Vec::new();
     let mut alike = Vec::new();
     for t in &texts {
-        stays.push(
-            classify::is_closing(t)
-                || embedding::score(t, context)? >= below.min(cfg.same_above())
-                || embedding::reply_score(t, reply, cfg.min_words())? >= cfg.answer_above(),
-        );
-        alike.push(embedding::scores(t, &texts)?);
+        let mut scores: Vec<f32> = until.scores(t, &asked, asked.len())?.into_iter().flatten().collect();
+        alike.push(scores.split_off(home.len()));
+        stays.push(classify::is_closing(t) || scores.iter().any(|s| *s >= below));
     }
-    Ok(Some(split::plan(&stays, |i, j| alike[i][j] >= below)))
+    Some(split::plan(&stays, |i, j| alike[i][j] >= below))
+}
+
+/// The parts of a line, each as a line of its own.
+fn part_texts(message: &str, min_words: usize) -> Vec<String> {
+    split::parts(message, min_words)
+        .into_iter()
+        .map(|r| split::unnumbered(&message[r]).to_string())
+        .collect()
 }
 
 /// Whether the nitty's context, as its harness last reported it, has
@@ -386,7 +376,11 @@ pub fn keep_here(ctx: &Ctx, id: NittyId) -> Result<bool> {
         SubjectShift::Offered(_) => held::drop_offer(&n)?,
         SubjectShift::HandingOff(_) => held::drop_handing_off(&n)?,
     }
+    let wrong = matches!(&shift, SubjectShift::Offered(o) if o.reason != HoldReason::Budget);
     let line = shift.refuse();
+    if wrong {
+        cases::add(&ctx.store, &Case::Kept { chat: id, line: &line });
+    }
     match pane {
         None => crate::app::headless::send(ctx, id, &line)?,
         // Enter sends it again.
@@ -505,23 +499,23 @@ pub(crate) fn start(ctx: &Ctx, n: &Nitty, child: NittyId) -> Result<()> {
 /// prompt.
 const NEW_SPLIT: &str = "new-split";
 
-/// Where the subjects of a new prompt go, or none when it is about one. No
-/// session holds any of them yet, so parts are only compared to each other.
+/// Where the subjects of a new prompt go, or none when it is about one, or
+/// that is not known. No session holds any of them yet, so parts are only
+/// compared to each other.
 fn new_plan(ctx: &Ctx, text: &str) -> Result<Option<Plan>> {
     let s = ctx.launch_settings()?;
-    let parts = split::parts(text, s.min_words);
-    if s.split_below <= 0.0 || parts.is_empty() {
+    let texts = part_texts(text, s.min_words);
+    if s.split_below <= 0.0 || texts.is_empty() {
         return Ok(None);
     }
-    let texts: Vec<String> = parts
-        .iter()
-        .map(|r| split::unnumbered(&text[r.clone()]).to_string())
-        .collect();
-    let alike = texts
-        .iter()
-        .map(|t| embedding::scores(t, &texts))
-        .collect::<Result<Vec<_>, _>>()?;
-    let plan = split::plan(&vec![false; texts.len()], |i, j| alike[i][j] >= s.split_below);
+    let until = Until::for_a_line();
+    let scored = |t: &String| until.scores(t, &texts, texts.len());
+    let Some(alike) = texts.iter().map(scored).collect::<Option<Vec<_>>>() else {
+        return Ok(None);
+    };
+    let plan = split::plan(&vec![false; texts.len()], |i, j| {
+        alike[i][j].is_some_and(|a| a >= s.split_below)
+    });
     Ok((plan.new.len() > 1).then_some(plan))
 }
 
@@ -605,6 +599,7 @@ pub fn keep_new(ctx: &Ctx) -> Result<Option<NittyId>> {
     let Some(h) = held_new(&ctx.store)? else {
         return Ok(None);
     };
+    cases::add(&ctx.store, &Case::KeptWhole { line: &h.text });
     open_new(ctx, &h.text, h.harness, || {}).map(Some)
 }
 
@@ -662,37 +657,22 @@ fn new_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, about: &str, note:
 
 /// The parent of a new subject. The conversation it was typed in comes first:
 /// a line that goes on with it goes at its end, under `n`, even when an earlier
-/// chat of it is more alike. Else the most similar nitty anywhere in the tree,
-/// or none (the top) when nothing reaches `[shift] place_above`. It only decides
-/// where the new nitty sits. Without the model it stays under `n`.
+/// chat of it is more alike. Else the most similar other chat, or none (the
+/// top) when nothing reaches `[shift] place_above`. It only decides where the
+/// new nitty sits. Without the scores it stays under `n`.
 pub fn placement(ctx: &Ctx, n: &Nitty, message: &str) -> Option<NittyId> {
-    let Ok(mut all) = ctx.store.all() else {
+    let cfg = ctx.launch_settings().map(|s| bars(&s)).unwrap_or_default();
+    let until = Until::for_a_line();
+    let Ok(chats) = Chats::read(&ctx.store) else {
         return Some(n.id);
     };
-    let (here, above) = ctx
-        .launch_settings()
-        .map_or((ShiftCfg::HERE_ABOVE, ShiftCfg::PLACE_ABOVE), |s| {
-            (s.here_above, s.place_above)
-        });
-    let path = n.ancestors.iter().filter_map(|id| all.iter().find(|a| a.id == *id));
-    let prompts: Vec<String> = path
-        .chain([n])
-        .flat_map(|c| turns_of(&ctx.store, c))
-        .map(|t| t.prompt)
-        .collect();
-    let written = classify::written(&prompts, message);
-    if !written.is_empty() && embedding::score(message, &written).is_ok_and(|s| s >= here) {
-        return Some(n.id);
-    }
-    // Shallow first, then by id: a tie goes to the deeper, then the newer.
-    all.sort_by_key(|a| (a.level(), a.id));
-    let texts: Vec<String> = all.iter().map(|a| classify::about(&a.title, &a.seed)).collect();
-    match embedding::scores(message, &texts) {
-        Ok(scores) => {
-            let scored: Vec<(NittyId, f32)> = all.iter().map(|a| a.id).zip(scores).collect();
-            classify::place(&scored, above)
-        }
-        Err(_) => Some(n.id),
+    let reply = alike::last_turn(&ctx.store, n, message).map_or(String::new(), |t| t.reply());
+    // The harness may have recorded the line this is a part of.
+    let mut home = chats.home(n.id, message, classify::reply_lines(&reply, cfg.min_words()));
+    home.retain(|t| !t.contains(message.trim()));
+    match chats.score(n.id, message, home, until) {
+        Some(scored) if scored.leaves(false, &cfg) => classify::place(&scored.others, cfg.place_above()),
+        _ => Some(n.id),
     }
 }
 

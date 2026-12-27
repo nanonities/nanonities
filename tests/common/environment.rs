@@ -17,6 +17,13 @@ fn forget_the_surrounding_chat() {
             unsafe { std::env::remove_var(&name) };
         }
     }
+    // No test may start the process that holds the similarity model, nor
+    // download it, except the ignored ones, when they are asked for: they
+    // need it.
+    if !std::env::args().any(|a| a == "--ignored") {
+        // SAFETY: as above.
+        unsafe { std::env::set_var("N8S_SIMILARITY", "off") };
+    }
     // Central Europe, spelled out: no zone files are needed.
     // SAFETY: as above.
     unsafe { std::env::set_var("TZ", "CET-1CEST,M3.5.0,M10.5.0/3") };

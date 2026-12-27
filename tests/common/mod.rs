@@ -11,6 +11,7 @@ use nanonities::app::tmux::{self, Socket, Tmux, session_name};
 use nanonities::domain::nitty::NittyId;
 use nanonities::domain::nitty::RETURN;
 use nanonities::store::Store;
+use nanonities::store::embedding::{self, Alike};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,21 @@ pub fn setup() -> Option<Env> {
         ctx,
         dir,
     })
+}
+
+/// For a test that needs the similarity model: waits until it answers. The
+/// first time it is downloaded, 640 MB.
+pub fn model() {
+    embedding::enable(PathBuf::from(env!("CARGO_BIN_EXE_n8s")));
+    let end = Instant::now() + Duration::from_mins(15);
+    loop {
+        match embedding::scores("a line", &["a text".into()], 1, embedding::FOR_A_LINE) {
+            Alike::Scores(s) if s[0].is_some() => return,
+            Alike::Never => panic!("no similarity model: run with `-- --ignored`; see ~/.cache/nanonities"),
+            _ => assert!(Instant::now() < end, "the model did not come"),
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }
 
 #[track_caller]

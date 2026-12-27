@@ -2,11 +2,15 @@
 //! of the user and all that followed, read-only. Tool calls fold to one line
 //! each.
 
+use crate::domain::classify::reply_lines;
 use crate::domain::clock::Timestamp;
+use crate::domain::config::ShiftCfg;
 use crate::domain::entry::{Entry, fold, from_agent, tag};
 use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
 use crate::domain::nitty::SessionId;
+use crate::domain::turn::turns;
+use crate::store::embedding;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -213,6 +217,14 @@ pub fn last_reply(n: &Nitty, transcript: &str) -> Option<String> {
         Entry::Assistant(t) => Some(t),
         _ => None,
     })
+}
+
+/// A turn ended: the lines of its reply are made ready to be compared, so the
+/// line that answers it does not wait for them.
+pub fn warm(n: &Nitty, transcript: &str) {
+    let last = turns(n, timed(n, transcript)).pop();
+    let reply = last.map_or(String::new(), |t| t.reply());
+    embedding::warm(&reply_lines(&reply, ShiftCfg::MIN_WORDS));
 }
 
 /// The entries of a nitty's transcript, each with its time.

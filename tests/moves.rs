@@ -32,7 +32,8 @@ fn stop(env: &Env, return_file: &Path) {
     let mut c = Command::new(env!("CARGO_BIN_EXE_n8s"));
     c.arg("claude-stop")
         .current_dir(&env.ctx.store.root)
-        .env("N8S_RETURN", return_file);
+        .env("N8S_RETURN", return_file)
+        .stdin(std::process::Stdio::null());
     assert!(c.status().unwrap().success());
 }
 

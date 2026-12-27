@@ -57,7 +57,17 @@ pub fn stop() {
     if let Some(dir) = chat_dir().filter(|_| !driven()) {
         let _ = std::fs::remove_file(dir.join(ASKING));
         let _ = std::fs::write(dir.join(WAITING), "");
+        // Without it the reply is compared when the next line comes.
+        let _ = warm();
     }
+}
+
+fn warm() -> Option<()> {
+    let call: serde_json::Value = serde_json::from_str(&input()).ok()?;
+    let transcript = std::fs::read_to_string(call["transcript_path"].as_str()?).ok()?;
+    let n = store(&std::env::current_dir().ok()?).ok()?.get(chat()?).ok()?;
+    nanonities::harness::thread::warm(&n, &transcript);
+    Some(())
 }
 
 /// Prints nothing: the decision stays the user's. A driver has the questions
