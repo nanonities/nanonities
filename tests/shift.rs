@@ -225,8 +225,9 @@ fn a_line_answering_the_last_reply_in_words_stays() {
     );
 }
 
-/// Needs `minishlab/blink-8M`. A new subject goes under the most similar
-/// nitty anywhere in the tree, or at the top.
+/// Needs `minishlab/blink-8M`. A new subject goes at the end of the conversation
+/// it was typed in when it goes on with it; else under the most similar nitty
+/// anywhere in the tree, or at the top.
 #[test]
 #[ignore]
 fn a_new_subject_is_placed_by_meaning() {
@@ -254,7 +255,9 @@ fn a_new_subject_is_placed_by_meaning() {
         &here,
         "make the parser recover from a missing semicolon in match arms",
     );
-    assert_eq!(p, Some(NittyId(1)), "the parser topic, not the lexer benchmark");
+    assert_eq!(p, Some(here.id), "more like the first chat, but still at the end");
+    let p = shift::placement(ctx, &here, "how long does the lexer take on a file of 10 MB");
+    assert_eq!(p, Some(here.id), "like the chat it was typed in");
     // Off the current path: another topic's child is found too.
     store
         .create(None, "Weekly meal planning", "plan the meals of the week")
@@ -268,6 +271,13 @@ fn a_new_subject_is_placed_by_meaning() {
         .unwrap();
     let p = shift::placement(ctx, &here, "what should I cook for dinner tonight with pasta");
     assert_eq!(p, Some(pasta.id), "the pasta nitty, in another topic");
+    // Typed in another conversation, the parser line finds the parser topic.
+    let p = shift::placement(
+        ctx,
+        &pasta,
+        "make the parser recover from a missing semicolon in match arms",
+    );
+    assert_eq!(p, Some(NittyId(1)), "the parser topic, not the lexer benchmark");
 }
 
 /// Needs `minishlab/blink-8M`. A line typed in one chat goes on with another

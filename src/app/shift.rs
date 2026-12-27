@@ -17,6 +17,7 @@
 //! since it has no nitty yet: then each subject opens a chat, or, with
 //! Alt+Shift+s, the whole prompt opens one.
 
+use crate::app::conversation::turns_of;
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::run;
@@ -77,6 +78,7 @@ pub fn judge(ctx: &Ctx, id: NittyId, lines: &[String], reply: &str, message: &st
         same_above: Some(settings.same_above),
         same_above_over_budget: Some(settings.same_above_over_budget),
         window: Some(settings.window),
+        here_above: Some(settings.here_above),
         place_above: Some(settings.place_above),
         join_above: Some(settings.join_above),
         answer_above: Some(settings.answer_above),
@@ -658,20 +660,33 @@ fn new_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, about: &str, note:
     Ok(create::create_from(&ctx.store, parent, &title_of(about), &seed, Some(n.id))?.id)
 }
 
-/// The parent of a new subject: the most similar nitty anywhere in the tree,
-/// or none (the top) when nothing reaches `[shift] place_above`. Placement
-/// follows meaning, not where the line was typed; the match only decides
+/// The parent of a new subject. The conversation it was typed in comes first:
+/// a line that goes on with it goes at its end, under `n`, even when an earlier
+/// chat of it is more alike. Else the most similar nitty anywhere in the tree,
+/// or none (the top) when nothing reaches `[shift] place_above`. It only decides
 /// where the new nitty sits. Without the model it stays under `n`.
-pub fn placement(ctx: &Ctx, n: &crate::domain::nitty::Nitty, message: &str) -> Option<NittyId> {
+pub fn placement(ctx: &Ctx, n: &Nitty, message: &str) -> Option<NittyId> {
     let Ok(mut all) = ctx.store.all() else {
         return Some(n.id);
     };
+    let (here, above) = ctx
+        .launch_settings()
+        .map_or((ShiftCfg::HERE_ABOVE, ShiftCfg::PLACE_ABOVE), |s| {
+            (s.here_above, s.place_above)
+        });
+    let path = n.ancestors.iter().filter_map(|id| all.iter().find(|a| a.id == *id));
+    let prompts: Vec<String> = path
+        .chain([n])
+        .flat_map(|c| turns_of(&ctx.store, c))
+        .map(|t| t.prompt)
+        .collect();
+    let written = classify::written(&prompts, message);
+    if !written.is_empty() && embedding::score(message, &written).is_ok_and(|s| s >= here) {
+        return Some(n.id);
+    }
     // Shallow first, then by id: a tie goes to the deeper, then the newer.
     all.sort_by_key(|a| (a.level(), a.id));
     let texts: Vec<String> = all.iter().map(|a| classify::about(&a.title, &a.seed)).collect();
-    let above = ctx
-        .launch_settings()
-        .map_or(crate::domain::config::ShiftCfg::PLACE_ABOVE, |s| s.place_above);
     match embedding::scores(message, &texts) {
         Ok(scores) => {
             let scored: Vec<(NittyId, f32)> = all.iter().map(|a| a.id).zip(scores).collect();

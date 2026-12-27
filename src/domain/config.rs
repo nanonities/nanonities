@@ -251,7 +251,7 @@ impl From<&FinishedCfg> for FinishedLimits {
     }
 }
 
-/// The subject cut. `same_above`, `place_above`, `join_above` and
+/// The subject cut. `same_above`, `here_above`, `place_above`, `join_above` and
 /// `answer_above` were measured on real transcripts; the rest are starting
 /// values.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -263,6 +263,10 @@ pub struct ShiftCfg {
     /// anyway, so a wrong cut costs only the handoff.
     pub same_above_over_budget: Option<f32>,
     pub window: Option<usize>,
+    /// A new subject goes on with the conversation it was typed in when it is
+    /// at least this similar to what the user wrote there. Tried before
+    /// `place_above`.
+    pub here_above: Option<f32>,
     /// A new subject goes under a nitty of the tree only when it is
     /// at least this similar; else it opens at the top.
     pub place_above: Option<f32>,
@@ -287,6 +291,10 @@ impl ShiftCfg {
     /// Decided from one case: a new subject that scored 0.37.
     pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.55;
     pub const WINDOW: usize = 8;
+    /// Between the real cuts of this project that had to match, from 0.24, and
+    /// the one that had not, 0.16. 52% of all its cuts reach it, and 36% of the
+    /// same lines against an unrelated conversation of the project.
+    pub const HERE_ABOVE: f32 = 0.22;
     /// 7% of the lines of other projects still find a parent.
     pub const PLACE_ABOVE: f32 = 0.45;
     /// 4% of the lines of other projects join a topic.
@@ -315,6 +323,10 @@ impl ShiftCfg {
 
     pub fn window(&self) -> usize {
         self.window.unwrap_or(Self::WINDOW)
+    }
+
+    pub fn here_above(&self) -> f32 {
+        self.here_above.unwrap_or(Self::HERE_ABOVE)
     }
 
     pub fn place_above(&self) -> f32 {
@@ -356,6 +368,7 @@ impl Layer {
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
         self.shift.same_above_over_budget = top.shift.same_above_over_budget.or(self.shift.same_above_over_budget);
         self.shift.window = top.shift.window.or(self.shift.window);
+        self.shift.here_above = top.shift.here_above.or(self.shift.here_above);
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
         self.shift.join_above = top.shift.join_above.or(self.shift.join_above);
         self.shift.answer_above = top.shift.answer_above.or(self.shift.answer_above);
@@ -394,6 +407,7 @@ pub struct Settings {
     pub same_above: f32,
     pub same_above_over_budget: f32,
     pub window: usize,
+    pub here_above: f32,
     pub place_above: f32,
     pub join_above: f32,
     pub answer_above: f32,
@@ -462,6 +476,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         same_above: merged.shift.same_above(),
         same_above_over_budget: merged.shift.same_above_over_budget(),
         window: merged.shift.window(),
+        here_above: merged.shift.here_above(),
         place_above: merged.shift.place_above(),
         join_above: merged.shift.join_above(),
         answer_above: merged.shift.answer_above(),
