@@ -62,7 +62,7 @@ impl Home {
             return Action::None;
         };
         if choice == Choice::Yes && !offer.installed {
-            self.status = format!("{} is not installed", offer.from.other());
+            self.status = format!("{} is not installed", offer.target);
             return Action::None;
         }
         let Some((offer, _)) = self

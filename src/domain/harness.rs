@@ -12,13 +12,14 @@ pub enum Harness {
     #[default]
     Pi,
     Claude,
+    Codex,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UnknownHarness {
     #[error("no adapter for harness `{0}` yet")]
     NoAdapter(String),
-    #[error("unknown harness `{0}`; known: pi, claude")]
+    #[error("unknown harness `{0}`; known: pi, claude, codex")]
     Unknown(String),
 }
 
@@ -27,13 +28,24 @@ impl Harness {
         match self {
             Harness::Pi => "pi",
             Harness::Claude => "claude",
+            Harness::Codex => "codex",
         }
     }
 
-    /// The one a new prompt offers in place of this one.
-    pub const fn other(self) -> Harness {
+    /// The one a new prompt offers after this one: a key goes round them all.
+    pub const fn next(self) -> Harness {
         match self {
             Harness::Pi => Harness::Claude,
+            Harness::Claude => Harness::Codex,
+            Harness::Codex => Harness::Pi,
+        }
+    }
+
+    /// The one that goes on when this one is at its limit, unless the
+    /// configuration names another.
+    pub const fn other(self) -> Harness {
+        match self {
+            Harness::Pi | Harness::Codex => Harness::Claude,
             Harness::Claude => Harness::Pi,
         }
     }
@@ -52,6 +64,7 @@ impl FromStr for Harness {
         match name {
             "pi" => Ok(Harness::Pi),
             "claude" => Ok(Harness::Claude),
+            "codex" => Ok(Harness::Codex),
             "grok" | "cursor" => Err(UnknownHarness::NoAdapter(name.into())),
             _ => Err(UnknownHarness::Unknown(name.into())),
         }
@@ -78,12 +91,14 @@ mod tests {
 
     #[test]
     fn a_name_is_parsed_once_and_written_back() {
-        for h in [Harness::Pi, Harness::Claude] {
+        for h in [Harness::Pi, Harness::Claude, Harness::Codex] {
             assert_eq!(h.to_string().parse(), Ok(h));
             assert_ne!(h.other(), h);
+            assert_ne!(h.next(), h);
+            assert_eq!(h.next().next().next(), h);
         }
         let message = |name: &str| name.parse::<Harness>().unwrap_err().to_string();
         assert_eq!(message("grok"), "no adapter for harness `grok` yet");
-        assert_eq!(message("vim"), "unknown harness `vim`; known: pi, claude");
+        assert_eq!(message("vim"), "unknown harness `vim`; known: pi, claude, codex");
     }
 }

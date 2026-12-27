@@ -82,9 +82,11 @@ impl Given {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Offer {
     pub limit: UsageLimit,
-    /// The harness at its limit; the other one would take over.
+    /// The harness at its limit.
     pub from: Harness,
-    /// That other one: `pi (xai/grok-4.7)`.
+    /// The one that would take over.
+    pub target: Harness,
+    /// The same with its model: `pi (xai/grok-4.7)`.
     pub to: String,
     /// Whether it is there to switch to; if not, it is only named.
     pub installed: bool,
@@ -96,7 +98,8 @@ impl Offer {
     /// Whether both are the same question to the user: another chat may have
     /// stopped meanwhile.
     pub fn reads_as(&self, other: &Offer) -> bool {
-        (self.limit, self.from, &self.to, self.installed) == (other.limit, other.from, &other.to, other.installed)
+        let read = |o: &Offer| (o.limit, o.from, o.target, o.to.clone(), o.installed);
+        read(self) == read(other)
     }
 }
 
@@ -142,25 +145,30 @@ pub fn in_force(store: &Store, cfg: &FallbackCfg) -> Option<(Layer, u64)> {
     Some((layer, yes.filter_map(|g| g.limit.resets).max()?))
 }
 
-/// The chats that a limit still in force stopped, that nothing goes on from
-/// yet, and whose other harness is not at a limit too.
-fn stopped(all: &[Nitty], now: u64) -> Vec<(&Nitty, Harness, Hit)> {
-    let went_on = |n: &Nitty, hit: &Hit| {
-        let start = format!("Continues nitty {} ", n.id);
-        all.iter()
-            .any(|c| from(c) == Some(n.id) && c.seed.starts_with(&start) && c.created >= hit.at.whole_second())
-    };
-    let hits: Vec<_> = all
-        .iter()
+/// A chat at a limit still in force, and whether it works.
+type AtLimit<'a> = (&'a Nitty, Harness, Hit, bool);
+
+fn at_limit(all: &[Nitty], now: u64) -> Vec<AtLimit<'_>> {
+    all.iter()
         .filter_map(|n| {
             let (harness, live) = (n.harness()?, Live::load(n));
             let hit = live.limit.filter(|h| h.holds(now))?;
             Some((n, harness, hit, live.busy))
         })
-        .collect();
+        .collect()
+}
+
+/// Those of `hits` that the limit stopped, that nothing goes on from yet, and
+/// whose other harness is not at a limit too.
+fn stopped<'a>(all: &[Nitty], hits: Vec<AtLimit<'a>>, cfg: &FallbackCfg) -> Vec<(&'a Nitty, Harness, Hit)> {
+    let went_on = |n: &Nitty, hit: &Hit| {
+        let start = format!("Continues nitty {} ", n.id);
+        all.iter()
+            .any(|c| from(c) == Some(n.id) && c.seed.starts_with(&start) && c.created >= hit.at.whole_second())
+    };
     let limited: Vec<Harness> = hits.iter().map(|h| h.1).collect();
     hits.into_iter()
-        .filter(|(n, harness, _, busy)| n.state() == State::Open && !busy && !limited.contains(&harness.other()))
+        .filter(|(n, harness, _, busy)| n.state() == State::Open && !busy && !limited.contains(&cfg.target(*harness)))
         // A held line opens its own chat, on the other harness too.
         .filter(|(n, _, hit, _)| !held::holds_line(n) && !went_on(n, hit))
         .map(|(n, harness, hit, _)| (n, harness, hit))
@@ -170,11 +178,15 @@ fn stopped(all: &[Nitty], now: u64) -> Vec<(&Nitty, Harness, Hit)> {
 /// What is to be asked now, if anything.
 pub fn offer(ctx: &Ctx, all: &[Nitty]) -> Result<Option<Offer>> {
     let now = seconds();
-    let stopped = stopped(all, now);
-    if stopped.is_empty() {
+    let hits = at_limit(all, now);
+    if hits.is_empty() {
         return Ok(None);
     }
     let layer = ctx.configured()?;
+    let stopped = stopped(all, hits, &layer.fallback);
+    if stopped.is_empty() {
+        return Ok(None);
+    }
     if layer.switch_at_limit == Some(false) {
         return Ok(None);
     }
@@ -186,16 +198,18 @@ pub fn offer(ctx: &Ctx, all: &[Nitty]) -> Result<Option<Offer>> {
         .collect();
     open.sort_by_key(|o| o.1.resets);
     open.dedup();
-    // All of one harness: with both at a limit nothing is stopped for good.
     let Some(&(from, limit, _)) = open.last() else {
         return Ok(None);
     };
+    // The question names one harness; another at its limit is asked for next.
+    open.retain(|o| o.0 == from);
     let to = layer.fallback.after(from)?;
     let to = config::resolve_new([layer], to);
     let login = Login::of(&to);
     Ok(Some(Offer {
         limit,
         from,
+        target: to.harness,
         installed: login.installed(),
         to: to
             .llm
@@ -268,7 +282,8 @@ pub fn due(ctx: &Ctx) -> Result<Vec<NittyId>> {
     if !given.iter().any(|g| g.yes) || ctx.fallback()?.check().is_err() {
         return Ok(Vec::new());
     }
-    Ok(stopped(&ctx.store.all()?, now)
+    let all = ctx.store.all()?;
+    Ok(stopped(&all, at_limit(&all, now), &ctx.fallback()?)
         .into_iter()
         .filter(|(n, _, h)| answer_to(&given, &h.limit, turn_of(n, h)) == Some(true))
         .map(|(n, ..)| n.id)
@@ -280,12 +295,24 @@ pub fn due(ctx: &Ctx) -> Result<Vec<NittyId>> {
 fn edited(transcript: &str, root: &Path) -> Vec<PathBuf> {
     let mut out: Vec<PathBuf> = Vec::new();
     for line in transcript.lines().rev() {
-        if !line.contains("\"tool_use\"") && !line.contains("\"toolCall\"") {
+        if !["\"tool_use\"", "\"toolCall\"", "\"FileChange\""]
+            .iter()
+            .any(|k| line.contains(k))
+        {
             continue;
         }
         let Ok(v) = serde_json::from_str::<Value>(line) else {
             continue;
         };
+        let item = &v["payload"]["item"];
+        if item["type"] == "FileChange" {
+            for p in thread::changed(item).map(|p| root.join(p)) {
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+            continue;
+        }
         for b in v["message"]["content"].as_array().into_iter().flatten().rev() {
             let path = match (b["type"].as_str(), b["name"].as_str()) {
                 (Some("tool_use"), Some("Edit" | "MultiEdit" | "Write")) => b["input"]["file_path"].as_str(),
@@ -486,6 +513,10 @@ mod tests {
             ..five
         };
         assert_eq!(of(CONFIG, claude, over), None, "it has reset");
+        let codex = format!("{CONFIG}codex = \"/bin/true\"\n[fallback]\nharness = 'codex'\n");
+        assert_eq!(of(&codex, claude, five), Some((claude, "codex".into())));
+        assert_eq!(of(&codex, pi, PIS), Some((pi, "codex".into())));
+        assert_eq!(of(&codex, Harness::Codex, PIS), Some((Harness::Codex, "claude".into())));
         let off = format!("switch_at_limit = false\n{CONFIG}");
         assert_eq!(of(&off, claude, five), None);
     }

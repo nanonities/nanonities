@@ -158,14 +158,14 @@ impl Home {
             let ask = if offer.installed {
                 format!("Should I switch to {}?", offer.to)
             } else {
-                format!("{} could go on, but it is not installed.", offer.from.other())
+                format!("{} could go on, but it is not installed.", offer.target)
             };
             let says = format!("! {}: {limit}. {ask}", offer.from);
             let lines = whole(&says, width).into_iter().enumerate();
             out.extend(lines.map(|(i, l)| (if i == 0 { head(l) } else { Line::from(l).yellow().bold() }, None)));
             let yes = match offer.from {
                 Harness::Claude => "yes: the stopped chats go on there, new ones start there",
-                Harness::Pi => "yes: the stopped chats go on there",
+                Harness::Pi | Harness::Codex => "yes: the stopped chats go on there",
             };
             let yes = offer.installed.then_some((Verb::Yes, yes, Choice::Yes));
             let no = [

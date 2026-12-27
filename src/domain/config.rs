@@ -96,22 +96,32 @@ pub enum BadFallback {
     NoHarness,
     #[error("[fallback] llm `{0}` runs only on claude")]
     ClaudeModel(String),
+    #[error("[fallback] llm `{0}` does not run on codex, which takes OpenAI's models only")]
+    NotCodex(String),
 }
 
 impl FallbackCfg {
     pub fn check(&self) -> Result<(), BadFallback> {
         match (self.harness, &self.llm) {
             (None, Some(_)) => Err(BadFallback::NoHarness),
-            (Some(Harness::Pi), Some(l)) if is_claude_model(l) => Err(BadFallback::ClaudeModel(l.clone())),
+            (Some(Harness::Pi | Harness::Codex), Some(l)) if is_claude_model(l) => {
+                Err(BadFallback::ClaudeModel(l.clone()))
+            }
+            (Some(Harness::Codex), Some(l)) if codex_model(l).is_none() => Err(BadFallback::NotCodex(l.clone())),
             _ => Ok(()),
         }
     }
 
+    /// The harness that goes on from one on `from`.
+    pub fn target(&self, from: Harness) -> Harness {
+        self.harness.filter(|h| *h != from).unwrap_or(from.other())
+    }
+
     /// The layer that a chat starts with when it goes on from one on `from`:
-    /// the other harness, with the model that this names for it.
+    /// the one that takes over, with the model that this names for it.
     pub fn after(&self, from: Harness) -> Result<Layer, BadFallback> {
         self.check()?;
-        let to = from.other();
+        let to = self.target(from);
         Ok(Layer {
             harness: Some(to),
             llm: self.llm.clone().filter(|_| self.harness == Some(to)),
@@ -349,6 +359,12 @@ impl ShiftCfg {
 impl Layer {
     /// This layer with `top` laid over it.
     pub fn over(mut self, top: Layer) -> Layer {
+        // codex shares no model with the others: the one set below for
+        // another harness is not meant for it, nor its own for them.
+        let codex = [self.harness, top.harness].contains(&Some(Harness::Codex));
+        if top.harness.is_some() && top.harness != self.harness && codex {
+            self.llm = None;
+        }
         if top.harness.is_some() {
             self.harness = top.harness;
         }
@@ -437,6 +453,13 @@ pub fn is_claude_model(llm: &str) -> bool {
             .iter()
             .any(|p| llm.starts_with(p)),
     }
+}
+
+/// The id codex knows this model by: a bare one, or `openai/...`. None for
+/// what it does not run.
+pub fn codex_model(llm: &str) -> Option<&str> {
+    let id = llm.strip_prefix("openai/").unwrap_or(llm);
+    (!id.contains('/') && !is_claude_model(id)).then_some(id)
 }
 
 /// Settings for a session not started yet: a Claude model always runs on
@@ -531,6 +554,19 @@ mod tests {
             of("[fallback]\nharness = 'pi'\nllm = 'opus'", "", claude),
             Err(BadFallback::ClaudeModel(_))
         ));
+        let codex = "[fallback]\nharness = 'codex'";
+        assert_eq!(of(codex, "", claude), Ok((Harness::Codex, None)));
+        assert_eq!(of(codex, "", pi), Ok((Harness::Codex, None)));
+        assert_eq!(of(codex, "", Harness::Codex), Ok((claude, None)));
+        assert_eq!(of("", "", Harness::Codex), Ok((claude, None)));
+        assert!(matches!(
+            of(codex, "[fallback]\nllm = 'opus'", pi),
+            Err(BadFallback::ClaudeModel(_))
+        ));
+        assert!(matches!(
+            of(codex, "[fallback]\nllm = 'xai/grok-4.7'", pi),
+            Err(BadFallback::NotCodex(_))
+        ));
     }
 
     #[test]
@@ -547,6 +583,26 @@ mod tests {
             of("harness = 'claude'\nllm = 'my-gateway'", Harness::Claude).as_deref(),
             Some("my-gateway")
         );
+    }
+
+    #[test]
+    fn codex_shares_no_model_with_the_others() {
+        let of = |below: &str, top: &str| {
+            let s = resolve_new([layer(below)], layer(top));
+            (s.harness, s.llm)
+        };
+        let codex = "harness = 'codex'";
+        assert_eq!(of("llm = 'xai/grok-4.7'", codex), (Harness::Codex, None));
+        assert_eq!(of("llm = 'anthropic/x'", codex), (Harness::Codex, None));
+        let gpt = "harness = 'codex'\nllm = 'gpt-6'";
+        assert_eq!(of(gpt, codex), (Harness::Codex, Some("gpt-6".into())));
+        assert_eq!(of(gpt, "harness = 'pi'"), (Harness::Pi, None));
+        assert_eq!(of(gpt, "harness = 'claude'"), (Harness::Claude, None));
+        assert_eq!(of(gpt, "llm = 'opus'"), (Harness::Claude, Some("opus".into())));
+        assert_eq!(codex_model("openai/gpt-6"), Some("gpt-6"));
+        assert_eq!(codex_model("gpt-6"), Some("gpt-6"));
+        assert_eq!(codex_model("xai/grok-4.7"), None);
+        assert_eq!(codex_model("opus"), None);
     }
 
     #[test]
