@@ -54,7 +54,7 @@ pub struct Item {
     /// Its prompt cache has probably expired. [`Item::cools`] says whether to
     /// show it.
     pub cold: bool,
-    /// The numbers for the status bar and the sidebar's foot.
+    /// The numbers for the status bar and the sidebar's graph.
     pub stats: crate::app::rows::Row,
     /// The topic its top-level nitty is in: its id and title.
     pub topic: Option<(Id, String)>,

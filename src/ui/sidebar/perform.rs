@@ -167,6 +167,7 @@ pub(super) fn perform(
         }
         Action::Map => {
             app.map = crate::ui::band::toggle_map(&ctx.store)?;
+            app.stats = crate::ui::band::has_stats(&ctx.store);
             app.status = if app.map && !home_pane::in_main(ctx)? {
                 "The map is on; it shows above the timeline only.".into()
             } else {
@@ -175,6 +176,7 @@ pub(super) fn perform(
         }
         Action::Stats => {
             let open = crate::ui::band::toggle_stats(&ctx.store)?;
+            (app.stats, app.map) = (open, crate::ui::band::has_map(&ctx.store));
             app.status = if open && !home_pane::in_main(ctx)? {
                 "The statistics are open; they show above the timeline only.".into()
             } else {

@@ -24,7 +24,7 @@
 //!
 //! alt+shift+m shows the map (`map.rs`) in a band above the timeline;
 //! `/` lists the slash commands over the input (`slash.rs`), and
-//! a click on the left pane's foot shows the statistics (`stats_box.rs`) there.
+//! a click on the left pane's small graph shows the statistics (`stats_box.rs`) there.
 
 mod actions;
 mod asks;
