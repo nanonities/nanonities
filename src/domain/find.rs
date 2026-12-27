@@ -15,10 +15,9 @@ const EXCERPT: usize = 240;
 const MOST: usize = 5;
 const PER_CHAT: usize = 2;
 /// From here on a passage without the words is alike enough. Higher than what
-/// keeps a line in its chat: here a wrong one is worse than none. Tried on
-/// this project's chats: words about nothing in them stay under 0.45, and at
-/// 0.6 much of what fits is lost.
-const ALIKE: f32 = 0.5;
+/// keeps a line in its chat: here a wrong one is worse than none. About 6% of
+/// the lines of other projects find a passage in this one's chats.
+const ALIKE: f32 = 0.68;
 /// A passage of fewer words is alike by accident ("y return").
 const ALIKE_WORDS: usize = 6;
 
@@ -70,9 +69,9 @@ pub fn passages(text: &str) -> Vec<String> {
 /// The passages for `query`: first those that hold all its words, in the
 /// order of `sources`, then those that are only alike, the most alike first.
 /// A word in the chat's title counts for each of its passages. `scores` says
-/// how alike each text is to the query; without a model it gives nothing, and
-/// only words count.
-pub fn find(sources: &[Source], query: &str, scores: impl FnOnce(&[String]) -> Option<Vec<f32>>) -> Vec<Found> {
+/// how alike each text is to the query, where it is known; without a model it
+/// gives nothing, and only words count.
+pub fn find(sources: &[Source], query: &str, scores: impl FnOnce(&[String]) -> Option<Vec<Option<f32>>>) -> Vec<Found> {
     let words: Vec<Vec<char>> = query
         .split_whitespace()
         .map(|w| w.chars().map(lower).collect())
@@ -113,8 +112,11 @@ pub fn find(sources: &[Source], query: &str, scores: impl FnOnce(&[String]) -> O
     if picked.out.len() < MOST && !rest.is_empty() {
         let texts: Vec<String> = rest.iter().map(|(_, p)| (*p).clone()).collect();
         let scores = scores(&texts).unwrap_or_default();
-        let mut alike: Vec<(f32, (&Source, &String))> =
-            scores.into_iter().zip(rest).filter(|(s, _)| *s >= ALIKE).collect();
+        let mut alike: Vec<(f32, (&Source, &String))> = scores
+            .into_iter()
+            .zip(rest)
+            .filter_map(|(s, r)| Some((s.filter(|s| *s >= ALIKE)?, r)))
+            .collect();
         // Stable: of two as alike, the nearer chat's is first.
         alike.sort_by(|a, b| b.0.total_cmp(&a.0));
         for (_, (s, p)) in alike {
@@ -171,7 +173,13 @@ mod tests {
             source(3, "Colours", &["a bar", "we took TEAL for the bar"]),
             source(9, "Other", &["the bar has a kind of green", "green"]),
         ];
-        let green = |t: &[String]| Some(t.iter().map(|t| if t.contains("green") { 0.8 } else { 0.4 }).collect());
+        let green = |t: &[String]| {
+            Some(
+                t.iter()
+                    .map(|t| Some(if t.contains("green") { 0.8 } else { 0.4 }))
+                    .collect(),
+            )
+        };
         assert_eq!(
             ids(&find(&chats, "teal bar", green)),
             [(7, false), (3, false), (9, true)]

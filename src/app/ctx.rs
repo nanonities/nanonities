@@ -21,6 +21,17 @@ pub fn enabled(ctx: &Ctx) -> bool {
         == Some(true)
 }
 
+/// The binary to run for another process of n8s.
+pub fn this_binary() -> std::io::Result<PathBuf> {
+    // Linux says so when the binary was built again since this process
+    // started; what is at the path now is the one to run.
+    let exe = std::env::current_exe()?;
+    Ok(exe
+        .to_str()
+        .and_then(|e| e.strip_suffix(" (deleted)"))
+        .map_or(exe.clone(), PathBuf::from))
+}
+
 pub struct Ctx {
     pub store: Store,
     pub tmux: Tmux,
@@ -37,14 +48,7 @@ impl Ctx {
     /// one `N8S_TMUX_SOCKET` names), the global configuration, this binary.
     pub fn new(store: Store) -> Result<Ctx> {
         let tmux = Tmux::for_project(&store.root);
-        // Linux says so when the binary was built again since this process
-        // started; what is at the path now is the one to run.
-        let exe = std::env::current_exe()?;
-        let exe = exe
-            .to_str()
-            .and_then(|e| e.strip_suffix(" (deleted)"))
-            .map_or(exe.clone(), PathBuf::from);
-        Ctx::with(store, tmux, config_file::global_path(), exe)
+        Ctx::with(store, tmux, config_file::global_path(), this_binary()?)
     }
 
     pub fn with(store: Store, tmux: Tmux, global_path: Option<PathBuf>, exe: PathBuf) -> Result<Ctx> {

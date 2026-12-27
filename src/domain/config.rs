@@ -256,22 +256,22 @@ impl From<&FinishedCfg> for FinishedLimits {
     }
 }
 
-/// The subject cut. `same_above`, `here_above`, `place_above`, `join_above` and
-/// `answer_above` were measured on real transcripts; the rest are starting
-/// values.
+/// The subject cut. The scores were measured on this project's own chats, 347
+/// lines whose subject was marked by hand; the rest are starting values. What
+/// they decide: `classify::leaves`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShiftCfg {
     pub min_words: Option<usize>,
+    /// A line this similar to its conversation stays in it.
     pub same_above: Option<f32>,
+    /// One that is less so leaves when another chat is more similar by this.
+    pub other_margin: Option<f32>,
+    /// One that is not even this similar leaves without another chat.
+    pub unlike_below: Option<f32>,
     /// The same, once the context is over budget: the session is left
     /// anyway, so a wrong cut costs only the handoff.
     pub same_above_over_budget: Option<f32>,
-    pub window: Option<usize>,
-    /// A new subject goes on with the conversation it was typed in when it is
-    /// at least this similar to what the user wrote there. Tried before
-    /// `place_above`.
-    pub here_above: Option<f32>,
     /// A new subject goes under a nitty of the tree only when it is
     /// at least this similar; else it opens at the top.
     pub place_above: Option<f32>,
@@ -279,9 +279,6 @@ pub struct ShiftCfg {
     /// it is at least this similar to one of its nitties; else it opens a
     /// new group.
     pub join_above: Option<f32>,
-    /// A line at least this similar to one line of the session's last reply
-    /// answers it, and is not cut.
-    pub answer_above: Option<f32>,
     /// A line is split only between parts less similar than this, to each
     /// other and to what the session is about; 0 turns the split off.
     pub split_below: Option<f32>,
@@ -289,25 +286,19 @@ pub struct ShiftCfg {
 
 impl ShiftCfg {
     pub const MIN_WORDS: usize = 4;
-    /// Measured on 94 claude transcripts: it cuts 61% of the lines of their
-    /// own session, real changes of subject included, and keeps 12% of the
-    /// lines of another session of the project.
-    pub const SAME_ABOVE: f32 = 0.35;
-    /// Decided from one case: a new subject that scored 0.37.
-    pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.55;
-    pub const WINDOW: usize = 8;
-    /// Between the real cuts of this project that had to match, from 0.24, and
-    /// the one that had not, 0.16. 52% of all its cuts reach it, and 36% of the
-    /// same lines against an unrelated conversation of the project.
-    pub const HERE_ABOVE: f32 = 0.22;
+    /// With the two below: 2% of the lines of their own conversation leave it,
+    /// and 28 or 29 of 63 new subjects are found.
+    pub const SAME_ABOVE: f32 = 0.57;
+    pub const OTHER_MARGIN: f32 = 0.08;
+    pub const UNLIKE_BELOW: f32 = 0.35;
+    pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.58;
     /// 7% of the lines of other projects still find a parent.
-    pub const PLACE_ABOVE: f32 = 0.45;
+    pub const PLACE_ABOVE: f32 = 0.71;
     /// 4% of the lines of other projects join a topic.
-    pub const JOIN_ABOVE: f32 = 0.40;
-    /// Measured on this project's own chats: 2% of the lines paired with an
-    /// unrelated reply reach it.
-    pub const ANSWER_ABOVE: f32 = 0.45;
-    pub const SPLIT_BELOW: f32 = 0.30;
+    pub const JOIN_ABOVE: f32 = 0.66;
+    /// 2% of the neighbouring lines of one chat are under it, and 26% of the
+    /// lines of two chats.
+    pub const SPLIT_BELOW: f32 = 0.35;
     /// Starting values: a longer line is taken as a paste, and so is a
     /// line break after this many characters; more parts are one list.
     pub const SPLIT_MAX_WORDS: usize = 300;
@@ -322,16 +313,16 @@ impl ShiftCfg {
         self.same_above.unwrap_or(Self::SAME_ABOVE)
     }
 
+    pub fn other_margin(&self) -> f32 {
+        self.other_margin.unwrap_or(Self::OTHER_MARGIN)
+    }
+
+    pub fn unlike_below(&self) -> f32 {
+        self.unlike_below.unwrap_or(Self::UNLIKE_BELOW)
+    }
+
     pub fn same_above_over_budget(&self) -> f32 {
         self.same_above_over_budget.unwrap_or(Self::SAME_ABOVE_OVER_BUDGET)
-    }
-
-    pub fn window(&self) -> usize {
-        self.window.unwrap_or(Self::WINDOW)
-    }
-
-    pub fn here_above(&self) -> f32 {
-        self.here_above.unwrap_or(Self::HERE_ABOVE)
     }
 
     pub fn place_above(&self) -> f32 {
@@ -340,10 +331,6 @@ impl ShiftCfg {
 
     pub fn join_above(&self) -> f32 {
         self.join_above.unwrap_or(Self::JOIN_ABOVE)
-    }
-
-    pub fn answer_above(&self) -> f32 {
-        self.answer_above.unwrap_or(Self::ANSWER_ABOVE)
     }
 
     pub fn split_below(&self) -> f32 {
@@ -371,12 +358,11 @@ impl Layer {
         self.commands.extend(top.commands);
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
+        self.shift.other_margin = top.shift.other_margin.or(self.shift.other_margin);
+        self.shift.unlike_below = top.shift.unlike_below.or(self.shift.unlike_below);
         self.shift.same_above_over_budget = top.shift.same_above_over_budget.or(self.shift.same_above_over_budget);
-        self.shift.window = top.shift.window.or(self.shift.window);
-        self.shift.here_above = top.shift.here_above.or(self.shift.here_above);
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
         self.shift.join_above = top.shift.join_above.or(self.shift.join_above);
-        self.shift.answer_above = top.shift.answer_above.or(self.shift.answer_above);
         self.shift.split_below = top.shift.split_below.or(self.shift.split_below);
         self.budget.warn = top.budget.warn.or(self.budget.warn);
         self.budget.cut = top.budget.cut.or(self.budget.cut);
@@ -411,12 +397,11 @@ pub struct Settings {
     pub permission_mode: Option<String>,
     pub min_words: usize,
     pub same_above: f32,
+    pub other_margin: f32,
+    pub unlike_below: f32,
     pub same_above_over_budget: f32,
-    pub window: usize,
-    pub here_above: f32,
     pub place_above: f32,
     pub join_above: f32,
-    pub answer_above: f32,
     pub split_below: f32,
     /// Tokens of context: the row's warning, and the budget cut.
     pub budget_warn: u64,
@@ -482,12 +467,11 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         permission_mode: merged.permission_mode,
         min_words: merged.shift.min_words(),
         same_above: merged.shift.same_above(),
+        other_margin: merged.shift.other_margin(),
+        unlike_below: merged.shift.unlike_below(),
         same_above_over_budget: merged.shift.same_above_over_budget(),
-        window: merged.shift.window(),
-        here_above: merged.shift.here_above(),
         place_above: merged.shift.place_above(),
         join_above: merged.shift.join_above(),
-        answer_above: merged.shift.answer_above(),
         split_below: merged.shift.split_below(),
         budget_warn: merged.budget.warn.unwrap_or(BudgetCfg::WARN),
         budget_cut: merged.budget.cut.unwrap_or(BudgetCfg::CUT),
@@ -639,10 +623,14 @@ mod tests {
     }
 
     #[test]
-    fn the_answer_score_has_a_starting_value_and_layers() {
-        assert_eq!(resolve([]).answer_above, ShiftCfg::ANSWER_ABOVE);
-        let s = resolve([layer("[shift]\nanswer_above = 0.3"), layer("[shift]\nwindow = 4")]);
-        assert_eq!((s.answer_above, s.window), (0.3, 4));
+    fn the_scores_have_starting_values_and_layers() {
+        assert_eq!(resolve([]).unlike_below, ShiftCfg::UNLIKE_BELOW);
+        let s = resolve([
+            layer("[shift]\nunlike_below = 0.3"),
+            // A key of an older n8s changes nothing.
+            layer("[shift]\nother_margin = 0.2\nwindow = 4"),
+        ]);
+        assert_eq!((s.unlike_below, s.other_margin), (0.3, 0.2));
     }
 
     #[test]

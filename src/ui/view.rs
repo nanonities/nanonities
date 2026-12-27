@@ -267,7 +267,8 @@ pub fn run(store: &Store, join_above: f32) -> Result<()> {
         while !app.quit {
             if loaded.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
                 let all = store.all()?;
-                let topics = crate::store::topics::sync(store, &all, join_above).ok();
+                let topics =
+                    crate::store::topics::sync(store, &all, join_above, crate::store::embedding::FOR_A_SCREEN).ok();
                 rows = self::rows(&all, topics.as_ref());
                 thread = app
                     .open

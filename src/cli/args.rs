@@ -106,6 +106,10 @@ pub enum Cmd {
     /// `budget`, or `split` and where the parts go.
     #[command(hide = true)]
     Classify { id: NittyId },
+    /// The background process that says how alike two texts are, for all
+    /// projects. It is started when it is needed.
+    #[command(hide = true)]
+    Similarity,
     /// Claude's UserPromptSubmit hook: the hook's JSON on stdin; prints a
     /// block on a new subject. The nitty is `N8S_NITTY`.
     #[command(hide = true)]

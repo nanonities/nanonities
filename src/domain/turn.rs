@@ -36,6 +36,17 @@ pub struct Turn {
     pub entries: Vec<Entry>,
 }
 
+impl Turn {
+    /// The harness's own words, without its tool calls.
+    pub fn reply(&self) -> String {
+        let said = self.entries.iter().filter_map(|e| match e {
+            Entry::Assistant(t) => Some(t.as_str()),
+            _ => None,
+        });
+        said.collect::<Vec<_>>().join("\n")
+    }
+}
+
 /// What the user wrote, without what n8s put around it.
 pub(crate) fn clean(n: &Nitty, text: &str) -> String {
     let text = crate::domain::turn::strip(text);

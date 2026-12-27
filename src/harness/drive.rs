@@ -608,7 +608,17 @@ pub fn run(
         let next = s.next();
         // Before the line is sent: a quick turn may end before the next write.
         match s.mark.take() {
-            Some(Some(text)) => fs::write(n.file(WAITING), text)?,
+            Some(Some(text)) => {
+                fs::write(n.file(WAITING), text)?;
+                if text.is_empty() {
+                    let (n, root) = (n.clone(), store.root.clone());
+                    std::thread::spawn(move || {
+                        if let Some((t, _)) = crate::harness::thread::read(&root, &n) {
+                            crate::harness::thread::warm(&n, &t);
+                        }
+                    });
+                }
+            }
             Some(None) => drop(fs::remove_file(n.file(WAITING))),
             None => {}
         }

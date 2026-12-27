@@ -4,9 +4,10 @@
 use crate::app::conversation::said;
 use crate::domain::find::{Found, Source, find, passages};
 use crate::domain::nitty::{Nitty, NittyId};
+use crate::store::Store;
+use crate::store::embedding::{self, Alike};
 use crate::store::flow::before;
 use crate::store::topics::Topics;
-use crate::store::{Store, embedding};
 use anyhow::Result;
 
 /// The chats to look in from `me`, which is left out: its session has it.
@@ -49,8 +50,13 @@ pub fn run(store: &Store, me: Option<NittyId>, query: &str) -> Result<Vec<Found>
     let all = store.all()?;
     let topics = Topics::load(store)?;
     let sources: Vec<Source> = order(&all, &topics, me).into_iter().map(|n| source(store, n)).collect();
-    // Without the model the words are enough.
-    Ok(find(&sources, query, |texts| embedding::scores(query, texts).ok()))
+    // Without the model the words are enough. No passage is waited for: those
+    // not known yet are for the next search.
+    let scores = |texts: &[String]| match embedding::scores(query, texts, 0, embedding::FOR_A_LINE) {
+        Alike::Scores(s) => Some(s),
+        Alike::Later | Alike::Never => None,
+    };
+    Ok(find(&sources, query, scores))
 }
 
 #[cfg(test)]

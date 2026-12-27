@@ -1,91 +1,199 @@
-//! How alike two texts are: the cosine of their `minishlab/blink-8M`
-//! embeddings, made on this machine. What a score means: `classify.rs`.
+//! How alike two texts are: the cosine of their embeddings, made on this
+//! machine. What a score means: `classify.rs`.
+//!
+//! The model is too large to load for every line, so one background process
+//! holds it for all projects (`embedding/server.rs`) and is asked over a
+//! socket. It starts by itself and ends when nobody asks. A score may be
+//! missing: the model is being downloaded, or there was no time. Whoever asks
+//! does then what is safe.
 
-use crate::domain::classify::cosine;
-use crate::domain::text::words;
-use crate::store::error::{Error, Result};
-use model2vec_rs::model::StaticModel;
+pub mod model;
+pub mod server;
+mod vectors;
+
+use serde::{Deserialize, Serialize};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-pub const MODEL: &str = "minishlab/blink-8M";
+/// Turned off with `N8S_SIMILARITY=off`: no line is cut by its subject then.
+pub const SWITCH: &str = "N8S_SIMILARITY";
 
-/// The best cosine of `message` against the lines of `reply`, one by one:
-/// a long reply as a whole blurs the line that was answered. Lines under
-/// `min_words` are left out; 0 when none is left.
-pub fn reply_score(message: &str, reply: &str, min_words: usize) -> Result<f32> {
-    let lines: Vec<String> = reply
-        .lines()
-        .map(str::trim)
-        .filter(|l| words(l) >= min_words)
-        .map(str::to_string)
-        .collect();
-    if lines.is_empty() {
-        return Ok(0.0);
+/// The time for a line of the user, whose answer decides where it goes.
+pub const FOR_A_LINE: Duration = Duration::from_secs(2);
+/// The time where a screen waits.
+pub const FOR_A_SCREEN: Duration = Duration::from_millis(300);
+
+/// Only the start of a text is read: more made no better match, and takes
+/// longer.
+const READ: usize = 300;
+
+/// The texts one question may leave to be made for the next ones.
+const LEFT_FOR_LATER: usize = 300;
+
+/// What is asked, as one line of JSON.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Ask {
+    /// None: the texts are only made, for a question to come.
+    line: Option<String>,
+    texts: Vec<String>,
+    /// How many of the texts, from the first, are waited for.
+    need: usize,
+    /// In milliseconds.
+    within: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Told {
+    scores: Vec<Option<f32>>,
+    /// What is missing comes by itself: asking again helps.
+    later: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Alike {
+    /// Of each text; none where it was not made in time.
+    Scores(Vec<Option<f32>>),
+    /// The model is being downloaded or loaded.
+    Later,
+    /// There is no model, and none to wait for.
+    Never,
+}
+
+/// The binary that is started for the background process.
+static BINARY: OnceLock<PathBuf> = OnceLock::new();
+
+/// Without this nothing is asked nor started: only the `n8s` binary says it,
+/// so a library test never reaches the user's process.
+pub fn enable(binary: PathBuf) {
+    if std::env::var_os(SWITCH).is_none_or(|v| v != "off") {
+        let _ = BINARY.set(binary);
     }
-    Ok(scores(message, &lines)?.into_iter().fold(0.0, f32::max))
 }
 
-fn model() -> Result<&'static StaticModel> {
-    static MODEL_LOCK: OnceLock<StaticModel> = OnceLock::new();
-    if let Some(m) = MODEL_LOCK.get() {
-        return Ok(m);
+/// The start of a text, as the model reads it.
+pub fn start_of(text: &str) -> String {
+    let start: String = text.trim().chars().take(READ).collect();
+    start.trim().to_string()
+}
+
+/// How alike `line` is to each of `texts`. It waits for the first `need` of
+/// them, at most `within`; the others are given if they were made before.
+pub fn scores(line: &str, texts: &[String], need: usize, within: Duration) -> Alike {
+    let ask = Ask {
+        line: Some(start_of(line)),
+        texts: texts.iter().map(|t| start_of(t)).collect(),
+        need,
+        ..Ask::default()
+    };
+    match send(ask, within) {
+        Ok(told) if !texts.is_empty() && told.scores.len() == texts.len() => Alike::Scores(told.scores),
+        Ok(told) if told.later => Alike::Later,
+        Ok(_) | Err(Missing::Process) => Alike::Never,
+        Err(Missing::Answer) => Alike::Later,
     }
-    let loaded = StaticModel::from_pretrained(MODEL, None, Some(true), None).map_err(|e| Error::Model {
-        name: MODEL,
-        why: format!("{e:#}"),
-    })?;
-    Ok(MODEL_LOCK.get_or_init(|| loaded))
 }
 
-/// The cosine of `message` against each of `texts`, in one batch.
-pub fn scores(message: &str, texts: &[String]) -> Result<Vec<f32>> {
-    let m = model()?;
-    let mut all = texts.to_vec();
-    all.push(message.to_string());
-    let v = m.encode(&all);
-    let (line, rest) = v.split_last().ok_or(Error::NoEmbedding)?;
-    Ok(rest.iter().map(|t| cosine(t, line)).collect())
+/// Has `texts` made for a question to come; nothing is waited for.
+pub fn warm(texts: &[String]) {
+    let ask = Ask {
+        texts: texts.iter().map(|t| start_of(t)).collect(),
+        ..Ask::default()
+    };
+    if !texts.is_empty() {
+        // Without it the texts are made when they are asked for.
+        let _ = send(ask, FOR_A_SCREEN);
+    }
 }
 
-/// The cosine of `message` against `context`, loading the model if needed.
-pub fn score(message: &str, context: &str) -> Result<f32> {
-    let m = model()?;
-    let v = m.encode(&[context.to_string(), message.to_string()]);
-    Ok(cosine(&v[0], &v[1]))
+/// Why there is no answer.
+enum Missing {
+    /// No process can be reached: asking again does not help.
+    Process,
+    /// It did not come in time.
+    Answer,
+}
+
+fn send(mut ask: Ask, within: Duration) -> Result<Told, Missing> {
+    let until = Instant::now() + within;
+    let binary = BINARY.get().ok_or(Missing::Process)?;
+    let socket = server::socket().ok_or(Missing::Process)?;
+    let to = match UnixStream::connect(&socket) {
+        Ok(s) => s,
+        Err(_) => started(binary, &socket, until)?,
+    };
+    // What is left of the time, if it had to be started first.
+    let left = until.saturating_duration_since(Instant::now());
+    ask.within = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+    exchange(to, &ask, left).ok_or(Missing::Answer)
+}
+
+fn exchange(mut to: UnixStream, ask: &Ask, within: Duration) -> Option<Told> {
+    // A little longer than it was given: it answers at its own deadline.
+    let patience = Some(within + Duration::from_millis(200));
+    to.set_read_timeout(patience).ok()?;
+    to.set_write_timeout(patience).ok()?;
+    let mut text = serde_json::to_string(ask).ok()?;
+    text.push('\n');
+    to.write_all(text.as_bytes()).ok()?;
+    let mut answer = String::new();
+    BufReader::new(to).read_line(&mut answer).ok()?;
+    serde_json::from_str(&answer).ok()
+}
+
+/// Starts the background process and waits until it listens.
+fn started(binary: &Path, socket: &Path, until: Instant) -> Result<UnixStream, Missing> {
+    use std::os::unix::process::CommandExt;
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut command = Command::new(binary);
+    command
+        .arg("similarity")
+        .current_dir("/")
+        .env("RAYON_NUM_THREADS", model::THREADS.min(cores).to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    // SAFETY: only setsid, which is async-signal-safe. In its own session it
+    // outlives the pane or the hook that needed it first.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().map_err(|_| Missing::Process)?;
+    let out = loop {
+        if let Ok(s) = UnixStream::connect(socket) {
+            break Ok(s);
+        }
+        // One that ends well found another one running, which listens soon.
+        if child.try_wait().is_ok_and(|s| s.is_some_and(|s| !s.success())) {
+            break Err(Missing::Process);
+        }
+        if Instant::now() >= until {
+            break Err(Missing::Answer);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    std::thread::spawn(move || child.wait());
+    out
 }
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
-    use crate::domain::classify::{Verdict, verdict};
-    use crate::domain::config::ShiftCfg;
-
-    fn cfg() -> ShiftCfg {
-        ShiftCfg::default()
+    #[test]
+    fn a_library_test_asks_no_process() {
+        assert_eq!(scores("a", &["b".into()], 1, FOR_A_LINE), Alike::Never);
     }
 
     #[test]
-    fn over_budget_the_same_subject_takes_a_higher_score() {
-        let of = |score, over| {
-            verdict(
-                "please rewrite the whole parser now",
-                "the parser",
-                Some(score),
-                over,
-                &cfg(),
-            )
-        };
-        for (score, under, over) in [
-            (0.34, Verdict::Shift, Verdict::Shift),
-            (0.37, Verdict::Same, Verdict::Shift),
-            (0.54, Verdict::Same, Verdict::Shift),
-            (0.55, Verdict::Same, Verdict::Same),
-        ] {
-            assert_eq!((of(score, false), of(score, true)), (under, over), "{score}");
-        }
-        assert_eq!(
-            verdict("ok go on", "the parser", Some(0.0), true, &cfg()),
-            Verdict::Same
-        );
+    fn only_the_start_of_a_text_is_read() {
+        assert_eq!(start_of("  a b \n"), "a b");
+        assert_eq!(start_of(&"é".repeat(400)).chars().count(), READ);
     }
 }

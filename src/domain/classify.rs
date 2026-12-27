@@ -1,13 +1,10 @@
 //! Whether a line is still this nitty's subject.
 //!
-//! The score is the cosine of two embeddings (`embedding.rs`): the new
-//! line against the title plus a window of recent user lines. A short
-//! line is not classified. A score under `same_above` (over budget, under
-//! `same_above_over_budget`) offers the cut,
-//! including an unsure one, unless the line answers the session's last
-//! reply: by a point's number, by a yes or no to its question, or by a
-//! score of `answer_above` against one of its lines. The numbers are
-//! starting values (config `[shift]`).
+//! Rules first: a line that is short, closes the chat, names one of the last
+//! reply's points, says yes or no to its question, or points back to it stays,
+//! whatever its scores. Any other line is scored (`embedding.rs`) against each
+//! text of its own conversation and against the other chats; the best of each
+//! decide ([`leaves`]). The numbers are in config `[shift]`.
 
 use crate::domain::config::ShiftCfg;
 use crate::domain::nitty::NittyId;
@@ -26,22 +23,15 @@ pub enum Verdict {
     Split(crate::domain::split::Plan),
 }
 
-/// `score` is the cosine, or none when there is nothing to compare with.
-/// `over`: the context is over budget, where the same subject takes more.
-pub fn verdict(message: &str, context: &str, score: Option<f32>, over: bool, cfg: &ShiftCfg) -> Verdict {
-    if words(message) < cfg.min_words() || context.trim().is_empty() {
-        return Verdict::Same;
+/// Whether a line leaves its conversation. `home` is its best score there,
+/// `other` its best in any other chat. `over`: the context is over budget, so
+/// the session is left anyway, and only `home` counts.
+pub fn leaves(home: f32, other: Option<f32>, over: bool, cfg: &ShiftCfg) -> bool {
+    if over {
+        return home < cfg.same_above_over_budget();
     }
-    let above = if over {
-        cfg.same_above_over_budget()
-    } else {
-        cfg.same_above()
-    };
-    match score {
-        Some(s) if s >= above => Verdict::Same,
-        Some(_) => Verdict::Shift,
-        None => Verdict::Same,
-    }
+    let elsewhere = other.is_some_and(|o| o > home + cfg.other_margin());
+    home < cfg.unlike_below() || (home < cfg.same_above() && elsewhere)
 }
 
 /// Words that mark a short line as a closing request ("done, write the
@@ -160,6 +150,99 @@ pub fn is_yes_no(message: &str, reply: &str) -> bool {
     YES_NO.contains(&first.as_str()) && asks(reply)
 }
 
+/// The openings of a line that goes on with what was said.
+const BACK: &[&str] = &[
+    "ok",
+    "and",
+    "but",
+    "so",
+    "also",
+    "then",
+    "instead",
+    "why not",
+    "what about",
+    "continue",
+    "go on",
+    "proceed",
+    "commit",
+    "merge",
+    "build it",
+    "do it",
+];
+
+/// After "you", "you're" or "your": it is about what the reply says.
+const SAID: &[&str] = &[
+    "say",
+    "said",
+    "mean",
+    "meant",
+    "mention",
+    "mentioned",
+    "propose",
+    "proposed",
+    "suggest",
+    "suggested",
+    "recommend",
+    "asked",
+    "right",
+    "answer",
+    "suggestion",
+    "proposal",
+];
+
+/// So far a line says "you said" of the reply; later it may be a paste.
+const SAID_WITHIN: usize = 160;
+
+/// The lines of `reply` a line is compared to, one by one: a long reply as a
+/// whole blurs the line that was answered.
+pub fn reply_lines(reply: &str, min_words: usize) -> Vec<String> {
+    reply
+        .lines()
+        .map(str::trim)
+        .filter(|l| words(l) >= min_words)
+        .map(str::to_string)
+        .collect()
+}
+
+/// Whether `message` goes on with `reply` by its words: it quotes it, says
+/// "you said" or the like, or opens with a word that needs what was before.
+pub fn points_back(message: &str, reply: &str) -> bool {
+    let plain = |t: &str| {
+        let low = t.to_lowercase().replace('’', "'");
+        low.split_whitespace().collect::<Vec<_>>().join(" ")
+    };
+    let line = plain(message);
+    let reply = plain(&reply.replace(['*', '`', '_'], ""));
+    quotes(&line).any(|q| reply.contains(q))
+        || says_you(&line.chars().take(SAID_WITHIN).collect::<String>())
+        || BACK.iter().any(|b| {
+            line.strip_prefix(b)
+                .is_some_and(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+        })
+}
+
+/// What is between double quotes in `line`, when it is long enough to be a
+/// quote of something.
+fn quotes(line: &str) -> impl Iterator<Item = &str> {
+    // Every second piece is inside.
+    line.split(['"', '“', '”'])
+        .skip(1)
+        .step_by(2)
+        .filter(|q| q.chars().count() >= 4)
+        .map(|q| q.trim_matches([' ', '.', '?', '!']))
+        .filter(|q| !q.is_empty())
+}
+
+fn says_you(start: &str) -> bool {
+    let words: Vec<&str> = start
+        .split(|c: char| !(c.is_alphanumeric() || c == '\''))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words
+        .windows(2)
+        .any(|w| ["you", "you're", "your"].contains(&w[0]) && SAID.contains(&w[1]))
+}
+
 /// Whether `reply` holds a question: a `?` that ends a word, so not one
 /// inside a URL.
 fn asks(reply: &str) -> bool {
@@ -190,22 +273,6 @@ pub fn question(reply: &str) -> Option<String> {
     Some(text.trim_start_matches(['-', '#', '>', '_', ' ']).to_string())
 }
 
-/// The text the new line is compared to: the title, then the recent lines.
-pub fn context<'a>(title: &str, lines: impl IntoIterator<Item = &'a str>, window: usize) -> String {
-    let mut recent: Vec<&str> = lines.into_iter().map(str::trim).filter(|l| !l.is_empty()).collect();
-    if recent.len() > window {
-        recent = recent.split_off(recent.len() - window);
-    }
-    let mut out = title.trim().to_string();
-    for line in recent {
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        out.push_str(line);
-    }
-    out
-}
-
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let n = a.len().min(b.len());
     if n == 0 {
@@ -215,19 +282,6 @@ pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
     let na = a.iter().take(n).map(|x| x * x).sum::<f32>().sqrt();
     let nb = b.iter().take(n).map(|x| x * x).sum::<f32>().sqrt();
     if na == 0.0 || nb == 0.0 { 0.0 } else { dot / (na * nb) }
-}
-
-/// What the user wrote in a conversation, for the line typed at its end; the
-/// prompts are oldest first. The latest comes first here, as the model reads
-/// only the start of a long text. Some harnesses record the line before it is
-/// cut, so a last prompt that holds it is left out.
-pub fn written(prompts: &[String], line: &str) -> String {
-    let before = match prompts.split_last() {
-        Some((last, before)) if last.contains(line.trim()) => before,
-        _ => prompts,
-    };
-    let latest_first: Vec<&str> = before.iter().rev().map(|p| p.trim()).collect();
-    latest_first.join("\n")
 }
 
 /// Where a new subject goes: under the most similar of `candidates`, the
@@ -265,37 +319,47 @@ pub fn about(title: &str, seed: &str) -> String {
 mod tests {
     use super::*;
 
-    fn cfg() -> ShiftCfg {
-        ShiftCfg::default()
+    #[test]
+    fn a_line_leaves_for_a_better_chat_or_when_it_is_like_nothing_here() {
+        let cfg = ShiftCfg::default();
+        let leaves = |home, other| leaves(home, other, false, &cfg);
+        assert!(!leaves(0.60, Some(0.95)), "alike enough here");
+        assert!(leaves(0.50, Some(0.65)));
+        assert!(!leaves(0.50, Some(0.55)), "not better enough there");
+        assert!(!leaves(0.50, None));
+        assert!(leaves(0.30, None));
     }
 
     #[test]
-    fn what_was_written_is_latest_first_without_the_line_itself() {
-        let prompts = ["one".to_string(), "two".into(), "so, three?".into()];
-        assert_eq!(written(&prompts, "four"), "so, three?\ntwo\none");
-        assert_eq!(written(&prompts, " three? "), "two\none");
-        assert_eq!(written(&prompts, "one"), "so, three?\ntwo\none", "said before, not now");
-        assert_eq!(written(&[], "four"), "");
+    fn over_budget_only_the_own_conversation_counts() {
+        let cfg = ShiftCfg::default();
+        assert!(super::leaves(0.55, None, true, &cfg));
+        assert!(!super::leaves(0.60, Some(0.95), true, &cfg));
     }
 
     #[test]
-    fn a_short_line_or_an_empty_context_stays() {
-        assert_eq!(
-            verdict("ok go on", "a long subject", Some(0.0), false, &cfg()),
-            Verdict::Same
-        );
-        assert_eq!(
-            verdict("please rewrite the whole parser now", "  ", Some(0.0), false, &cfg()),
-            Verdict::Same
-        );
-    }
-
-    #[test]
-    fn under_the_score_shifts_and_over_it_stays() {
-        let msg = "please rewrite the whole parser now";
-        assert_eq!(verdict(msg, "the parser", Some(0.2), false, &cfg()), Verdict::Shift);
-        assert_eq!(verdict(msg, "the parser", Some(0.9), false, &cfg()), Verdict::Same);
-        assert_eq!(verdict(msg, "the parser", None, false, &cfg()), Verdict::Same);
+    fn a_line_points_back_by_a_quote_by_you_or_by_its_opening() {
+        let reply = "It runs **once** a day, `at` night.\nNothing else does.";
+        for line in [
+            "\"runs once a day.\" is too often, I think",
+            "who decided “At night”?",
+            "is this what you mean by the second list",
+            "I think you’re right about the colours here",
+            "and recover from a broken index too",
+            "Why not? the other way is slower",
+        ] {
+            assert!(points_back(line, reply), "{line}");
+        }
+        for line in [
+            "the word \"weekly\" is wrong in the manual",
+            "\"day\" is shorter than what counts as quote",
+            "android builds fail since the last update",
+            "write a poem about the sea",
+        ] {
+            assert!(!points_back(line, reply), "{line}");
+        }
+        let late = format!("{} you said", "word ".repeat(40));
+        assert!(!points_back(&late, reply));
     }
 
     #[test]
@@ -411,13 +475,5 @@ mod tests {
         assert_eq!(place(&[], 0.4), None);
         let a = about("Title", "New subject, from nitty 3 \"x\".\nParent: /p\n\nthe line");
         assert_eq!(a, "Title\nthe line");
-    }
-
-    #[test]
-    fn the_window_keeps_the_latest_lines_and_the_title() {
-        let lines = ["one", "two", "three"];
-        assert_eq!(context("Title", lines, 2), "Title\ntwo\nthree");
-        assert_eq!(cosine(&[1.0, 0.0], &[1.0, 0.0]), 1.0);
-        assert!(cosine(&[1.0, 0.0], &[0.0, 1.0]).abs() < 1e-6);
     }
 }

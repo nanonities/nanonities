@@ -20,10 +20,10 @@ the network marks and the memory figures need Linux.
 - **Workspace.** `n8s` opens a sidebar with your chats next to the chat you
   are in. Sessions run in tmux, on a server of its own, so they go on when you
   close the terminal.
-- **A new subject opens a new chat.** Each line you write is compared with the
-  chat's recent lines by a small embedding model on your machine. When the
-  subject looks new, the line waits for a second and then opens a chat of its
-  own; `Esc` keeps it where you are.
+- **A new subject opens a new chat.** An embedding model on your machine
+  compares each line you write with its own conversation and with your other
+  chats. When the subject looks new, the line waits for a second and then opens
+  a chat of its own; `Esc` keeps it where you are.
 - **A budget for the context.** Over 100k tokens, the session writes a handoff
   and the work goes on in a new chat that starts from it.
 - **Returns.** A closed chat leaves a short text: what was decided, which files
@@ -45,8 +45,11 @@ logged in. From a clone of this repository:
 cargo install --path . --locked
 ```
 
-The embedding model (`minishlab/blink-8M`) is downloaded from Hugging Face the
-first time it is needed.
+The embedding model (Qwen3-Embedding-0.6B, 640 MB) is downloaded from Hugging
+Face the first time it is needed; until it is there, no line opens a new chat
+by its subject. One background process holds it for all your projects: it takes
+about 1.2 GB of memory and ends after 10 minutes without use.
+`N8S_SIMILARITY=off` turns it off.
 
 ## Use
 
@@ -113,7 +116,9 @@ harness = "pi"       # only with `headless = true`
 llm = "xai/grok-4.7"
 
 [shift]
-same_above = 0.35    # higher opens new chats more often
+same_above = 0.57    # under it a line leaves for a chat it is more like
+other_margin = 0.08  # more like by so much; lower opens new chats more often
+unlike_below = 0.35  # under it a line leaves anyway
 
 [keys]               # as tmux names them; "" for no key
 find = "M-f"         # Alt+f instead of Ctrl+k

@@ -10,7 +10,7 @@ starts from, its **return** the text it leaves when it closes.
 
 ## Processes
 
-There is no daemon. n8s runs its own tmux server (`tmux -L n8s`) with one tmux
+n8s runs its own tmux server (`tmux -L n8s`) with one tmux
 session per project, and every part is the same binary under another command:
 
 - the sidebar, on the left. Its loop also does whatever is due by time or by
@@ -19,10 +19,14 @@ session per project, and every part is the same binary under another command:
   look at is swapped into the right side, the others wait in hidden windows;
 - with `headless = true`, `n8s drive` runs the harness in that pane without a
   screen, and the right side is n8s's own timeline and prompt;
-- short calls from the harness's hooks.
+- short calls from the harness's hooks;
+- one background process for all projects, which holds the embedding model. It
+  starts when a line is first compared, answers over a socket in
+  `~/.cache/nanonities`, and ends after 10 minutes without use. Without it, or
+  when it is too slow, a line stays where it was typed.
 
-They share no memory. What one tells another is a file in `.nanonities/`, which
-is the only truth: the panes read it again and draw it.
+They share no memory. Apart from that socket, what one tells another is a file
+in `.nanonities/`, which is the only truth: the panes read it again and draw it.
 
 ## Layers
 
@@ -32,7 +36,7 @@ A module uses its own layer and the ones above it in this table;
 | Layer | What it holds |
 | --- | --- |
 | `domain` | Types and rules: a nitty and its states, a held line, the relay, the verdict on a line, the configuration's layers, the shortcuts (`keys.rs`). It runs nothing. |
-| `store` | The files under `.nanonities/`, read into the domain's types, and the local embedding model. |
+| `store` | The files under `.nanonities/`, read into the domain's types, and the local embedding model with its process. |
 | `harness` | What is particular to pi and Claude Code: launch commands, hooks, transcripts, token counts, and driving them without a screen. |
 | `app` | What the user can do: open, send, close, move. It joins the store, tmux and the harnesses. |
 | `ui` | The panes. In the big ones the state, `input.rs`, `draw.rs` and the loop in `run.rs` are apart. |
@@ -69,8 +73,9 @@ In a harness's own screen, its submit hook judges the line (for Claude Code,
    (`shift::new_prompt`).
 3. If the chat's harness shows its own screen, the line is pasted there, and
    the hook judges it when it is submitted.
-4. Otherwise `shift::judge` compares it with the chat's recent lines. `Same`
-   sends it to the harness; `Shift`, `Split` and `Budget` hold it back.
+4. Otherwise `shift::judge` compares it with its own conversation and with the
+   other chats (`src/app/alike.rs`). `Same` sends it to the
+   harness; `Shift`, `Split` and `Budget` hold it back.
 
 A chat without a screen is driven by `src/harness/drive.rs`. It reads what the
 user asks for from `drive.in` and writes the running turn to `drive.json`,
