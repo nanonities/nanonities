@@ -92,11 +92,12 @@ pub fn judge(ctx: &Ctx, id: NittyId, lines: &[String], reply: &str, message: &st
 }
 
 /// The scores a line is judged by, as they are configured.
-fn bars(s: &Settings) -> ShiftCfg {
+pub(crate) fn bars(s: &Settings) -> ShiftCfg {
     ShiftCfg {
         min_words: Some(s.min_words),
         same_above: Some(s.same_above),
         other_margin: Some(s.other_margin),
+        regroup_margin: Some(s.regroup_margin),
         unlike_below: Some(s.unlike_below),
         same_above_over_budget: Some(s.same_above_over_budget),
         place_above: Some(s.place_above),

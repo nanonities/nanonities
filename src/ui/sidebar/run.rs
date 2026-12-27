@@ -15,10 +15,12 @@ use crate::app::idle::{Idle, Memory};
 use crate::app::lock;
 use crate::app::monitor::Sampler;
 use crate::app::net::Watched;
+use crate::app::regroup;
 use crate::app::relay;
 use crate::app::rows::{Item, gather};
 use crate::app::shift::{self, Done};
 use crate::app::target::{self, Target};
+use crate::domain::activity::Run;
 use crate::domain::clock;
 use crate::domain::config::Settings;
 use crate::domain::nitty::NittyId;
@@ -29,6 +31,8 @@ use crate::ui::keys::{Bar, Fresh, asked};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::execute;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 const REFRESH: Duration = Duration::from_secs(1);
@@ -92,6 +96,13 @@ fn watch(r: &Item) -> Option<Watched> {
         harness,
         works,
     })
+}
+
+/// Whether the user has neither typed nor navigated for a while. Without a
+/// terminal nobody would see what moved.
+fn quiet(ctx: &Ctx) -> bool {
+    let last = ctx.tmux.last_key();
+    last.is_some_and(|at| clock::seconds().saturating_sub(at) >= regroup::QUIET)
 }
 
 /// What the loop keeps from one turn to the next.
@@ -358,6 +369,7 @@ impl<'a> Pane<'a> {
         self.start_builds();
         self.start_relays();
         self.start_fallbacks();
+        self.regroup();
         // Last, so that nothing above is still pending.
         self.end_idle();
     }
@@ -421,6 +433,21 @@ impl<'a> Pane<'a> {
                 Err(e) => format!("{id}: the switch did not start: {e:#}"),
             });
         }
+    }
+
+    /// Only when a chat, its place, a line, the chat shown or those running
+    /// are new.
+    fn regroup(&mut self) {
+        let Some(s) = &self.settings else { return };
+        // A line that waits for its second, or a status not read yet.
+        if self.rows.is_empty() || self.app.waits || !self.app.status.is_empty() {
+            return;
+        }
+        let mut h = DefaultHasher::new();
+        for r in &self.rows {
+            (r.id, r.parent, &r.title, r.wrote, r.shown, r.run == Run::Running).hash(&mut h);
+        }
+        self.work.regroup(self.ctx, s, h.finish(), quiet);
     }
 
     /// The row's mark tells which ended.

@@ -36,6 +36,8 @@ pub enum Action {
         id: NittyId,
         to: String,
     },
+    /// Puts back the chats that n8s regrouped last.
+    Undo,
     /// Moves a chat or a reply under another one; to the top without one.
     MoveUnder {
         id: NittyId,

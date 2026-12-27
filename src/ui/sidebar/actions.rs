@@ -99,6 +99,7 @@ impl App {
             (Verb::Harness, _) => return Action::Compose { other: true },
             (Verb::Map, _) => return Action::Map,
             (Verb::Stats, _) => return Action::Stats,
+            (Verb::Undo, _) => return Action::Undo,
             (Verb::Quit, _) => return Action::Detach,
             (Verb::Stay, _) => return Action::KeepHere(self.cursor),
             (Verb::Screen, s) => {

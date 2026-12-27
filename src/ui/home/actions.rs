@@ -172,6 +172,7 @@ impl Home {
             | Verb::Screen
             | Verb::Move
             | Verb::Rename
+            | Verb::Undo
             | Verb::Stay
             | Verb::Quit => return Action::Pass(verb, i),
         }

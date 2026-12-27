@@ -18,11 +18,47 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 
+/// How a move by the user is told in the chat's log, and one by n8s.
+pub const BY_HAND: &str = "moved: from";
+const BY_ITSELF: &str = "regrouped: from";
+
 /// Moves chat `id` and its replies under `parent`, or to the top without
 /// one, in the topic it was in. Returns the chat at its new place.
 pub fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Nitty> {
     let _lock = store.lock()?;
     let n = store.get(id)?;
+    let moved = place(store, &n, parent, BY_HAND)?;
+    cases::add(
+        store,
+        &Case::Moved {
+            chat: id,
+            from: n.parent(),
+            to: parent,
+        },
+    );
+    Ok(moved)
+}
+
+/// The same, by n8s itself: no choice of the user. Only while the chat is
+/// still under `from`. One that comes to the top gets the topic most like it.
+pub(crate) fn regroup_to(store: &Store, id: NittyId, from: Option<NittyId>, to: Option<NittyId>) -> Result<Nitty> {
+    let _lock = store.lock()?;
+    let n = store.get(id)?;
+    if n.parent() != from {
+        bail!("chat {id} was moved meanwhile");
+    }
+    let moved = place(store, &n, to, BY_ITSELF)?;
+    if to.is_none() {
+        let mut topics = Topics::load(store)?;
+        if regroup(&mut topics, id, None, false) {
+            topics.save(store)?;
+        }
+    }
+    Ok(moved)
+}
+
+fn place(store: &Store, n: &Nitty, parent: Option<NittyId>, how: &str) -> Result<Nitty> {
+    let id = n.id;
     let base = match parent {
         None => store.nitties_dir(),
         Some(p) => {
@@ -44,7 +80,7 @@ pub fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Ni
     let moved = store.get(id)?;
     log(
         &moved,
-        &format!("moved: from {} to {}", place(n.parent()), place(parent)),
+        &format!("{how} {} to {}", place(n.parent()), place(parent)),
         None,
     )?;
 
@@ -52,15 +88,6 @@ pub fn move_to(store: &Store, id: NittyId, parent: Option<NittyId>) -> Result<Ni
     if regroup(&mut topics, id, n.ancestors.first().copied(), parent.is_none()) {
         topics.save(store)?;
     }
-    let from = n.parent();
-    cases::add(
-        store,
-        &Case::Moved {
-            chat: id,
-            from,
-            to: parent,
-        },
-    );
     Ok(moved)
 }
 
