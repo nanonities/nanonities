@@ -381,15 +381,16 @@ impl<'a> Terminals<'a> {
     }
 
     /// What it shows, with a popup.
+    pub fn screen(&self) -> String {
+        let args = ["-S", &self.server.0, "capture-pane", "-p"];
+        let out = Command::new("tmux").args(args).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    }
+
     pub fn sees(&self, text: &str) {
-        let screen = || {
-            let args = ["-S", &self.server.0, "capture-pane", "-p"];
-            let out = Command::new("tmux").args(args).output().unwrap();
-            String::from_utf8_lossy(&out.stdout).into_owned()
-        };
         let start = Instant::now();
-        while !screen().contains(text) {
-            assert!(start.elapsed().as_secs() < 10, "no {text:?} in\n{}", screen());
+        while !self.screen().contains(text) {
+            assert!(start.elapsed().as_secs() < 10, "no {text:?} in\n{}", self.screen());
             std::thread::sleep(Duration::from_millis(50));
         }
     }

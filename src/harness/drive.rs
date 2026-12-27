@@ -729,6 +729,7 @@ mod tests {
                 ("ready", _) => Event::Ready,
                 ("began", _) => Event::Began,
                 ("rejected", why) => Event::Rejected(why.into()),
+                ("over", why) => Event::Over(why.into()),
                 ("text", t) => Event::Text(t.into()),
                 ("said", t) => Event::Said(t.into()),
                 ("tool", t) => Event::Tool(t.into()),
@@ -788,6 +789,40 @@ mod tests {
 
     fn session() -> Session {
         session_in(&store()).0
+    }
+
+    #[test]
+    fn a_note_goes_only_with_a_line_that_is_sent_now_and_is_no_command() {
+        let mut s = session();
+        let line = |s: &mut Session, l: &str| {
+            s.request(Request::Line(l.into()));
+        };
+        line(&mut s, "a");
+        assert!(!s.talk(), "not started");
+        s.read("ready");
+        assert!(s.talk());
+        s.next();
+        line(&mut s, "b");
+        assert!(!s.talk(), "a turn runs");
+        s.read("end");
+        assert!(s.talk());
+        s.next();
+        s.read("end");
+        assert!(!s.talk(), "nothing waits");
+        // A refused command is passed over for the line after it.
+        line(&mut s, "/x");
+        assert!(!s.talk());
+        line(&mut s, "c");
+        assert!(s.talk());
+    }
+
+    #[test]
+    fn a_harness_that_cannot_go_on_says_why() {
+        let mut s = session();
+        assert_eq!(s.gone, None);
+        s.read("over no such session");
+        assert_eq!(s.gone.as_deref(), Some("no such session"));
+        assert!(!s.ready);
     }
 
     #[test]

@@ -311,6 +311,40 @@ mod tests {
     }
 
     #[test]
+    fn codex_says_its_window_and_what_a_compaction_left() {
+        let line = |at: u32, kind: &str, payload: serde_json::Value| {
+            serde_json::json!({"timestamp":format!("2026-12-27T10:00:0{at}Z"),"type":kind,"payload":payload})
+                .to_string()
+        };
+        let asked = |id: &str, input: u64, cached: u64| {
+            serde_json::json!({"response_id":id,"model":"gpt-5.5",
+                "usage":{"input_tokens":input,"cached_input_tokens":cached}})
+        };
+        let count = |input: u64, total: u64| {
+            serde_json::json!({"type":"token_count","info":{"model_context_window":200_000,
+                "last_token_usage":{"input_tokens":input,"total_tokens":total}}})
+        };
+        let user = serde_json::json!({"type":"item_completed","item":{"type":"UserMessage"}});
+        let mut t = vec![
+            line(0, "event_msg", user),
+            line(1, "token_usage_record", asked("a", 1000, 800)),
+            line(1, "token_usage_record", asked("a", 1000, 800)),
+            line(2, "token_usage_record", asked("b", 60_000, 1000)),
+            line(3, "event_msg", count(60_000, 60_100)),
+        ];
+        let u = codex(&t.join("\n"));
+        assert_eq!((u.context, u.window, u.cache_read, u.turns), (60_000, 200_000, 1800, 1));
+        assert_eq!(
+            (u.peak, u.curve.len(), u.model.as_deref()),
+            (60_000, 2, Some("gpt-5.5"))
+        );
+        assert_eq!(u.last, Some(Timestamp::at("2026-12-27T10:00:03Z")));
+        t.push(line(4, "event_msg", count(0, 5000)));
+        let u = codex(&t.join("\n"));
+        assert_eq!((u.context, u.peak), (5000, 60_000));
+    }
+
+    #[test]
     fn a_message_is_counted_once_and_the_context_is_the_last() {
         let t = [
             r#"{"type":"user","timestamp":"2026-12-22T17:30:00Z","message":{"role":"user","content":"hello there"}}"#

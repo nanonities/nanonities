@@ -75,8 +75,10 @@ fn clear_starts_a_new_chat_and_login_asks_the_harness() {
 
     // pi has one for each provider, and the line may name it.
     let login = pi.with_extension("login");
-    t.sign(home, Verb::Harness, 0).unwrap();
-    sees(&env, home, "→ new chat · pi");
+    for name in ["codex", "pi"] {
+        t.sign(home, Verb::Harness, 0).unwrap();
+        sees(&env, home, &format!("→ new chat · {name}"));
+    }
     line("/login xai --api-key");
     terms.sees("fake key of xai:");
     terms.press(&["k", "Enter"]);

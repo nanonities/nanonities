@@ -554,8 +554,10 @@ fn a_new_chat_names_its_harness_and_a_chat_its_state() {
     assert!(s.contains("gone (not sent yet: and then)"), "{s}");
     h.set_target(Target::New { on: None });
     assert!(screen(&mut h).contains("→ new chat · claude"));
-    press(&mut h, 'h', KeyModifiers::ALT);
-    assert!(screen(&mut h).contains("→ new chat · pi"));
+    for name in ["codex", "pi"] {
+        press(&mut h, 'h', KeyModifiers::ALT);
+        assert!(screen(&mut h).contains(&format!("→ new chat · {name}")));
+    }
     h.editor.insert("hello");
     let action = h.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), Instant::now());
     assert_eq!((action, h.editor.text()), (Action::Send("hello".into()), String::new()));

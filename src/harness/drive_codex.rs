@@ -758,3 +758,6 @@ impl Driver for Codex {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

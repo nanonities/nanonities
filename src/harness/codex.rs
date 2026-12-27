@@ -183,3 +183,120 @@ fn transcript_in(home: &Path, id: &SessionId) -> Option<PathBuf> {
             .map(|f| f.path())
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_command_is_taken_out_of_its_shell_only_when_it_is_nothing_else() {
+        for (command, inside) in [
+            ("/usr/bin/bash -lc 'ls -l | wc'", Some("ls -l | wc")),
+            ("bash -c ls", Some("ls")),
+            (r#"/bin/zsh -lc "echo \"a b\" 'c'""#, Some(r#"echo "a b" 'c'"#)),
+            (r"/bin/sh -c 'it'\''s'", Some("it's")),
+            (r"sh -c a\ b", Some("a b")),
+            // It would expand, or run more than the script.
+            (r#"bash -lc "echo $HOME""#, None),
+            (r#"bash -lc "`id`""#, None),
+            ("bash -lc 'ls' ; rm x", None),
+            ("bash -lc 'ls' > x", None),
+            ("bash -lc $(id)", None),
+            ("bash -lc 'ls' x", None),
+            ("bash -lc 'ls", None),
+            ("X=1 bash -lc ls", None),
+            ("bash -x ls", None),
+            ("python -c ls", None),
+            ("ls", None),
+        ] {
+            assert_eq!(script(command).as_deref(), inside, "{command}");
+        }
+    }
+
+    #[test]
+    fn an_item_reads_the_same_live_and_in_the_transcript() {
+        let both = |live: Value, kept: Value| {
+            assert_eq!(calls(&live), calls(&kept));
+            calls(&live)
+        };
+        assert_eq!(
+            both(
+                json!({"type":"commandExecution","command":"/bin/bash -lc 'ls -l'"}),
+                json!({"type":"CommandExecution","command":["/bin/bash","-lc","ls -l"]})
+            ),
+            ["Shell: ls -l"]
+        );
+        assert_eq!(
+            both(
+                json!({"type":"fileChange","changes":[{"path":"/b"},{"path":"/a"}]}),
+                json!({"type":"FileChange","changes":{"/a":{},"/b":{}}})
+            ),
+            ["Edit: /a", "Edit: /b"]
+        );
+        assert_eq!(
+            calls(&json!({"type":"mcpToolCall","server":"db","tool":"get","arguments":{}})).len(),
+            1
+        );
+        assert_eq!(calls(&json!({"type":"reasoning"})), [String::new(); 0]);
+    }
+
+    #[test]
+    fn a_transcript_gives_each_entry_once_without_what_n8s_added() {
+        let item = |at: &str, item: Value| {
+            json!({"timestamp":at,"type":"event_msg","payload":{"type":"item_completed","item":item}}).to_string()
+        };
+        let t = [
+            json!({"type":"session_meta","payload":{"id":"x"}}).to_string(),
+            item(
+                "2026-12-27T10:00:00Z",
+                json!({"type":"UserMessage","content":[{"type":"text","text":" go \n"},{"type":"text","text":"note"}]}),
+            ),
+            json!({"type":"response_item","payload":{"type":"message","content":[{"text":"\"item_completed\""}]}})
+                .to_string(),
+            item(
+                "2026-12-27T10:00:01Z",
+                json!({"type":"CommandExecution","command":["bash","-lc","ls"]}),
+            ),
+            item(
+                "2026-12-27T10:00:02Z",
+                json!({"type":"AgentMessage","content":[{"text":"do"},{"text":"ne"}]}),
+            ),
+            item("2026-12-27T10:00:03Z", json!({"type":"AgentMessage","content":[]})),
+            "{\"item_completed\"".into(),
+        ]
+        .join("\n");
+        let at = |s: &str| Some(Timestamp::at(&format!("2026-12-27T10:00:0{s}Z")));
+        assert_eq!(
+            timed(&t),
+            [
+                (at("0"), Entry::User("go".into())),
+                (at("1"), Entry::Tool("Shell: ls".into())),
+                (at("2"), Entry::Assistant("done".into())),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_transcript_is_found_by_the_day_in_its_id() {
+        // Made 2026-12-26T23:30:00Z: the 27th in Rome, the 26th in New York.
+        let ms = Timestamp::at("2026-12-26T23:30:00Z").seconds() * 1000;
+        let hex = format!("{ms:012x}");
+        let id: SessionId = format!("{}-{}-7253-af1e-ad9406aad7a9", &hex[..8], &hex[8..])
+            .parse()
+            .unwrap();
+        assert!(is_its_own(&id));
+        for day in ["2026/12/25", "2026/12/26", "2026/12/27"] {
+            let home = tempfile::tempdir().unwrap();
+            assert_eq!(transcript_in(home.path(), &id), None);
+            let folder = home.path().join("sessions").join(day);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("rollout-2026-12-27T00-30-00-other.jsonl"), "").unwrap();
+            assert_eq!(transcript_in(home.path(), &id), None);
+            let file = folder.join(format!("rollout-2026-12-27T00-30-00-{id}.jsonl"));
+            std::fs::write(&file, "").unwrap();
+            assert_eq!(transcript_in(home.path(), &id), Some(file));
+        }
+        let mine: SessionId = "5cbb1dc4-7a21-4a5e-9d8f-1b1df9d2a5c4".parse().unwrap();
+        assert!(!is_its_own(&mine), "a random id is not codex's");
+    }
+}

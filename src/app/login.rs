@@ -199,3 +199,21 @@ fn popup(ctx: &Ctx, harness: Harness, provider: Option<&str>, flags: &[&str]) ->
     argv.extend(flags.iter().map(|f| f.to_string()));
     ctx.tmux.popup(&argv, &ctx.pane_env(), &ctx.store.root)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_may_name_its_harness_its_provider_or_both() {
+        for (text, want) in [
+            ("", (None, None, false)),
+            ("xai", (None, Some("xai"), false)),
+            ("codex", (Some(Harness::Codex), None, false)),
+            ("codex --api-key", (Some(Harness::Codex), None, true)),
+            ("--api-key pi xai", (Some(Harness::Pi), Some("xai"), true)),
+        ] {
+            assert_eq!(named(text), want, "{text}");
+        }
+    }
+}

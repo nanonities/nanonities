@@ -395,6 +395,25 @@ mod tests {
     }
 
     #[test]
+    fn the_id_a_harness_gives_takes_the_place_of_the_first_one() {
+        let (_d, store) = store();
+        let n = store.create(None, "t", "t").unwrap();
+        let own: SessionId = "5cbb1dc4-7a21-4a5e-9d8f-1b1df9d2a5c4".parse().unwrap();
+        let n = store.start(n.id, Session::on(Harness::Codex, own)).unwrap();
+        let first = n.session().unwrap().clone();
+        let new: SessionId = "01a2b981-98b8-7253-af1e-ad9406aad7a9".parse().unwrap();
+        store.renamed_session(n.id, new.clone()).unwrap();
+        let n = store.get(n.id).unwrap();
+        assert_eq!(n.session().unwrap().id, new);
+        assert_ne!(first.id, new);
+        assert_eq!((n.state(), n.harness()), (State::Open, Some(Harness::Codex)));
+        store.close(n.id).unwrap();
+        store.renamed_session(n.id, first.id.clone()).unwrap();
+        let n = store.get(n.id).unwrap();
+        assert_eq!((n.state(), &n.session().unwrap().id), (State::Closed, &first.id));
+    }
+
+    #[test]
     fn the_last_opening_is_kept_and_an_older_chat_counts_from_its_last_line() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
