@@ -1,4 +1,4 @@
-//! The numbers on the status bar and at the foot of the sidebar: the shown
+//! The numbers on the status bar and the sidebar's small graph: the shown
 //! nitty's, and the global ones over every nitty.
 //!
 //! The bar is tmux's pane border (`pane-border-status bottom`). The shown

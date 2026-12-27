@@ -1,4 +1,4 @@
-//! Draws the state: the two sections or what a search found, the input and the foot.
+//! Draws the state: the two sections or what a search found, and the input.
 
 use super::tree::{Entry, Stop};
 use super::{App, Kind, Spot, What};
@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Paragraph, Wrap};
+use ratatui::widgets::{Paragraph, Sparkline, Wrap};
 
 /// How many lines the chats waiting for a lock may take. A starting value.
 const LOCK_LINES: usize = 3;
@@ -31,11 +31,6 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
             .len()
             .min(area.height as usize / 2) as u16
     });
-    let foot_height = if app.foot.is_some() && app.input.is_none() {
-        3
-    } else {
-        0
-    };
     // Only what is typed here has its keys here; the rest is on the key bar
     // (`tmux.conf`).
     let help = if app.searching() {
@@ -50,7 +45,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     } else {
         Vec::new()
     };
-    let [head, list, input, locks, status, oversize, foot, keys] = Layout::vertical([
+    let [head, list, input, locks, status, oversize, keys] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(input_height),
@@ -61,31 +56,9 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         } else {
             0
         }),
-        Constraint::Length(foot_height),
         Constraint::Length(help.len() as u16),
     ])
     .areas(area);
-    app.foot_at = foot;
-    if let Some(ft) = app.foot.as_ref().filter(|_| foot_height > 0) {
-        let [gap, text, spark] =
-            Layout::vertical([Constraint::Length(1), Constraint::Length(1), Constraint::Length(1)]).areas(foot);
-        let _ = gap;
-        let avg = format!(
-            "per chat: {:.1} turns · peak {}",
-            ft.turns,
-            crate::harness::usage::tokens(ft.peak)
-        );
-        f.render_widget(Paragraph::new(avg).dark_gray(), text);
-        let days = ft
-            .per_day
-            .iter()
-            .rev()
-            .take(spark.width as usize)
-            .rev()
-            .copied()
-            .collect::<Vec<u64>>();
-        f.render_widget(ratatui::widgets::Sparkline::default().data(&days).dark_gray(), spark);
-    }
     let bar = if app.focused {
         Style::default().bold().reversed()
     } else {
@@ -107,6 +80,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         count,
     );
     app.button = Rect::default();
+    app.graph = Rect::default();
     if let Some(m) = &mut app.menu {
         m.draw(f, list);
     } else if app.searching() {
@@ -182,6 +156,8 @@ fn oversize_lines(files: &[Oversize], width: usize) -> Vec<Line<'static>> {
 const HEADINGS: [&str; 2] = [" RECENT CHATS", " CLOSED CHATS"];
 /// The button at the right end of the first heading: a switch for the map.
 const SWITCH: [&str; 2] = ["map ○─ ", "map ─● "];
+/// The fewest days the graph beside it is drawn for.
+const MIN_DAYS: usize = 3;
 
 /// One line of the list.
 #[derive(Clone, Copy)]
@@ -275,7 +251,31 @@ fn draw_rows(f: &mut Frame, app: &mut App, rows: &[Item], area: Rect) {
             Style::default().dark_gray()
         };
         f.render_widget(Paragraph::new(text.style(style)), app.button);
+        draw_graph(f, app, area);
     }
+}
+
+/// The cache reads per day, between the first heading and the map's button: as
+/// many of the last days as fit, or nothing where too few do.
+fn draw_graph(f: &mut Frame, app: &mut App, area: Rect) {
+    let from = area.x + HEADINGS[0].len() as u16 + 1;
+    let room = app.button.x.saturating_sub(from + 1);
+    let days = app.per_day.len().min(room.into());
+    if days < MIN_DAYS {
+        return;
+    }
+    app.graph = Rect {
+        x: app.button.x - 1 - days as u16,
+        width: days as u16,
+        ..app.button
+    };
+    let last = &app.per_day[app.per_day.len() - days..];
+    let style = if app.stats {
+        Style::default().cyan()
+    } else {
+        Style::default().dark_gray()
+    };
+    f.render_widget(Sparkline::default().data(last).style(style), app.graph);
 }
 
 /// Whether a stop has a second line. Among branches only what asks, or has

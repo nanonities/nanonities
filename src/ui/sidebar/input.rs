@@ -253,7 +253,7 @@ impl App {
         self.step(rows, by)
     }
 
-    /// A click anywhere: the map's button, the foot, else a row.
+    /// A click anywhere: the map's button, the graph, else a row.
     pub(super) fn click_at(&mut self, x: u16, y: u16, rows: &[Item]) -> Action {
         if let Some(m) = self.menu.take()
             && let Some(p) = m.click(x, y)
@@ -266,7 +266,7 @@ impl App {
         }
         if self.button.contains((x, y).into()) {
             Action::Map
-        } else if self.foot_at.contains((x, y).into()) {
+        } else if self.graph.contains((x, y).into()) {
             Action::Stats
         } else {
             self.click(y, rows)
