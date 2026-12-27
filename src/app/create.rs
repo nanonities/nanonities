@@ -50,8 +50,26 @@ pub fn continue_from(store: &Store, id: NittyId, title: Option<&str>) -> Result<
     let title = title
         .map(str::to_string)
         .unwrap_or_else(|| format!("{} (continued)", n.title));
-    let seed = format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.title);
-    create_from(store, Some(n.id), &title, &seed, Some(n.id))
+    create_from(store, Some(n.id), &title, &continued(&n, &ret), Some(n.id))
+}
+
+fn continued(n: &Nitty, ret: &str) -> String {
+    format!("Continues nitty {} \"{}\". Its return:\n\n{ret}", n.id, n.title)
+}
+
+/// The same with a line of the user, which the new chat answers; it has the
+/// kind of the one before.
+pub(crate) fn continue_with(store: &Store, id: NittyId, line: &str) -> Result<Nitty> {
+    let n = store.get(id)?;
+    let ret = n.read_return()?.with_context(|| format!("nitty {id} has no return"))?;
+    let seed = format!(
+        "{}\n\n{}\n\n{}",
+        continued(&n, ret.trim_end()),
+        crate::domain::prompt::LINE,
+        line.trim()
+    );
+    let title = format!("{} (continued)", n.title);
+    create_kind(store, Some(n.id), &title, &seed, Some(n.id), n.kind.clone())
 }
 
 /// The first user message of a nitty's session: a fixed header, then the

@@ -22,6 +22,10 @@ const WHEEL: isize = 3;
 pub(super) enum Action {
     None,
     Send(String),
+    /// The same after the hint about a cold cache.
+    Anyway(String),
+    /// Goes on with this chat in a new one, which gets the line.
+    Continue(NittyId, String),
     /// For the chats' drivers.
     Tell(Vec<(NittyId, Request)>),
     /// These kinds of command are approved for good, and this ask with them.
@@ -330,7 +334,13 @@ impl Home {
                         self.status = "the line before this one is still on its way".into();
                         return Action::None;
                     }
-                    return Action::Send(self.editor.take());
+                    let again = self.cold_here().is_some();
+                    let text = self.editor.take();
+                    return if again {
+                        Action::Anyway(text)
+                    } else {
+                        Action::Send(text)
+                    };
                 }
             }
         }

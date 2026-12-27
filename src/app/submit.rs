@@ -1,22 +1,26 @@
 //! What a line of the prompt does: it goes to a chat, opens one, or closes one.
 
+use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::headless::{CONFIRM, PATIENCE, drives, running, send, stop, takes, wait};
 use crate::app::home_pane::{self, HOME, Report, home, in_main, show};
 use crate::app::login;
+use crate::app::returns;
 use crate::app::run::{self, closed};
 use crate::app::shift;
 use crate::app::target::Target;
 use crate::app::tmux::Pane;
 use crate::domain::classify::Verdict;
+use crate::domain::clock;
 use crate::domain::config::Layer;
 use crate::domain::entry::Entry;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::domain::slash::{self, Own};
-use crate::harness::drive::driven;
+use crate::harness::drive::{Live, driven};
 use crate::harness::driver;
 use crate::harness::thread;
+use crate::harness::usage;
 use crate::store::Store;
 use crate::store::flow::Flows;
 use anyhow::{Context, Result, bail};
@@ -96,6 +100,9 @@ pub enum Sent {
     /// A new prompt with several subjects: it waits a second, then opens a
     /// chat for each.
     Split,
+    /// Not sent: this chat's cache is cold, and it would send so many tokens
+    /// again. Continuing is suggested first.
+    Cold(NittyId, u64),
     /// It opened this chat.
     New(NittyId),
     /// The chat's harness has its own screen, with the line typed in it.
@@ -118,8 +125,9 @@ pub fn popup(ctx: &Ctx, t: Target, text: &str) -> Result<bool> {
 }
 
 /// A line of the user, for a chat or for a new one. It is judged here,
-/// before any harness has it.
-pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
+/// before any harness has it. `anyway`: also to a large chat whose cache is
+/// cold.
+pub fn submit(ctx: &Ctx, t: Target, text: &str, anyway: bool) -> Result<Sent> {
     if popup(ctx, t, text)? {
         return Ok(Sent::Popup);
     }
@@ -151,7 +159,16 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
             .iter()
             .filter_map(|e| if let Entry::User(t) = e { Some(t.clone()) } else { None })
             .collect();
-        match shift::judge(ctx, id, &lines, &shift::last_reply(&entries, text), text)? {
+        let verdict = shift::judge(ctx, id, &lines, &shift::last_reply(&entries, text), text)?;
+        // A new subject leaves the chat by itself; a handoff would be written
+        // by the cold session.
+        if !anyway
+            && matches!(verdict, Verdict::Same | Verdict::Budget)
+            && let Some(tokens) = cold(ctx, &n)?
+        {
+            return Ok(Sent::Cold(id, tokens));
+        }
+        match verdict {
             Verdict::Same => {}
             Verdict::Shift => {
                 shift::offer(&ctx.store, id, text)?;
@@ -169,6 +186,36 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str) -> Result<Sent> {
     }
     send(ctx, id, text)?;
     Ok(Sent::Here)
+}
+
+/// The tokens a line would send again, when that is worth a hint.
+fn cold(ctx: &Ctx, n: &Nitty) -> Result<Option<u64>> {
+    if in_turn(ctx, n)? {
+        return Ok(None);
+    }
+    let from = ctx.launch_settings()?.budget_cold;
+    Ok(usage::of(&ctx.store.root, n).and_then(|u| u.resent(clock::seconds(), from)))
+}
+
+fn in_turn(ctx: &Ctx, n: &Nitty) -> Result<bool> {
+    Ok(run::busy(ctx, n)? || (driven(n) && Live::load(n).busy))
+}
+
+/// Continues chat `id` in a new one that answers `text`: an open one closes
+/// first, which writes its return without a model.
+pub fn continue_with(ctx: &Ctx, id: NittyId, text: &str) -> Result<Sent> {
+    let n = ctx.store.get(id)?;
+    if in_turn(ctx, &n)? {
+        bail!("{id} is in the middle of a turn");
+    }
+    match n.state() {
+        State::Open => run::end(ctx, id)?,
+        _ => returns::write(&ctx.store.root, &n)?,
+    }
+    let child = create::continue_with(&ctx.store, id, text)?.id;
+    shift::start(ctx, &n, child)?;
+    run::show(ctx, child, true)?;
+    Ok(Sent::New(child))
 }
 
 #[derive(Debug, PartialEq)]

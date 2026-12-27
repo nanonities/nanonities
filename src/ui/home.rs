@@ -99,6 +99,9 @@ pub struct Home {
     switching: bool,
     /// A line is being judged and sent.
     sending: bool,
+    /// The chat whose cache is cold, and the tokens a line would send again:
+    /// the line is back in the input, and the next enter sends it anyway.
+    cold: Option<(NittyId, u64)>,
     /// A line was sent since the start.
     wrote: bool,
     ask_rows: Vec<(u16, AskButton)>,
@@ -207,6 +210,12 @@ impl Home {
         self.wrote = false;
     }
 
+    /// The hint about a cold cache, while the line it is for is in the input.
+    fn cold_here(&self) -> Option<(NittyId, u64)> {
+        self.cold
+            .filter(|c| self.destination() == Target::Chat(c.0) && !self.editor.text().trim().is_empty())
+    }
+
     /// The input's target, chosen by the user or by the sidebar, or moved by
     /// a subject cut, which stays in its conversation.
     fn set_target(&mut self, t: Target) {
@@ -214,6 +223,7 @@ impl Home {
         self.status.clear();
         self.report = None;
         self.held_since = None;
+        self.cold = None;
         // Chosen again, it stands for where the last line went.
         self.pin = None;
         self.pin();
@@ -246,6 +256,7 @@ impl Home {
         self.wrote = true;
         self.report = None;
         self.held_since = None;
+        self.cold = None;
         self.status.clear();
         let id = if let Target::Chat(id) = self.destination() {
             Some(id)
@@ -267,6 +278,11 @@ impl Home {
         self.held_since = matches!(sent, Ok(Sent::NewSubject)).then_some(now);
         self.status = match sent {
             Ok(Sent::Here | Sent::New(_) | Sent::NewSubject | Sent::Popup) => String::new(),
+            Ok(Sent::Cold(id, tokens)) => {
+                self.editor.restore(text);
+                self.cold = Some((id, tokens));
+                String::new()
+            }
             Ok(Sent::Split) => "several subjects: each opens a chat; esc keeps one chat".into(),
             Ok(Sent::Budget) => "over budget: a handoff first, then a new chat; esc keeps it here".into(),
             Ok(Sent::Screen(id)) => format!("{id} has its own screen; the line is typed there"),

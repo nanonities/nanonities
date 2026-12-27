@@ -45,14 +45,18 @@ type InFlight = Receiver<(String, Result<Sent>)>;
 
 /// Judging may load the model, and starting takes a moment: not on the
 /// thread that draws.
-pub(super) fn send(store: &Store, t: Target, text: String) -> InFlight {
+fn in_flight(store: &Store, text: String, go: impl FnOnce(&Ctx, &str) -> Result<Sent> + Send + 'static) -> InFlight {
     let (tx, rx) = mpsc::channel();
     let root = store.root.clone();
     std::thread::spawn(move || {
-        let sent = Ctx::new(Store { root }).and_then(|ctx| submit::submit(&ctx, t, &text));
+        let sent = Ctx::new(Store { root }).and_then(|ctx| go(&ctx, &text));
         let _ = tx.send((text, sent));
     });
     rx
+}
+
+pub(super) fn send(store: &Store, t: Target, text: String, anyway: bool) -> InFlight {
+    in_flight(store, text, move |ctx, text| submit::submit(ctx, t, text, anyway))
 }
 
 /// Asking a harness for its login takes a moment: not on the thread that draws.
@@ -245,6 +249,8 @@ impl<'a> Pane<'a> {
             self.in_flight = None;
             self.loaded = None;
             self.home.arrived(&text, sent, Instant::now());
+            // It may be back in the input.
+            let _ = fs::write(&self.draft, self.home.editor.text());
         }
         if let Some(done) = self.switching.as_ref().and_then(|w| w.try_recv().ok()) {
             (self.switching, self.loaded) = (None, None);
@@ -280,7 +286,15 @@ impl<'a> Pane<'a> {
         let ctx = self.ctx;
         match action {
             Action::None => Ok(()),
-            Action::Send(text) => self.send(text),
+            Action::Send(text) => self.send(text, false),
+            Action::Anyway(text) => self.send(text, true),
+            Action::Continue(id, text) => {
+                self.home.sent();
+                self.in_flight = Some(in_flight(&ctx.store, text, move |ctx, text| {
+                    submit::continue_with(ctx, id, text)
+                }));
+                Ok(())
+            }
             Action::Tell(all) => self.home.tell(&all),
             // Approved for good or not, this one was allowed.
             Action::Approve(kinds, id, r) => {
@@ -322,7 +336,7 @@ impl<'a> Pane<'a> {
             }
             Action::Start(text) => {
                 home_pane::show(ctx, Target::New { other: false }, true)?;
-                self.send(text)
+                self.send(text, false)
             }
             Action::New(other) => home_pane::show(ctx, Target::New { other }, true).map(drop),
             // A second esc, pressed to be sure, would interrupt the turn.
@@ -338,11 +352,11 @@ impl<'a> Pane<'a> {
         }
     }
 
-    fn send(&mut self, text: String) -> Result<()> {
+    fn send(&mut self, text: String, anyway: bool) -> Result<()> {
         let store = &self.ctx.store;
         self.home.sent();
         let to = self.home.destination();
-        self.in_flight = Some(send(store, to, text));
+        self.in_flight = Some(send(store, to, text, anyway));
         // The left pane follows; a stay is for the chat shown.
         if let Target::Chat(id) = to {
             store.opened(id)?;

@@ -14,6 +14,7 @@ use crate::domain::activity::Doing;
 use crate::domain::clock::{Timestamp, seconds};
 use crate::domain::entry::Entry;
 use crate::domain::harness::Harness;
+use crate::domain::keys::Verb;
 use crate::domain::limit::{Hit, LimitKind, UsageLimit};
 use crate::domain::nitty::{NittyId, Session};
 use crate::domain::shift::WAIT;
@@ -1434,6 +1435,41 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
     h.arrived("a line", Err(anyhow::anyhow!("no model")), now);
     assert_eq!((h.sending, h.held_since, h.status.as_str()), (false, None, "no model"));
     assert_eq!(h.editor.text(), "a line\ntyped since");
+}
+
+#[test]
+fn a_line_for_a_cold_chat_comes_back_and_goes_on_or_is_sent_anyway() {
+    let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
+    let now = Instant::now();
+    let held = || {
+        let (mut h, d) = home(Live::default());
+        h.sent();
+        h.arrived("a line", Ok(Sent::Cold(NittyId(1), 82_000)), now);
+        assert_eq!(h.editor.text(), "a line", "not lost");
+        assert_eq!(
+            h.status_text(),
+            "cold cache, 82k tokens: alt+c continue in a new chat · ↵ send here"
+        );
+        (h, d)
+    };
+    let (mut h, _d) = held();
+    assert_eq!(h.key(enter, now), Action::Anyway("a line".into()));
+    h.sent();
+    assert_eq!((h.editor.text().as_str(), h.cold), ("", None));
+
+    let (mut h, _d) = held();
+    let go = Action::Continue(NittyId(1), "a line".into());
+    assert_eq!(press(&mut h, 'c', KeyModifiers::ALT), go);
+
+    // Another target, or no line any more: the hint is gone.
+    let (mut h, _d) = held();
+    h.editor.take();
+    assert_eq!(h.status_text(), "");
+    assert_eq!(press(&mut h, 'c', KeyModifiers::ALT), Action::Pass(Verb::Continue, 0));
+    let (mut h, _d) = held();
+    h.set_target(Target::New { other: false });
+    assert_eq!(h.status_text(), "");
+    assert_eq!(h.key(enter, now), Action::Send("a line".into()));
 }
 
 #[test]

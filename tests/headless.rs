@@ -403,7 +403,7 @@ fn chats_run_headless_under_one_input() {
     home_pane::show(ctx, target::Target::Chat(own.id), true).unwrap();
     assert_eq!(main_pane(&env), home);
     assert_eq!(
-        submit::submit(ctx, target::Target::Chat(own.id), "typed there").unwrap(),
+        submit::submit(ctx, target::Target::Chat(own.id), "typed there", false).unwrap(),
         submit::Sent::Screen(own.id)
     );
     assert_ne!(main_pane(&env), home);

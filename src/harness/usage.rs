@@ -14,7 +14,7 @@ use crate::harness::thread::claude_transcript;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 pub const WINDOW: u64 = 200_000;
 pub const WINDOW_1M: u64 = 1_000_000;
@@ -52,6 +52,11 @@ pub struct Usage {
     /// The times of the first and the last entry.
     pub first: Option<Timestamp>,
     pub last: Option<Timestamp>,
+    /// When the last request was answered: it restarted the cache's timer.
+    /// None where the cache's lifetime is not known, as for pi.
+    pub asked: Option<Timestamp>,
+    /// How long the cache lives, as the last request that wrote to it said.
+    pub lifetime: Option<Duration>,
     /// The largest context of any request.
     pub peak: u64,
     /// The context of each request, in order: the session's curve.
@@ -61,7 +66,35 @@ pub struct Usage {
     pub hours: BTreeMap<u64, Sent>,
 }
 
+/// How long claude's cache lives when no request of the transcript tells.
+const LIFETIME: Duration = Duration::from_secs(3600);
+
+/// The lifetime a request wrote to the cache with; None when it wrote nothing.
+fn lifetime(usage: &serde_json::Value) -> Option<Duration> {
+    let wrote = |k: &str| usage["cache_creation"][k].as_u64().is_some_and(|n| n > 0);
+    if wrote("ephemeral_1h_input_tokens") {
+        Some(Duration::from_secs(3600))
+    } else if wrote("ephemeral_5m_input_tokens") {
+        Some(Duration::from_secs(300))
+    } else {
+        None
+    }
+}
+
 impl Usage {
+    /// Whether the prompt cache has probably expired at `now`, in seconds
+    /// since the epoch: the next request sends the whole context again.
+    pub fn cold(&self, now: u64) -> bool {
+        let life = self.lifetime.unwrap_or(LIFETIME).as_secs();
+        self.asked.is_some_and(|t| now >= t.seconds() + life)
+    }
+
+    /// The tokens a line would send again, when the cache is cold and they
+    /// are `from` or more. A `from` of 0 is off.
+    pub fn resent(&self, now: u64, from: u64) -> Option<u64> {
+        (from > 0 && self.held() >= from && self.cold(now)).then(|| self.held())
+    }
+
     pub fn percent(&self) -> Option<u8> {
         (self.window > 0 && self.context > 0).then(|| (self.context * 100 / self.window).min(100) as u8)
     }
@@ -117,6 +150,8 @@ pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
         u.cache_read += n("cache_read_input_tokens");
         u.peak = u.peak.max(u.context);
         u.curve.push(u.context);
+        u.asked = at.or(u.asked);
+        u.lifetime = lifetime(usage).or(u.lifetime);
         if let Some(h) = hour {
             *u.hours.entry(h).or_default() += Sent {
                 cache_read: n("cache_read_input_tokens"),
@@ -266,6 +301,64 @@ mod tests {
         };
         assert_eq!(u.hours, [(hour, sent)].into());
         assert_eq!(claude(&t, Some("opus[1m]")).window, WINDOW_1M);
+    }
+
+    /// A request at `at` that wrote so much to each cache.
+    fn wrote(id: &str, at: &str, hour: u64, five: u64) -> String {
+        serde_json::json!({
+            "type": "assistant", "timestamp": at,
+            "message": { "id": id, "model": "claude-opus-5-5", "usage": {
+                "input_tokens": 2, "cache_read_input_tokens": 60_000,
+                "cache_creation": { "ephemeral_1h_input_tokens": hour, "ephemeral_5m_input_tokens": five } } }
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn the_cache_lives_as_long_as_the_last_write_says() {
+        let life = |lines: &[String]| claude(&lines.join("\n"), None).lifetime.map(|d| d.as_secs());
+        let (hour, five) = (
+            wrote("a", "2026-12-22T10:00:00Z", 9, 0),
+            wrote("b", "2026-12-22T10:01:00Z", 0, 9),
+        );
+        let neither = wrote("c", "2026-12-22T10:02:00Z", 0, 0);
+        assert_eq!(life(std::slice::from_ref(&hour)), Some(3600));
+        assert_eq!(life(&[hour.clone(), five.clone()]), Some(300));
+        assert_eq!(life(&[five.clone(), neither.clone()]), Some(300), "it wrote nothing");
+        assert_eq!(life(std::slice::from_ref(&neither)), None);
+        // A subagent has a cache of its own.
+        let side = five.replacen('{', r#"{"isSidechain":true,"#, 1);
+        assert_eq!(life(&[hour, side]), Some(3600));
+    }
+
+    #[test]
+    fn a_cache_is_cold_once_its_lifetime_has_passed_since_the_last_request() {
+        let line = r#"{"type":"user","timestamp":"2026-12-22T10:30:00Z","message":{"role":"user","content":"more"}}"#;
+        let at = |t: &str| Timestamp::at(t).seconds();
+        for (hour, five, life) in [(9, 0, 3600), (0, 9, 300), (0, 0, 3600)] {
+            let t = [
+                wrote("a", "2026-12-22T09:00:00Z", hour, five),
+                // It only read: that restarts the timer too.
+                wrote("b", "2026-12-22T10:00:00Z", 0, 0),
+                line.to_string(),
+            ];
+            let u = claude(&t.join("\n"), None);
+            let end = at("2026-12-22T10:00:00Z") + life;
+            assert_eq!((u.cold(end - 1), u.cold(end)), (false, true), "{life}");
+        }
+        assert!(!claude(line, None).cold(u64::MAX), "no request yet");
+        assert!(!pi(r#"{"percent":27,"tokens":54000}"#).unwrap().cold(u64::MAX));
+    }
+
+    #[test]
+    fn only_a_large_cold_context_is_worth_a_hint() {
+        let u = claude(&wrote("a", "2026-12-22T10:00:00Z", 9, 0), None);
+        let end = Timestamp::at("2026-12-22T11:00:00Z").seconds();
+        assert_eq!(u.held(), 60_002);
+        assert_eq!(u.resent(end, 60_002), Some(60_002));
+        assert_eq!(u.resent(end, 60_003), None, "too small");
+        assert_eq!(u.resent(end - 1, 50_000), None, "warm");
+        assert_eq!(u.resent(end, 0), None, "off");
     }
 
     #[test]

@@ -51,6 +51,9 @@ pub struct Item {
     pub usage: Option<u8>,
     /// The tokens of context it holds, for the color of `usage`.
     pub held: u64,
+    /// Its prompt cache has probably expired. [`Item::cools`] says whether to
+    /// show it.
+    pub cold: bool,
     /// The numbers for the status bar and the sidebar's foot.
     pub stats: crate::app::rows::Row,
     /// The topic its top-level nitty is in: its id and title.
@@ -112,6 +115,12 @@ impl Item {
     /// user has to move.
     pub(crate) fn works(&self) -> bool {
         self.state == State::Open && self.run == Run::Running && !self.waiting
+    }
+
+    /// Whether its row says that its cache is cold: not in the middle of a
+    /// turn, whose next request is on its way.
+    pub(crate) fn cools(&self) -> bool {
+        self.cold && !self.asks && !(self.works() && self.jobs.is_empty())
     }
 
     /// The line under the title in `room` columns, live while the chat works.
@@ -232,6 +241,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
             .of(top)
             .map(|c| (c.id.clone(), crate::store::topics::Topics::title(c, &all)))
     };
+    let now = crate::domain::clock::seconds();
     Ok(all
         .iter()
         .map(|n| {
@@ -301,6 +311,7 @@ pub fn gather(ctx: &Ctx) -> Result<Vec<Item>> {
                 shown: pane.is_some_and(|p| Some(&p.id) == main.as_ref()) || target == Some(n.id),
                 usage: usage.as_ref().and_then(|u| u.percent()),
                 held: usage.as_ref().map_or(0, |u| u.held()),
+                cold: usage.as_ref().is_some_and(|u| u.cold(now)),
                 stats: crate::app::rows::Row {
                     live: run == Run::Running,
                     open: n.state() == State::Open,
@@ -360,11 +371,29 @@ pub(crate) mod tests {
             shown: false,
             usage: None,
             held: 0,
+            cold: false,
             stats: crate::app::rows::Row::default(),
             topic: None,
             flow: id,
             kept: None,
         }
+    }
+
+    #[test]
+    fn a_running_turn_never_says_its_cache_is_cold() {
+        let mut i = item(NittyId(1), None, 1, State::Open, 0);
+        i.cold = true;
+        assert!(!i.cools(), "its turn runs");
+        i.waiting = true;
+        assert!(i.cools());
+        i.asks = true;
+        assert!(!i.cools(), "it asks in the middle of a turn");
+        (i.asks, i.run) = (false, Run::Ended);
+        assert!(i.cools());
+        i.state = State::Closed;
+        assert!(i.cools());
+        i.cold = false;
+        assert!(!i.cools());
     }
 
     #[test]

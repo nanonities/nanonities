@@ -155,6 +155,10 @@ impl Home {
                 self.set_target(Target::New { other });
                 return Action::New(other);
             }
+            // The line goes with it.
+            Verb::Continue if let Some((id, _)) = self.cold_here() => {
+                return Action::Continue(id, self.editor.take());
+            }
             Verb::Close => match self.closes() {
                 Some(id) => return Action::Close(id),
                 None => self.status = "no chat to close here".into(),
@@ -213,6 +217,8 @@ impl Home {
                 .then(|| t(Verb::Yes, &format!("switch to {}", offer.to)));
             let no = [t(Verb::No, "no"), t(Verb::Never, "never ask")];
             yes.into_iter().chain(no).collect()
+        } else if self.cold_here().is_some() {
+            vec![t(Verb::Continue, "continue in a new chat"), Some("↵ send here".into())]
         } else if self.busy() {
             vec![esc("interrupt"), t(Verb::New, "new chat")]
         } else {
