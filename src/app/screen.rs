@@ -24,6 +24,8 @@ pub(crate) fn input_empty(harness: Harness, screen: &str) -> bool {
     }
     let mut text = lines[top + 1].iter().filter(|c| !c.c.is_whitespace());
     match harness {
+        // Not known how its box looks when it is empty.
+        Harness::Codex => false,
         Harness::Pi => text.next().is_none(),
         Harness::Claude => {
             if text.next().is_none_or(|c| c.c != '❯') {

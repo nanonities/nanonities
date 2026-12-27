@@ -10,6 +10,7 @@ use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
 use crate::domain::nitty::SessionId;
 use crate::domain::turn::turns;
+use crate::harness::codex;
 use crate::store::embedding;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -19,7 +20,7 @@ use std::time::SystemTime;
 /// An entry and its time, when the harness wrote one that can be read.
 pub type Timed = (Option<Timestamp>, Entry);
 
-/// The time of a transcript's line. claude and pi name it the same.
+/// The time of a transcript's line. All harnesses name it the same.
 pub(super) fn time(line: &serde_json::Value) -> Option<Timestamp> {
     line["timestamp"].as_str()?.parse().ok()
 }
@@ -177,6 +178,7 @@ pub fn path_of(root: &Path, n: &Nitty) -> Option<PathBuf> {
     match session.harness {
         Harness::Claude => crate::harness::thread::claude_transcript(&root, &session.id),
         Harness::Pi => pi_transcript(&root, &session.id),
+        Harness::Codex => codex::transcript(&session.id),
     }
 }
 
@@ -229,10 +231,10 @@ pub fn warm(n: &Nitty, transcript: &str) {
 
 /// The entries of a nitty's transcript, each with its time.
 pub fn timed(n: &Nitty, transcript: &str) -> Vec<Timed> {
-    if n.harness() == Some(Harness::Pi) {
-        pi_timed(transcript)
-    } else {
-        claude_timed(transcript)
+    match n.harness() {
+        Some(Harness::Pi) => pi_timed(transcript),
+        Some(Harness::Codex) => codex::timed(transcript),
+        Some(Harness::Claude) | None => claude_timed(transcript),
     }
 }
 

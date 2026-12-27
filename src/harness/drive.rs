@@ -59,6 +59,7 @@ pub fn driver(h: Harness) -> Option<Box<dyn Driver>> {
     match h {
         Harness::Claude => Some(Box::new(crate::harness::drive_claude::Claude::default())),
         Harness::Pi => Some(Box::new(crate::harness::drive_pi::Pi::default())),
+        Harness::Codex => Some(Box::new(crate::harness::drive_codex::Codex::default())),
     }
 }
 

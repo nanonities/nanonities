@@ -76,6 +76,7 @@ impl Login {
             (Harness::Claude, _) => &["auth", "status"],
             (Harness::Pi, Some(p)) => &["auth", "check", "--provider", p, "--json"],
             (Harness::Pi, None) => &["--list-models"],
+            (Harness::Codex, _) => &["login", "status"],
         };
         let out = self.says(args, dir)?;
         let json = || {
@@ -88,6 +89,8 @@ impl Login {
             (Harness::Pi, Some(_)) => json()?["status"] == "ready",
             // A table of the models it can use, or a sentence.
             (Harness::Pi, None) => out.trim_start().starts_with("provider"),
+            // Its warnings may come before.
+            (Harness::Codex, _) => out.lines().any(|l| l.trim_start().starts_with("Logged in")),
         })
     }
 
@@ -102,10 +105,21 @@ impl Login {
     /// Its own login, or its logout, for the terminal it is run in.
     pub fn command(&self, out: bool) -> Command {
         let mut c = Command::new(&self.program);
-        c.args(["auth", if out { "logout" } else { "login" }])
-            .args(&self.provider);
-        if self.api_key && !out && self.harness == Harness::Pi {
-            c.arg(API_KEY);
+        let what = if out { "logout" } else { "login" };
+        let key = self.api_key && !out;
+        match self.harness {
+            Harness::Pi | Harness::Claude => {
+                c.args(["auth", what]).args(&self.provider);
+                if key && self.harness == Harness::Pi {
+                    c.arg(API_KEY);
+                }
+            }
+            Harness::Codex => {
+                c.arg(what);
+                if key {
+                    c.arg("--with-api-key");
+                }
+            }
         }
         c
     }

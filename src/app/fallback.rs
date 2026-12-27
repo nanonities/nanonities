@@ -23,6 +23,7 @@ use crate::domain::harness::Harness;
 use crate::domain::limit::{Hit, UsageLimit};
 use crate::domain::nitty::{Nitty, NittyId, State};
 use crate::domain::prompt::{STOPPED, prompt_of};
+use crate::harness::codex;
 use crate::harness::drive::Live;
 use crate::harness::thread;
 use crate::store::flow::from;
@@ -306,7 +307,7 @@ fn edited(transcript: &str, root: &Path) -> Vec<PathBuf> {
         };
         let item = &v["payload"]["item"];
         if item["type"] == "FileChange" {
-            for p in thread::changed(item).map(|p| root.join(p)) {
+            for p in codex::changed(item).into_iter().map(|p| root.join(p)) {
                 if !out.contains(&p) {
                     out.push(p);
                 }

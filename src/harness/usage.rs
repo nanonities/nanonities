@@ -10,7 +10,7 @@ use crate::domain::clock;
 use crate::domain::clock::Timestamp;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
-use crate::harness::thread::claude_transcript;
+use crate::harness::thread::path_of;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -169,6 +169,49 @@ pub fn claude(transcript: &str, llm: Option<&str>) -> Usage {
     u
 }
 
+/// Reads a codex transcript. It writes a `token_usage_record` for each
+/// request, whose input includes what the cache gave.
+pub fn codex(transcript: &str) -> Usage {
+    let mut u = Usage::default();
+    let mut seen = std::collections::HashSet::new();
+    for line in transcript.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let at = crate::harness::thread::time(&v);
+        u.first = u.first.or(at);
+        u.last = at.or(u.last);
+        let p = &v["payload"];
+        match (v["type"].as_str(), p["type"].as_str()) {
+            (Some("token_usage_record"), _) => {
+                let id = p["response_id"].as_str().unwrap_or_default();
+                if !id.is_empty() && !seen.insert(id.to_string()) {
+                    continue;
+                }
+                u.context = p["usage"]["input_tokens"].as_u64().unwrap_or(0);
+                u.cache_read += p["usage"]["cached_input_tokens"].as_u64().unwrap_or(0);
+                u.peak = u.peak.max(u.context);
+                u.curve.push(u.context);
+                u.model = p["model"].as_str().map(str::to_string).or(u.model);
+            }
+            (Some("event_msg"), Some("token_count")) => {
+                let info = &p["info"];
+                u.window = info["model_context_window"].as_u64().unwrap_or(u.window);
+                // After a compaction: no request, only what is left.
+                let last = &info["last_token_usage"];
+                if last["input_tokens"] == 0
+                    && let Some(left) = last["total_tokens"].as_u64().filter(|t| *t > 0)
+                {
+                    u.context = left;
+                }
+            }
+            (Some("event_msg"), Some("item_completed")) if p["item"]["type"] == "UserMessage" => u.turns += 1,
+            _ => {}
+        }
+    }
+    u
+}
+
 type Seen = (u64, Option<SystemTime>, Usage);
 static CACHE: Mutex<Option<HashMap<PathBuf, Seen>>> = Mutex::new(None);
 
@@ -224,11 +267,7 @@ pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
     if n.harness() == Some(Harness::Pi) {
         return pi(&std::fs::read_to_string(n.file(crate::harness::usage::USAGE)).ok()?);
     }
-    if n.harness() != Some(Harness::Claude) {
-        return None;
-    }
-    let root = root.canonicalize().ok()?;
-    let path = claude_transcript(&root, &n.session()?.id)?;
+    let path = path_of(root, n)?;
     let meta = std::fs::metadata(&path).ok()?;
     let key = (meta.len(), meta.modified().ok());
     let mut cache = CACHE.lock().ok()?;
@@ -239,7 +278,10 @@ pub fn of(root: &Path, n: &Nitty) -> Option<Usage> {
         return Some(u.clone());
     }
     let text = std::fs::read_to_string(&path).ok()?;
-    let u = claude(&text, n.llm());
+    let u = match n.harness()? {
+        Harness::Codex => codex(&text),
+        _ => claude(&text, n.llm()),
+    };
     cache.insert(path, (key.0, key.1, u.clone()));
     Some(u)
 }
