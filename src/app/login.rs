@@ -90,7 +90,9 @@ impl Login {
             // A table of the models it can use, or a sentence.
             (Harness::Pi, None) => out.trim_start().starts_with("provider"),
             // Its warnings may come before.
-            (Harness::Codex, _) => out.lines().any(|l| l.trim_start().starts_with("Logged in")),
+            (Harness::Codex, _) => out
+                .lines()
+                .any(|l| l.starts_with("Logged in") || l.starts_with("API key configured")),
         })
     }
 
@@ -158,22 +160,35 @@ pub fn wanted(text: &str) -> (Option<&str>, bool) {
     (text.split_whitespace().find(|w| !w.starts_with('-')), key)
 }
 
+/// The same, but the first word may name a harness, whose login it is then:
+/// `/login codex`.
+fn named(text: &str) -> (Option<Harness>, Option<&str>, bool) {
+    let (first, key) = wanted(text);
+    match first.and_then(|w| w.parse().ok()) {
+        Some(h) => {
+            let mut words = text.split_whitespace().filter(|w| !w.starts_with('-'));
+            (Some(h), words.nth(1), key)
+        }
+        None => (None, first, key),
+    }
+}
+
 /// Opens the login of `harness` in a popup. `switch`: a yes to go on there at
 /// a usage limit waits for it (`fallback.rs`).
 pub fn open(ctx: &Ctx, harness: Harness, provider: Option<&str>, switch: bool) -> Result<()> {
     popup(ctx, harness, provider, if switch { &["--switch"] } else { &[] })
 }
 
-/// `/login` and `/logout`, for the harness of the chat the line was for.
-/// `text`: what followed.
+/// `/login` and `/logout`, for the harness `text` names, or for that of the
+/// chat the line was for. `text`: what followed.
 pub fn asked(ctx: &Ctx, t: Target, text: &str, out: bool) -> Result<()> {
     let default = ctx.default_harness()?;
-    let harness = match t {
-        Target::Chat(id) => ctx.store.get(id)?.harness().unwrap_or(default),
-        Target::New { other: true } => default.other(),
-        Target::New { other: false } => default,
+    let (named, provider, key) = named(text);
+    let harness = match (named, t) {
+        (Some(h), _) => h,
+        (None, Target::Chat(id)) => ctx.store.get(id)?.harness().unwrap_or(default),
+        (None, Target::New { on }) => on.unwrap_or(default),
     };
-    let (provider, key) = wanted(text);
     let flags = [out.then_some("--out"), key.then_some(API_KEY)];
     popup(ctx, harness, provider, &flags.into_iter().flatten().collect::<Vec<_>>())
 }

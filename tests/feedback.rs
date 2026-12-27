@@ -126,7 +126,7 @@ fn feedback_is_shown_and_sent_only_after_a_yes() {
     // A chat started now gets the instructions; an agent's draft comes up
     // when its turn ended, once, and again only if it changed.
     let submit::Sent::New(id) =
-        submit::submit(&env.ctx, target::Target::New { other: false }, "First talk", false).unwrap()
+        submit::submit(&env.ctx, target::Target::New { on: None }, "First talk", false).unwrap()
     else {
         panic!("no chat")
     };

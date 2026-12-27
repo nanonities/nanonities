@@ -6,6 +6,7 @@ use super::input::Action;
 use super::known::ChatSnapshot;
 use crate::app::fallback::{Choice, Offer};
 use crate::app::target::Target;
+use crate::domain::harness::Harness;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::shift::WAIT;
@@ -151,9 +152,13 @@ impl Home {
             Verb::Down => return self.step(1),
             Verb::New | Verb::Harness => {
                 // Only a new chat chooses its harness.
-                let other = verb == Verb::Harness && !matches!(self.destination(), Target::New { other: true });
-                self.set_target(Target::New { other });
-                return Action::New(other);
+                let on = match (verb, self.destination()) {
+                    (Verb::Harness, Target::New { on }) => Harness::step(on, self.editor.default_harness),
+                    (Verb::Harness, Target::Chat(_)) => Harness::step(None, self.editor.default_harness),
+                    _ => None,
+                };
+                self.set_target(Target::New { on });
+                return Action::New(on);
             }
             // The line goes with it.
             Verb::Continue if let Some((id, _)) = self.cold_here() => {

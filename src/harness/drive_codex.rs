@@ -146,7 +146,12 @@ fn edits(item: &Value) -> Vec<(PathBuf, Edit)> {
         };
         Some((PathBuf::from(c["path"].as_str()?), edit))
     };
-    item["changes"].as_array().into_iter().flatten().filter_map(of).collect()
+    item["changes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(of)
+        .collect()
 }
 
 /// What one request of codex means for the user: a question, or an answer
@@ -171,7 +176,9 @@ impl Codex {
     }
 
     fn cut(&mut self) -> Vec<String> {
-        let Some(turn) = self.turn.clone() else { return Vec::new() };
+        let Some(turn) = self.turn.clone() else {
+            return Vec::new();
+        };
         let params = json!({ "threadId": self.thread, "turnId": turn });
         vec![self.request("turn/interrupt", params).1]
     }
@@ -273,7 +280,11 @@ impl Codex {
                     self.effort = Some(level);
                     Ok(told)
                 } else {
-                    Err(format!("{} has no effort {level}; it has: {}", self.model, levels.join(", ")))
+                    Err(format!(
+                        "{} has no effort {level}; it has: {}",
+                        self.model,
+                        levels.join(", ")
+                    ))
                 }
             }
             _ => return Vec::new(),
@@ -430,7 +441,10 @@ impl Codex {
                 vec![Event::Text(more.to_string())]
             }
             "error" if p["willRetry"] == true => {
-                vec![Event::Tool(one_line(&format!("trying again: {}", s(&p["error"]["message"]))))]
+                vec![Event::Tool(one_line(&format!(
+                    "trying again: {}",
+                    s(&p["error"]["message"])
+                )))]
             }
             "warning" => vec![Event::Note(one_line(s(&p["message"])))],
             _ => Vec::new(),
@@ -482,13 +496,25 @@ impl Codex {
             .iter()
             .map(|c| {
                 let kind = &c["kind"];
-                let to = kind["move_path"].as_str().map(|m| format!(" -> {m}")).unwrap_or_default();
-                format!("{} {}{to}\n{}", s(&kind["type"]), s(&c["path"]), s(&c["diff"]).trim_end())
+                let to = kind["move_path"]
+                    .as_str()
+                    .map(|m| format!(" -> {m}"))
+                    .unwrap_or_default();
+                format!(
+                    "{} {}{to}\n{}",
+                    s(&kind["type"]),
+                    s(&c["path"]),
+                    s(&c["diff"]).trim_end()
+                )
             })
             .collect();
         if let Some(root) = p["grantRoot"].as_str() {
-            ask.wants.push_str(&format!(", and all in {root} until the session ends"));
-            parts.insert(0, format!("It asks to write anywhere in {root} until the session ends."));
+            ask.wants
+                .push_str(&format!(", and all in {root} until the session ends"));
+            parts.insert(
+                0,
+                format!("It asks to write anywhere in {root} until the session ends."),
+            );
             // More than this turn, which is all that a yes to everything covers.
             ask.personal = true;
         }
@@ -517,7 +543,8 @@ impl Codex {
             "item/tool/requestUserInput" => {
                 let all = p["questions"].as_array().cloned().unwrap_or_default();
                 if all.is_empty() || all.iter().any(|q| q["isSecret"] == true) {
-                    let why = "codex asked for a secret, which n8s does not take: answer on its own screen, alt+shift+r";
+                    let why =
+                        "codex asked for a secret, which n8s does not take: answer on its own screen, alt+shift+r";
                     return Some(Wanted::No(json!({ "answers": {} }), why.into()));
                 }
                 ask.title = "a question".into();
@@ -538,9 +565,13 @@ impl Codex {
             "mcpServer/elicitation/request" => {
                 let server = s(&p["serverName"]);
                 let url = p["mode"] == "url";
-                let fields = p["requestedSchema"]["properties"].as_object().is_some_and(|f| !f.is_empty());
+                let fields = p["requestedSchema"]["properties"]
+                    .as_object()
+                    .is_some_and(|f| !f.is_empty());
                 if !url && fields {
-                    let why = format!("{server} asked for a form, which n8s does not have: use codex's own screen, alt+shift+r");
+                    let why = format!(
+                        "{server} asked for a form, which n8s does not have: use codex's own screen, alt+shift+r"
+                    );
                     return Some(Wanted::No(json!({ "action": "decline" }), why));
                 }
                 ask.title = one_line(&format!("{server}: {}", s(&p["message"])));
@@ -602,7 +633,9 @@ impl Driver for Codex {
     }
 
     fn session(&mut self) -> Option<SessionId> {
-        std::mem::take(&mut self.new).then(|| self.thread.parse().ok()).flatten()
+        std::mem::take(&mut self.new)
+            .then(|| self.thread.parse().ok())
+            .flatten()
     }
 
     fn edits(&mut self) -> Vec<(PathBuf, Edit)> {
@@ -686,7 +719,11 @@ impl Driver for Codex {
         let yes = *answer == Answer::Allow;
         let result = match s(&ask.data["method"]) {
             "item/permissions/requestApproval" => {
-                let given = if yes { ask.data["permissions"].clone() } else { json!({}) };
+                let given = if yes {
+                    ask.data["permissions"].clone()
+                } else {
+                    json!({})
+                };
                 json!({ "permissions": given, "scope": "turn" })
             }
             "item/tool/requestUserInput" => {

@@ -29,6 +29,7 @@ pub use self::run::run;
 use self::tree::{Folds, Stop, What};
 use crate::app::monitor::Reading;
 use crate::app::rows::Item;
+use crate::domain::harness::Harness;
 use crate::domain::keys::Keys;
 use crate::domain::nitty::NittyId;
 use crate::domain::search::{self, Doc, Field, Hit};
@@ -100,7 +101,7 @@ pub enum Kind {
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Place {
     Chat(NittyId),
-    New { other: bool },
+    New { on: Option<Harness> },
 }
 
 /// Where the user was, and the cursor then.

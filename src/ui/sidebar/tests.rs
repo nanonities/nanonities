@@ -1210,8 +1210,8 @@ fn esc_goes_back_to_where_the_user_came_from() {
     app.key(sign(Verb::Pane), &[], Instant::now());
     assert_eq!(app.origin, Some((Place::Chat(NittyId(1)), Some(NittyId(1)))));
     app.focus(false, || None);
-    app.focus(true, || Some(Place::New { other: false }));
-    assert_eq!(app.origin, Some((Place::New { other: false }, Some(NittyId(2)))));
+    app.focus(true, || Some(Place::New { on: None }));
+    assert_eq!(app.origin, Some((Place::New { on: None }, Some(NittyId(2)))));
 }
 
 #[test]

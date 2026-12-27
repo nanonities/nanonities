@@ -195,7 +195,7 @@ pub enum Cmd {
         split: Option<Plan>,
     },
     /// What a nitty's pane runs: the harness command after `--`, then a
-    /// prompt; without an id, the new prompt, on the other harness with
+    /// prompt; without an id, the new prompt, on the next harness with
     /// --other.
     #[command(hide = true)]
     Pane {

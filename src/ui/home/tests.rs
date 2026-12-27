@@ -49,7 +49,7 @@ fn home(live: Live) -> (Home, tempfile::TempDir) {
     let base = Rc::new(turn::turns(&n, Vec::new()));
     let doing = if live.busy { Doing::Running } else { Doing::Waiting };
     let mut h = Home {
-        editor: Editor::new("", Harness::Claude, false),
+        editor: Editor::new("", Harness::Claude, None),
         ..Home::default()
     };
     h.app.follow = true;
@@ -76,7 +76,7 @@ fn home(live: Live) -> (Home, tempfile::TempDir) {
 
 fn screen(h: &mut Home) -> String {
     let mut term = Terminal::new(TestBackend::new(70, 24)).unwrap();
-    term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
+    term.draw(|f| h.draw(f, Harness::Claude)).unwrap();
     let b = term.backend().buffer();
     (0..24)
         .map(|y| {
@@ -552,7 +552,7 @@ fn a_new_chat_names_its_harness_and_a_chat_its_state() {
     });
     let s = screen(&mut h);
     assert!(s.contains("gone (not sent yet: and then)"), "{s}");
-    h.set_target(Target::New { other: false });
+    h.set_target(Target::New { on: None });
     assert!(screen(&mut h).contains("→ new chat · claude"));
     press(&mut h, 'h', KeyModifiers::ALT);
     assert!(screen(&mut h).contains("→ new chat · pi"));
@@ -636,7 +636,7 @@ fn a_sent_line_or_a_chosen_chat_folds_the_others() {
         "another conversation, chosen after a line"
     );
     // A new prompt has no block yet.
-    h.set_target(Target::New { other: false });
+    h.set_target(Target::New { on: None });
     h.sent();
     h.poll(true);
     assert!(h.app.open.is_empty() && screen(&mut h).contains("✓ 3 · prompt 3"));
@@ -670,12 +670,12 @@ fn a_cross_on_the_box_and_on_open_headings_closes() {
 
     // 3 closed: its line, and a new prompt, whose box has no ✕.
     close(&mut h, NittyId(3));
-    h.set_target(Target::New { other: false });
+    h.set_target(Target::New { on: None });
     h.poll(true);
     h.reported(Report::Closed(NittyId(3)), Instant::now());
     h.poll(true);
     let s = screen(&mut h);
-    assert_eq!(h.destination(), Target::New { other: false });
+    assert_eq!(h.destination(), Target::New { on: None });
     assert!(
         s.contains("  3 · prompt 3") && !s.contains("reply 3") && s.contains("3 closed"),
         "{s}"
@@ -869,7 +869,7 @@ fn allow(id: NittyId) -> (NittyId, Request) {
 #[test]
 fn one_queue_for_all_chats_the_oldest_first() {
     let (mut h, _d) = asking_three([bash("one"), bash("two"), bash("three")]);
-    h.set_target(Target::New { other: false });
+    h.set_target(Target::New { on: None });
     h.editor.insert("a draft");
     let s = screen(&mut h);
     assert!(
@@ -905,7 +905,7 @@ fn one_queue_for_all_chats_the_oldest_first() {
     assert!(screen(&mut h).contains("! 1 wants") && !screen(&mut h).contains("alt+l"));
     assert_eq!(
         (h.destination(), h.editor.text()),
-        (Target::New { other: false }, "a draft".into()),
+        (Target::New { on: None }, "a draft".into()),
         "neither moves"
     );
     assert_eq!(key(&mut h, 'y', t + SEEN * 2), Action::Tell(vec![allow(NittyId(1))]));
@@ -1111,7 +1111,7 @@ fn alt_arrows_walk_the_chats_and_plain_ones_scroll() {
     assert_eq!(arrow(&mut h, KeyCode::Down, both), Action::Step(NittyId(2)));
     assert_eq!(arrow(&mut h, KeyCode::Down, KeyModifiers::NONE), Action::None);
     assert_eq!(h.destination(), Target::Chat(NittyId(2)));
-    h.set_target(Target::New { other: false });
+    h.set_target(Target::New { on: None });
     assert_eq!(
         arrow(&mut h, KeyCode::Up, both),
         Action::Step(NittyId(3)),
@@ -1164,7 +1164,7 @@ fn opening_moves_a_chat_to_the_bottom_and_stepping_does_not() {
         (vec![NittyId(3), NittyId(1), NittyId(2)], Target::Chat(NittyId(3)))
     );
     // Writing a new prompt moves nothing.
-    h.set_target(Target::New { other: false });
+    h.set_target(Target::New { on: None });
     h.sent();
     assert_eq!(order(&h), [NittyId(3), NittyId(1), NittyId(2)]);
 }
@@ -1197,7 +1197,7 @@ fn a_start_empties_the_right_side_but_for_what_is_asked_and_typed() {
     );
     assert_eq!(
         (h.destination(), h.editor.text().as_str()),
-        (Target::New { other: false }, "half a line")
+        (Target::New { on: None }, "half a line")
     );
     // Esc has no chat to go back to.
     assert_eq!(
@@ -1235,7 +1235,7 @@ fn the_map_is_a_band_above_the_timeline() {
     );
     let tall = |h: &mut Home| -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(70, 40)).unwrap();
-        term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
+        term.draw(|f| h.draw(f, Harness::Claude)).unwrap();
         let b = term.backend().buffer();
         (0..40)
             .map(|y| {
@@ -1312,7 +1312,7 @@ fn the_statistics_take_the_maps_band() {
     }];
     let lines = |h: &mut Home, height: u16| -> Vec<String> {
         let mut term = Terminal::new(TestBackend::new(70, height)).unwrap();
-        term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
+        term.draw(|f| h.draw(f, Harness::Claude)).unwrap();
         let b = term.backend().buffer();
         (0..height)
             .map(|y| (0..70).map(|x| b[(x, y)].symbol()).collect())
@@ -1357,7 +1357,7 @@ fn the_statistics_take_the_maps_band() {
 #[test]
 fn a_first_start_offers_no_last_conversation() {
     let mut h = Home {
-        editor: Editor::new("", Harness::Claude, false),
+        editor: Editor::new("", Harness::Claude, None),
         ..Home::default()
     };
     h.app.accordion = true;
@@ -1467,7 +1467,7 @@ fn a_line_for_a_cold_chat_comes_back_and_goes_on_or_is_sent_anyway() {
     assert_eq!(h.status_text(), "");
     assert_eq!(press(&mut h, 'c', KeyModifiers::ALT), Action::Pass(Verb::Continue, 0));
     let (mut h, _d) = held();
-    h.set_target(Target::New { other: false });
+    h.set_target(Target::New { on: None });
     assert_eq!(h.status_text(), "");
     assert_eq!(h.key(enter, now), Action::Send("a line".into()));
 }
@@ -1639,14 +1639,16 @@ fn what_a_chat_asks_comes_before_the_switch() {
 fn a_new_chat_says_that_it_starts_on_the_fallback() {
     let (mut h, _d) = home(Live::default());
     h.switched = Some(seconds() + 3600);
-    h.set_target(Target::New { other: false });
-    let title = h.title((Harness::Pi, Harness::Claude));
+    h.set_target(Target::New { on: None });
+    let title = h.title(Harness::Pi);
     assert!(
         title.starts_with(" → new chat · pi · on the fallback until "),
         "{title}"
     );
-    h.set_target(Target::New { other: true });
-    assert_eq!(h.title((Harness::Pi, Harness::Claude)), " → new chat · claude ");
+    h.set_target(Target::New {
+        on: Some(Harness::Claude),
+    });
+    assert_eq!(h.title(Harness::Pi), " → new chat · claude ");
 }
 
 #[test]
@@ -1657,7 +1659,7 @@ fn the_cursor_is_the_terminals_and_adds_no_column() {
         h.key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE), Instant::now());
     }
     let mut term = Terminal::new(TestBackend::new(70, 24)).unwrap();
-    term.draw(|f| h.draw(f, (Harness::Claude, Harness::Pi))).unwrap();
+    term.draw(|f| h.draw(f, Harness::Claude)).unwrap();
     let at = term.get_cursor_position().unwrap();
     let b = term.backend().buffer();
     let row: String = (0..70).map(|x| b[(x, at.y)].symbol()).collect();
@@ -1777,7 +1779,7 @@ fn the_commands_of_n8s_act_and_are_not_sent() {
         run(&mut h, "/clear look at lexers"),
         Action::Start("look at lexers".into())
     );
-    assert_eq!(h.destination(), Target::New { other: false });
+    assert_eq!(h.destination(), Target::New { on: None });
     h.set_target(Target::Chat(NittyId(1)));
     assert_eq!(run(&mut h, "/close"), Action::Close(NittyId(1)));
 }

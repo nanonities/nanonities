@@ -18,7 +18,9 @@ use crate::domain::clock;
 use crate::domain::clock::Timestamp;
 use crate::domain::kind::{Kind, file};
 use crate::domain::nitty::NittyId;
-use crate::domain::nitty::{BORN, DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, SessionId, WROTE};
+use crate::domain::nitty::{
+    BORN, DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, SessionId, WROTE,
+};
 use crate::store::error::OnFile;
 pub use crate::store::error::{Error, Result};
 use std::fs;
@@ -273,7 +275,7 @@ pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
 
 const PROJECT_CONFIG: &str = "\
 # Project layer: overrides the global layer, key by key; a nitty overrides it.
-# harness = \"pi\"                 # pi | claude
+# harness = \"pi\"                 # pi | claude | codex
 # llm = \"anthropic/claude-sonnet-5-6\"
 # focus_key = \"M-s\"            # moves between the sidebar and the session
 # [keys]                        # n8s's own keys, as tmux names them; empty: none

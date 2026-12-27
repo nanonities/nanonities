@@ -102,11 +102,10 @@ fn progress(word: &str, note: &str, frame: usize) -> Line<'static> {
 impl Home {
     /// `→ title · claude 12% · running, esc interrupts`. No id: a conversation
     /// is shown under its end's, where the line goes.
-    pub(super) fn title(&self, harnesses: (Harness, Harness)) -> String {
-        let (default, second) = harnesses;
+    pub(super) fn title(&self, default: Harness) -> String {
         let k = match self.destination() {
-            Target::New { other: true } => return format!(" → new chat · {second} "),
-            Target::New { other: false } => {
+            Target::New { on: Some(h) } => return format!(" → new chat · {h} "),
+            Target::New { on: None } => {
                 let until = self.switched.map(|t| local(t, seconds()));
                 let until = until.map(|t| format!(" · on the fallback until {t}"));
                 return format!(" → new chat · {default}{} ", until.unwrap_or_default());
@@ -487,7 +486,7 @@ impl Home {
         Some(progress(&word, &note.join(" · "), frame(&live.calls, &[])))
     }
 
-    pub(super) fn draw(&mut self, f: &mut Frame, harnesses: (Harness, Harness)) {
+    pub(super) fn draw(&mut self, f: &mut Frame, default: Harness) {
         self.tall = band::fits(f.area());
         self.map.key = self.keys.key(Verb::Map).unwrap_or_default();
         // The chat that was chosen, which may be further up than the one the
@@ -593,7 +592,7 @@ impl Home {
             )
         });
         // On the lower edge; the `✕` stays on the upper one.
-        let title: String = self.title(harnesses).chars().take(width.saturating_sub(4)).collect();
+        let title: String = self.title(default).chars().take(width.saturating_sub(4)).collect();
         let mut block = Block::bordered()
             .border_type(BorderType::Rounded)
             .border_style(edge)

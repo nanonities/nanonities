@@ -41,6 +41,12 @@ impl Harness {
         }
     }
 
+    /// One key press further from the harness a new prompt has now (`on`, none:
+    /// the configured `default`). None again once it is back at the default.
+    pub fn step(on: Option<Harness>, default: Harness) -> Option<Harness> {
+        Some(on.unwrap_or(default).next()).filter(|h| *h != default)
+    }
+
     /// The one that goes on when this one is at its limit, unless the
     /// configuration names another.
     pub const fn other(self) -> Harness {
@@ -88,6 +94,16 @@ impl From<Harness> for &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_goes_round_the_harnesses_and_back_to_the_default() {
+        for default in [Harness::Pi, Harness::Claude, Harness::Codex] {
+            let one = Harness::step(None, default);
+            let two = Harness::step(one, default);
+            assert_eq!((one, two), (Some(default.next()), Some(default.next().next())));
+            assert_eq!(Harness::step(two, default), None);
+        }
+    }
 
     #[test]
     fn a_name_is_parsed_once_and_written_back() {

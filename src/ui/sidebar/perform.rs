@@ -45,12 +45,12 @@ pub(super) fn place(ctx: &Ctx) -> Result<Option<Place>> {
     if home_pane::in_main(ctx)? {
         return Ok(target::target(&ctx.store).map(|t| match t {
             target::Target::Chat(id) => Place::Chat(id),
-            target::Target::New { other } => Place::New { other },
+            target::Target::New { on } => Place::New { on },
         }));
     }
     let main = ctx.tmux.workspace()?.map(|w| w.main);
     let pane = ctx.tmux.panes()?.into_iter().find(|p| Some(&p.id) == main.as_ref());
-    Ok(pane.map(|p| p.nitty.map_or(Place::New { other: false }, Place::Chat)))
+    Ok(pane.map(|p| p.nitty.map_or(Place::New { on: None }, Place::Chat)))
 }
 
 /// Gives the right side the keyboard.
@@ -103,8 +103,8 @@ pub(super) fn perform(
             };
             match to {
                 Place::Chat(id) => drop(run::show(ctx, id, true)?),
-                Place::New { other } if ctx.launch_settings()?.headless => {
-                    home_pane::show(ctx, target::Target::New { other }, true)?;
+                Place::New { on } if ctx.launch_settings()?.headless => {
+                    home_pane::show(ctx, target::Target::New { on }, true)?;
                 }
                 Place::New { .. } => run::compose(ctx, false)?,
             }

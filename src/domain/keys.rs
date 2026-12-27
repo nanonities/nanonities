@@ -55,7 +55,7 @@ const VERBS: [(Verb, &str, &str, &str); 31] = [
     (Verb::New, "new", "C-n", "new chat"),
     (Verb::Close, "close", "M-x", "close the chat"),
     (Verb::Continue, "continue", "M-c", "continue in a new chat"),
-    (Verb::Harness, "harness", "M-h", "other harness"),
+    (Verb::Harness, "harness", "M-h", "next harness"),
     (Verb::Screen, "screen", "M-r", "its own screen"),
     (Verb::Move, "move", "M-t", "move to a topic"),
     (Verb::Rename, "rename", "M-e", "rename the topic"),

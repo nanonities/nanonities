@@ -5,6 +5,7 @@ use super::asks::offered;
 use crate::app::fallback::{Choice, Offer};
 use crate::app::target::Target;
 use crate::domain::activity::Doing;
+use crate::domain::harness::Harness;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::slash::{self, Own, Slash};
@@ -48,7 +49,7 @@ pub(super) enum Action {
     /// A `✕`, or its key: closes the chat.
     Close(NittyId),
     /// The input is for a new chat, and has the keyboard.
-    New(bool),
+    New(Option<Harness>),
     /// The same, and this line opens it.
     Start(String),
     /// The line about to be moved to a new chat stays.
@@ -356,7 +357,7 @@ impl Home {
         self.editor.take();
         match own {
             Own::Clear if !rest.is_empty() => {
-                self.set_target(Target::New { other: false });
+                self.set_target(Target::New { on: None });
                 Action::Start(rest.to_string())
             }
             Own::Clear => self.act(Verb::New, 0, false, now),
@@ -373,8 +374,7 @@ impl Home {
         }
         let default = self.editor.default_harness;
         let harness = match self.destination() {
-            Target::New { other: true } => default.other(),
-            Target::New { other: false } => default,
+            Target::New { on } => on.unwrap_or(default),
             Target::Chat(id) => self.known.get(&id).and_then(|k| k.nitty.harness()).unwrap_or(default),
         };
         self.suggestions.matching(harness, self.typing().is_some(), &line)

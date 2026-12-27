@@ -120,7 +120,7 @@ struct Pane<'a> {
     /// Where the unsent text is kept.
     draft: PathBuf,
     /// The harness of a new chat, and the other one.
-    harnesses: (Harness, Harness),
+    default: Harness,
     /// The target both panes know, as last read.
     shared_target: Option<Target>,
     /// When the chats were last read; None: read them now.
@@ -142,7 +142,7 @@ impl<'a> Pane<'a> {
         let default = ctx.default_harness().unwrap_or_default();
         let draft = ctx.store.dir().join(compose::DRAFT);
         let mut home = Home {
-            editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), default, false),
+            editor: Editor::new(&fs::read_to_string(&draft).unwrap_or_default(), default, None),
             ..Home::default()
         };
         home.app.follow = true;
@@ -157,7 +157,7 @@ impl<'a> Pane<'a> {
             home,
             reader,
             draft,
-            harnesses: (default, default.other()),
+            default,
             shared_target: None,
             loaded: None,
             in_flight: None,
@@ -177,7 +177,7 @@ impl<'a> Pane<'a> {
             self.arrived();
             self.home.follow_band(&self.ctx.store);
             self.shortcuts();
-            terminal.draw(|f| self.home.draw(f, self.harnesses))?;
+            terminal.draw(|f| self.home.draw(f, self.default))?;
             self.input()?;
         }
     }
@@ -211,7 +211,7 @@ impl<'a> Pane<'a> {
             let _ = self.home.load(self.ctx, &mut self.reader);
             // A switch at a usage limit changes it, and its end.
             if let Ok(default) = self.ctx.default_harness() {
-                self.harnesses = (default, default.other());
+                self.default = default;
                 self.home.editor.default_harness = default;
             }
             self.loaded = Some(Instant::now());
@@ -335,10 +335,10 @@ impl<'a> Pane<'a> {
                 Ok(())
             }
             Action::Start(text) => {
-                home_pane::show(ctx, Target::New { other: false }, true)?;
+                home_pane::show(ctx, Target::New { on: None }, true)?;
                 self.send(text, false)
             }
-            Action::New(other) => home_pane::show(ctx, Target::New { other }, true).map(drop),
+            Action::New(on) => home_pane::show(ctx, Target::New { on }, true).map(drop),
             // A second esc, pressed to be sure, would interrupt the turn.
             Action::KeepHere => ctx.tmux.hold_esc().and_then(|()| pass(ctx, Verb::Stay, 0)),
             Action::Pass(verb, i) => pass(ctx, verb, i),

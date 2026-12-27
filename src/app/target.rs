@@ -1,6 +1,7 @@
 //! The chat the prompt writes to, and the ones being started, in files the
 //! panes share.
 
+use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
 use crate::store::Store;
 use anyhow::Result;
@@ -19,9 +20,9 @@ const START: &str = "start";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Chat(NittyId),
-    /// A new chat; on the other harness than the configured one if `other`.
+    /// A new chat, on another harness than the configured one if `on` has it.
     New {
-        other: bool,
+        on: Option<Harness>,
     },
 }
 
@@ -31,9 +32,11 @@ fn target_path(store: &Store) -> PathBuf {
 
 pub fn target(store: &Store) -> Option<Target> {
     match fs::read_to_string(target_path(store)).ok()?.trim() {
-        "new" => Some(Target::New { other: false }),
-        "new other" => Some(Target::New { other: true }),
-        id => id.parse().ok().map(Target::Chat),
+        "new" => Some(Target::New { on: None }),
+        t => match t.strip_prefix("new ") {
+            Some(h) => h.parse().ok().map(|h| Target::New { on: Some(h) }),
+            None => t.parse().ok().map(Target::Chat),
+        },
     }
 }
 
@@ -61,7 +64,7 @@ pub fn started(store: &Store) -> Option<Start> {
 /// they see it by its time. The target goes first: whoever sees the start
 /// finds the new prompt there.
 pub fn begin(store: &Store) -> Result<()> {
-    set_target(store, Target::New { other: false })?;
+    set_target(store, Target::New { on: None })?;
     crate::store::selected::select(store, None)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -78,8 +81,8 @@ pub fn set_target(store: &Store, t: Target) -> Result<()> {
     }
     let text = match t {
         Target::Chat(id) => id.to_string(),
-        Target::New { other: false } => "new".into(),
-        Target::New { other: true } => "new other".into(),
+        Target::New { on: None } => "new".into(),
+        Target::New { on: Some(h) } => format!("new {h}"),
     };
     Ok(fs::write(target_path(store), text)?)
 }
@@ -95,8 +98,10 @@ mod tests {
         assert_eq!(target(&store), None);
         for t in [
             Target::Chat(NittyId(7)),
-            Target::New { other: true },
-            Target::New { other: false },
+            Target::New {
+                on: Some(Harness::Codex),
+            },
+            Target::New { on: None },
         ] {
             set_target(&store, t).unwrap();
             assert_eq!(target(&store), Some(t));
@@ -110,7 +115,7 @@ mod tests {
         set_target(&store, Target::Chat(NittyId(7))).unwrap();
         assert_eq!(started(&store), None, "never started empty: nothing is hidden");
         begin(&store).unwrap();
-        assert_eq!(target(&store), Some(Target::New { other: false }));
+        assert_eq!(target(&store), Some(Target::New { on: None }));
         let first = started(&store).unwrap();
         assert!(first.chosen.is_empty() && first.at > 0);
         for id in [7, 9, 7] {
