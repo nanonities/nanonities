@@ -13,6 +13,20 @@ use crate::ui::menu::{Item as Entry, Menu, Picked};
 use std::time::Instant;
 
 impl App {
+    /// Tells the key that stops a line that waits, unless something else is told.
+    pub(super) fn tell_waiting(&mut self, says: Option<String>) {
+        if !self.is_unread() {
+            self.status = says.clone().unwrap_or_default();
+        }
+        self.waiting = says;
+    }
+
+    /// Whether the status line tells what happened. That a line waits is no
+    /// news: it may wait for days.
+    pub(super) fn is_unread(&self) -> bool {
+        !self.status.is_empty() && self.waiting.as_ref() != Some(&self.status)
+    }
+
     /// Does what a shortcut, the menu or the right side asks for.
     pub(super) fn act(&mut self, a: Asked, rows: &[Item], now: Instant) -> Action {
         self.status.clear();

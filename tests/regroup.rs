@@ -8,12 +8,12 @@ use nanonities::app::regroup::QUIET;
 use nanonities::domain::nitty::NittyId;
 use std::time::{Duration, Instant};
 
-/// Takes over a minute: `cargo test --release -- --ignored`.
+/// Takes over a minute: `cargo test -- --ignored`.
 #[test]
 #[ignore]
 fn chats_move_when_the_user_is_away_and_a_key_puts_them_back() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let store = &env.ctx.store;
     for title in [
         "Rust parser error recovery",
@@ -22,6 +22,9 @@ fn chats_move_when_the_user_is_away_and_a_key_puts_them_back() {
     ] {
         store.create(None, title, "").unwrap();
     }
+    // The line of another chat waits, for as long as it likes.
+    let waits = store.create(None, "Holiday in Portugal", "").unwrap();
+    std::fs::write(waits.file("handoff-wait"), "and the train tickets").unwrap();
     let parent = || store.get(NittyId(3)).unwrap().parent();
     let terms = Terminals::new(&env);
     terms.n8s();

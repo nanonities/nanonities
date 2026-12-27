@@ -123,6 +123,8 @@ struct Pane<'a> {
     work: Work,
     sampler: Sampler,
     watched: Vec<Watched>,
+    /// The chats whose line waits; true for a budget cut.
+    waiting: Vec<(NittyId, bool)>,
     /// What `publish` sent last.
     sent: (String, String, String),
     /// The cursor, as last written for the other panes.
@@ -155,6 +157,7 @@ impl<'a> Pane<'a> {
             work: Work::default(),
             sampler: Sampler::start(),
             watched: Vec::new(),
+            waiting: Vec::new(),
             sent: Default::default(),
             selected: None,
             opened: Instant::now(),
@@ -258,19 +261,20 @@ impl<'a> Pane<'a> {
         let new_waits = shift::new_waits(store);
         let ids = shift::waiting_ids(store).unwrap_or_default();
         self.app.waits = new_waits || !ids.is_empty();
-        if !self.app.status.is_empty() {
-            return;
-        }
         let key = stay_key(&self.app.keys);
-        if new_waits {
-            self.app.status = format!("New prompt: a chat per subject; {key} keeps one.");
-        } else if let Some((id, budget)) = ids.first() {
-            self.app.status = if *budget {
-                format!("{id}: over budget, handoff first; {key} stays here.")
-            } else {
-                format!("{id}: new subject; {key} stays here.")
-            };
-        }
+        let says = if new_waits {
+            Some(format!("New prompt: a chat per subject; {key} keeps one."))
+        } else {
+            ids.first().map(|(id, budget)| {
+                if *budget {
+                    format!("{id}: over budget, handoff first; {key} stays here.")
+                } else {
+                    format!("{id}: new subject; {key} stays here.")
+                }
+            })
+        };
+        self.app.tell_waiting(says);
+        self.waiting = ids;
     }
 
     /// What moves between two rereads.
@@ -439,11 +443,12 @@ impl<'a> Pane<'a> {
     /// are new.
     fn regroup(&mut self) {
         let Some(s) = &self.settings else { return };
-        // A line that waits for its second, or a status not read yet.
-        if self.rows.is_empty() || self.app.waits || !self.app.status.is_empty() {
+        // A line that waits holds back only its own chat (`work.rs`).
+        if self.rows.is_empty() || self.app.is_unread() {
             return;
         }
         let mut h = DefaultHasher::new();
+        self.waiting.hash(&mut h);
         for r in &self.rows {
             (r.id, r.parent, &r.title, r.wrote, r.shown, r.run == Run::Running).hash(&mut h);
         }

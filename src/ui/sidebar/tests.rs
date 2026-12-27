@@ -1549,3 +1549,18 @@ fn what_the_right_side_asks_clears_the_status() {
     );
     assert_eq!(app.status, "");
 }
+
+#[test]
+fn a_waiting_line_is_no_news_and_hides_none() {
+    let mut app = App::default();
+    let says = |s: &str| Some(s.to_string());
+    app.tell_waiting(says("67: over budget"));
+    assert_eq!((app.status.as_str(), app.is_unread()), ("67: over budget", false));
+    app.status = "3 chats regrouped".into();
+    app.tell_waiting(says("67: over budget"));
+    assert_eq!((app.status.as_str(), app.is_unread()), ("3 chats regrouped", true));
+    app.status.clear();
+    app.tell_waiting(says("67: over budget"));
+    app.tell_waiting(None);
+    assert_eq!((app.status.as_str(), app.is_unread()), ("", false), "it waits no more");
+}

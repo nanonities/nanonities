@@ -157,12 +157,12 @@ fn a_claude_nitty_cuts_a_new_subject() {
 }
 
 /// Needs the similarity model, downloaded on first use:
-/// `cargo test --release -- --ignored`.
+/// `cargo test -- --ignored`.
 #[test]
 #[ignore]
 fn the_claude_hook_blocks_a_new_subject() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let store = &env.ctx.store;
     let n = store
         .create(None, "Rust parser error recovery", "about parsers")
@@ -198,7 +198,7 @@ fn the_claude_hook_blocks_a_new_subject() {
 #[ignore]
 fn a_line_answering_the_last_reply_in_words_stays() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let store = &env.ctx.store;
     let n = store
         .create(None, "Rust parser error recovery", "about parsers")
@@ -236,7 +236,7 @@ fn a_line_answering_the_last_reply_in_words_stays() {
 #[ignore]
 fn a_new_subject_is_placed_by_meaning() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let (ctx, store) = (&env.ctx, &env.ctx.store);
     store
         .create(
@@ -291,7 +291,7 @@ fn a_new_subject_is_placed_by_meaning() {
 #[ignore]
 fn a_line_typed_in_one_chat_is_shown_under_another() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let (ctx, store) = (&env.ctx, &env.ctx.store);
     run::workspace(ctx).unwrap();
     let new = |title: &str, seed: &str| store.create(None, title, seed).unwrap().id;
@@ -558,7 +558,7 @@ fn an_answer_over_budget_is_a_budget_cut() {
 #[ignore]
 fn over_budget_a_doubtful_line_is_a_new_subject() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     env.ctx
         .store
         .create(None, "Rust parser error recovery", "about parsers")
@@ -808,7 +808,7 @@ fn a_split_line_opens_its_new_parts() {
 #[ignore]
 fn the_claude_hook_splits_a_line_of_several_subjects() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let store = &env.ctx.store;
     let n = store
         .create(None, "Rust parser error recovery", "about parsers")
@@ -918,7 +918,7 @@ fn a_new_prompt_opens_a_chat_per_subject() {
 #[ignore]
 fn a_new_prompt_is_split_only_when_its_subjects_differ() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let ctx = &env.ctx;
     let store = &ctx.store;
     let parser = "make the parser recover from a missing semicolon in match arms";
@@ -1010,7 +1010,7 @@ fn a_question_on_claudes_screen_waits_for_the_user() {
 #[ignore]
 fn a_line_about_the_chat_it_came_from_stays() {
     let Some(env) = common::setup() else { return };
-    common::model();
+    let _model = common::model();
     let (ctx, store) = (&env.ctx, &env.ctx.store);
     let dinner = "what should I cook for dinner tonight with pasta and tomatoes";
     store.create(None, "Pasta recipes for dinner", dinner).unwrap();

@@ -63,6 +63,38 @@ pub struct Scored {
     pub home: f32,
     /// The best of each other chat, where one is known, shallow chats first.
     pub others: Vec<(NittyId, f32)>,
+    /// Whether every text of the others was scored too.
+    pub whole: bool,
+}
+
+/// What a line is compared to, to be scored.
+#[derive(Debug)]
+pub struct Question {
+    /// Its own conversation first, `need` of them, then the other chats.
+    pub texts: Vec<String>,
+    pub need: usize,
+    /// The chats of the other texts.
+    of: Vec<NittyId>,
+}
+
+impl Question {
+    /// None when not all of its own conversation is scored.
+    pub fn answered(self, mut scores: Vec<Option<f32>>) -> Option<Scored> {
+        let elsewhere = scores.split_off(self.need.min(scores.len()));
+        let whole = elsewhere.iter().all(Option::is_some);
+        let mut others: Vec<(NittyId, f32)> = Vec::new();
+        for (id, s) in self.of.into_iter().zip(elsewhere) {
+            let Some(s) = s else { continue };
+            // A chat's texts are next to each other.
+            match others.last_mut() {
+                Some((last, best)) if *last == id => *best = best.max(s),
+                _ => others.push((id, s)),
+            }
+        }
+        let home = scores.into_iter().collect::<Option<Vec<f32>>>()?;
+        let home = home.into_iter().reduce(f32::max)?;
+        Some(Scored { home, others, whole })
+    }
 }
 
 impl Scored {
@@ -129,28 +161,23 @@ impl Chats {
         if home.is_empty() {
             return None;
         }
+        let asked = self.question(id, line, home, |_| true);
+        let scores = until.scores(line, &asked.texts, asked.need)?;
+        asked.answered(scores)
+    }
+
+    /// What [`Chats::score`] asks. Of the other chats, those that `among` takes.
+    pub fn question(&self, id: NittyId, line: &str, home: Vec<String>, among: impl Fn(NittyId) -> bool) -> Question {
         let own = self.conversation(id);
-        let (need, mut asked) = (home.len(), home);
+        let (need, mut all) = (home.len(), home);
         let mut of = Vec::new();
-        for c in self.0.iter().filter(|c| !own.contains(&c.id)) {
+        for c in self.0.iter().filter(|c| !own.contains(&c.id) && among(c.id)) {
             for t in texts(c).filter(|t| compared(t, line)) {
                 of.push(c.id);
-                asked.push(t.clone());
+                all.push(t.clone());
             }
         }
-        let mut scores = until.scores(line, &asked, need)?;
-        let elsewhere = scores.split_off(need);
-        let mut others: Vec<(NittyId, f32)> = Vec::new();
-        for (id, s) in of.into_iter().zip(elsewhere) {
-            let Some(s) = s else { continue };
-            // A chat's texts are next to each other.
-            match others.last_mut() {
-                Some((last, best)) if *last == id => *best = best.max(s),
-                _ => others.push((id, s)),
-            }
-        }
-        let home = scores.into_iter().flatten().reduce(f32::max)?;
-        Some(Scored { home, others })
+        Question { texts: all, need, of }
     }
 }
 
@@ -241,6 +268,7 @@ mod tests {
         let s = Scored {
             home: 0.5,
             others: vec![(NittyId(1), 0.4), (NittyId(2), 0.7)],
+            whole: true,
         };
         assert_eq!(s.other(), Some(0.7));
         assert!(s.leaves(false, &ShiftCfg::default()));

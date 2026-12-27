@@ -8,11 +8,13 @@ use crate::app::ctx::Ctx;
 use crate::app::home_pane::{self, Report};
 use crate::app::regroup::{self, Came};
 use crate::app::rows::Item;
+use crate::app::shift;
 use crate::app::submit::{self, Toggled};
 use crate::domain::config::Settings;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
 use crate::store::Store;
+use crate::store::embedding;
 use anyhow::Result;
 use std::collections::BTreeSet;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -20,6 +22,8 @@ use std::time::{Duration, Instant};
 
 /// A check that could not end is asked again after so long.
 const AGAIN: Duration = Duration::from_secs(10);
+/// Without a model it is tried again after so long, though nothing changed.
+const MODEL_AGAIN: Duration = Duration::from_mins(10);
 
 enum Done {
     Closed(NittyId, Report),
@@ -46,6 +50,8 @@ pub(super) struct Work {
     regrouping: bool,
     /// The project as it was at the last check that needs no other.
     settled: Option<u64>,
+    /// Whether that check had no model, so that it is not the last word.
+    no_model: bool,
     asked: Option<Instant>,
     /// Asked while one was on its way: it comes after.
     next: Option<Toggle>,
@@ -61,6 +67,7 @@ impl Default for Work {
             toggling: false,
             regrouping: false,
             settled: None,
+            no_model: false,
             asked: None,
             next: None,
         }
@@ -104,11 +111,16 @@ impl Work {
         }
     }
 
+    fn is_due(&self, sign: u64) -> bool {
+        let since = self.asked.map(|at| at.elapsed());
+        let settled = self.settled == Some(sign) && !(self.no_model && since.is_none_or(|s| s >= MODEL_AGAIN));
+        !self.regrouping && !settled && since.is_none_or(|s| s >= AGAIN)
+    }
+
     /// Has every chat's place checked, when the project is not what it was:
     /// `sign` says what it is. `quiet`: whether the user is away from the keys.
     pub(super) fn regroup(&mut self, ctx: &Ctx, s: &Settings, sign: u64, quiet: fn(&Ctx) -> bool) {
-        let soon = self.asked.is_some_and(|at| at.elapsed() < AGAIN);
-        if self.regrouping || soon || self.settled == Some(sign) || !quiet(ctx) {
+        if !self.is_due(sign) || !quiet(ctx) {
             return;
         }
         self.regrouping = true;
@@ -116,7 +128,11 @@ impl Work {
         let s = s.clone();
         self.start(ctx, move |ctx| Done::Regrouped {
             came: ctx.and_then(|ctx| {
-                let stay = || quiet(&ctx).then(|| in_use(&ctx)).flatten();
+                let stay = || {
+                    quiet(&ctx)
+                        .then(|| Some(with_waiting(&ctx.store, in_use(&ctx)?)))
+                        .flatten()
+                };
                 regroup::check(&ctx.store, &s, &stay)
             }),
             sign,
@@ -146,12 +162,13 @@ impl Work {
                 }
                 Done::Regrouped { came, sign } => {
                     self.regrouping = false;
+                    self.no_model = matches!(came, Ok(Came::NoModel)) && embedding::enabled();
                     match came {
                         Ok(Came::Moved(ids)) => {
                             let key = app.keys.label(Verb::Undo);
                             app.status = format!("{} regrouped; {key} undoes it.", chats(ids.len()));
                         }
-                        Ok(Came::Settled) => self.settled = Some(sign),
+                        Ok(Came::Settled | Came::NoModel) => self.settled = Some(sign),
                         Ok(Came::Later) => {}
                         Err(e) => {
                             self.settled = Some(sign);
@@ -193,6 +210,13 @@ fn in_use(ctx: &Ctx) -> Option<BTreeSet<NittyId>> {
     Some(ids)
 }
 
+/// And those whose line waits: its chat opens or hands off from where it is.
+/// The others are free.
+fn with_waiting(store: &Store, mut ids: BTreeSet<NittyId>) -> BTreeSet<NittyId> {
+    ids.extend(shift::waiting_ids(store).unwrap_or_default().into_iter().map(|w| w.0));
+    ids
+}
+
 fn closed(app: &mut App, rows: &[Item], id: NittyId, report: &Report) {
     let flow = |id| rows.iter().find(|r| r.id == id).map(|r| r.flow);
     if matches!(report, Report::Closed(_))
@@ -217,5 +241,42 @@ fn toggled(app: &mut App, t: &Toggled) -> String {
             format!("Its own screen; {key} goes back.")
         }
         Toggled::Timeline => String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_line_holds_back_only_its_own_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::init(dir.path()).unwrap();
+        for title in ["shown", "waits", "hands off", "free"] {
+            store.create(None, title, "").unwrap();
+        }
+        shift::offer(&store, NittyId(2), "a line").unwrap();
+        let third = store.get(NittyId(3)).unwrap();
+        std::fs::write(third.file(crate::store::held::HANDOFF_WAIT), "a line").unwrap();
+        let stay = with_waiting(&store, BTreeSet::from([NittyId(1)]));
+        assert_eq!(stay, [1, 2, 3].map(NittyId).into());
+    }
+
+    #[test]
+    fn a_check_without_all_scores_is_asked_again() {
+        let ago = |s| Instant::now().checked_sub(Duration::from_secs(s));
+        let mut w = Work::default();
+        assert!(w.is_due(1));
+        // `Came::Later`: nothing is settled.
+        w.asked = ago(5);
+        assert!(!w.is_due(1));
+        w.asked = ago(11);
+        assert!(w.is_due(1));
+        w.settled = Some(1);
+        assert!(!w.is_due(1) && w.is_due(2));
+        w.no_model = true;
+        assert!(!w.is_due(1));
+        w.asked = ago(601);
+        assert!(w.is_due(1), "the model may be there now");
     }
 }

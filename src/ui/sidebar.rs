@@ -174,6 +174,8 @@ pub struct App {
     stop: Option<(NittyId, Instant)>,
     /// A line waits to go to a new chat.
     waits: bool,
+    /// What the status line says of it.
+    waiting: Option<String>,
     /// This pane has the keyboard. The title bar and the selected row
     /// light up only then.
     pub focused: bool,
@@ -228,6 +230,7 @@ impl Default for App {
             visits: Visits::default(),
             stop: None,
             waits: false,
+            waiting: None,
             focused: false,
             offset: 0,
             list_top: 0,

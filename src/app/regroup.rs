@@ -4,9 +4,11 @@
 //!
 //! A chat is judged by what the user wrote in it. It moves only for a clear
 //! win, and never when it was placed by hand, is a build, goes on with its
-//! parent, or was put back by the user once.
+//! parent, or was put back by the user once. Only a new chat that was placed
+//! without its scores (`late.rs`) goes where they say, by the rule for a line.
 
-use crate::app::alike::{Chat, Chats};
+use crate::app::alike::{Chat, Chats, Scored};
+use crate::app::late::Late;
 use crate::app::moves;
 use crate::domain::classify;
 use crate::domain::config::{Settings, ShiftCfg};
@@ -75,9 +77,12 @@ struct Listed {
 pub enum Came {
     /// These chats moved.
     Moved(Vec<NittyId>),
-    /// Every chat is in its best place, or nothing can be known without a
-    /// model: asking again helps only when something changes.
+    /// Every chat is in its best place: asking again helps only when something
+    /// changes.
     Settled,
+    /// It was turned off, or could not be loaded: nothing is known. The next
+    /// try may load it.
+    NoModel,
     /// Not all scores are there yet, the user is back, or another window is
     /// at it: ask again.
     Later,
@@ -144,7 +149,7 @@ fn check_by(store: &Store, cfg: &ShiftCfg, score: Score, may: &dyn Fn() -> Optio
     let better = match better(&all, &chats, &state, cfg, score) {
         Ok(better) => better,
         Err(Unknown::Later) => return Ok(Came::Later),
-        Err(Unknown::Never) => return Ok(Came::Settled),
+        Err(Unknown::Never) => return Ok(Came::NoModel),
     };
     let better: Vec<Better> = better
         .into_iter()
@@ -165,6 +170,10 @@ fn check_by(store: &Store, cfg: &ShiftCfg, score: Score, may: &dyn Fn() -> Optio
             // Kept at once: what moved can always be undone.
             state.last.clone_from(&moved);
             save(store, &state)?;
+        }
+        // Tried: from here it is judged like any other.
+        if let Ok(n) = store.get(b.chat) {
+            Late::done(&n);
         }
     }
     if moved.is_empty() {
@@ -270,11 +279,12 @@ fn better(all: &[Nitty], chats: &Chats, state: &State, cfg: &ShiftCfg, score: Sc
     let Some(first) = said.first() else {
         return Ok(Vec::new());
     };
-    let ask = |line: &str| match score(line, &said) {
+    let ask_of = |line: &str, texts: &[String]| match score(line, texts) {
         Alike::Scores(s) => s.into_iter().collect::<Option<Vec<f32>>>().ok_or(Unknown::Later),
         Alike::Later => Err(Unknown::Later),
         Alike::Never => Err(Unknown::Never),
     };
+    let ask = |line: &str| ask_of(line, &said);
     // Has all the texts made, before the first chat is judged.
     ask(first)?;
     let mut out = Vec::new();
@@ -282,6 +292,26 @@ fn better(all: &[Nitty], chats: &Chats, state: &State, cfg: &ShiftCfg, score: Sc
         let Some(n) = all.iter().find(|n| n.id == c.id) else {
             continue;
         };
+        if let Some(late) = Late::of(n) {
+            // One that was placed since keeps that place.
+            if n.parent() == late.parent && !state.pinned.contains(&n.id) && !by_hand(n) {
+                let q = late.question(n.id, chats);
+                let scores = ask_of(late.line(), &q.texts)?;
+                let scored = q.answered(scores.into_iter().map(Some).collect());
+                let to = scored.as_ref().map_or(late.parent, |s| late.place(s, cfg));
+                if to != late.parent {
+                    let of = |s: &Scored| s.others.iter().find(|o| Some(o.0) == to).map(|o| o.1);
+                    out.push(Better {
+                        chat: n.id,
+                        from: n.parent(),
+                        to,
+                        score: scored.as_ref().and_then(of).unwrap_or_default(),
+                    });
+                    continue;
+                }
+            }
+            Late::done(n);
+        }
         if fixed(n, state) {
             continue;
         }
