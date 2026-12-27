@@ -77,6 +77,17 @@ pub fn snapshot(store: &Store, n: &Nitty) -> Result<()> {
     store_seen(n, &current(store, n))
 }
 
+/// The nitty is in another place of the list: the files it watches from now
+/// on are not news, what changes in them is.
+pub fn moved(store: &Store, n: &Nitty) -> Result<()> {
+    let _lock = lock(n)?;
+    let Some(mut seen) = load(n) else { return Ok(()) };
+    for (path, text) in current(store, n) {
+        seen.entry(path).or_insert(text);
+    }
+    store_seen(n, &seen)
+}
+
 /// The note for the line about to be sent, if a watched file changed since
 /// the session last saw it; the seen text moves on. A nitty that never
 /// recorded what it saw (started before the notice existed) records it

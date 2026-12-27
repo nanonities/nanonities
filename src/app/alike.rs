@@ -3,6 +3,7 @@
 //! others where it goes.
 
 use crate::app::conversation::turns_of;
+use crate::domain::classify;
 use crate::domain::config::ShiftCfg;
 use crate::domain::nitty::{Nitty, NittyId};
 use crate::domain::turn::Turn;
@@ -46,6 +47,9 @@ pub struct Chat {
     pub level: usize,
     pub title: String,
     pub prompts: Vec<String>,
+    /// The prompts that say by themselves what they are about: no answer, no
+    /// line that points back, no closing request.
+    pub subjects: Vec<String>,
 }
 
 /// Every chat of the project.
@@ -89,6 +93,10 @@ impl Chats {
         // A tie goes to the deeper, then the newer.
         chats.sort_by_key(|c| (c.level, c.id));
         Chats(chats)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &Chat> {
+        self.0.iter()
     }
 
     /// `id` and the chats it goes on with, and those they go on with.
@@ -146,7 +154,7 @@ impl Chats {
     }
 }
 
-fn texts(c: &Chat) -> impl Iterator<Item = &String> {
+pub fn texts(c: &Chat) -> impl Iterator<Item = &String> {
     std::iter::once(&c.title).chain(&c.prompts)
 }
 
@@ -157,13 +165,33 @@ fn compared(text: &str, line: &str) -> bool {
 }
 
 fn chat(store: &Store, n: &Nitty) -> Chat {
+    let turns = turns_of(store, n);
     Chat {
         id: n.id,
         before: n.ancestors.iter().copied().chain(flow::from(n)).collect(),
         level: n.level(),
         title: n.title.clone(),
-        prompts: turns_of(store, n).into_iter().map(|t| t.prompt).collect(),
+        subjects: subjects(&turns),
+        prompts: turns.into_iter().map(|t| t.prompt).collect(),
     }
+}
+
+fn subjects(turns: &[Turn]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut reply: Option<String> = None;
+    for t in turns {
+        // The first line answers a chat that is not this one.
+        let answers = match &reply {
+            Some(reply) => classify::is_answer(&t.prompt, reply) || classify::is_yes_no(&t.prompt, reply),
+            None => classify::is_yes_no(&t.prompt, "?"),
+        };
+        let reply_text = reply.as_deref().unwrap_or_default();
+        if !answers && !classify::is_closing(&t.prompt) && !classify::points_back(&t.prompt, reply_text) {
+            out.push(t.prompt.clone());
+        }
+        reply = Some(t.reply());
+    }
+    out
 }
 
 /// The last turn of a chat, without the one that `line` began: some harnesses
@@ -185,6 +213,7 @@ mod tests {
             level: before.len(),
             title: format!("title {id}"),
             prompts: prompts.iter().map(ToString::to_string).collect(),
+            subjects: prompts.iter().map(ToString::to_string).collect(),
         }
     }
 

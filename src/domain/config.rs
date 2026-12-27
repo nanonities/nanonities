@@ -267,6 +267,8 @@ pub struct ShiftCfg {
     pub same_above: Option<f32>,
     /// One that is less so leaves when another chat is more similar by this.
     pub other_margin: Option<f32>,
+    /// A chat moves by itself when another place is more similar by this.
+    pub regroup_margin: Option<f32>,
     /// One that is not even this similar leaves without another chat.
     pub unlike_below: Option<f32>,
     /// The same, once the context is over budget: the session is left
@@ -290,6 +292,8 @@ impl ShiftCfg {
     /// and 28 or 29 of 63 new subjects are found.
     pub const SAME_ABOVE: f32 = 0.57;
     pub const OTHER_MARGIN: f32 = 0.08;
+    /// 10 of the 160 chats judged in this project move, 9 of them rightly.
+    pub const REGROUP_MARGIN: f32 = 0.10;
     pub const UNLIKE_BELOW: f32 = 0.35;
     pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.58;
     /// 7% of the lines of other projects still find a parent.
@@ -315,6 +319,10 @@ impl ShiftCfg {
 
     pub fn other_margin(&self) -> f32 {
         self.other_margin.unwrap_or(Self::OTHER_MARGIN)
+    }
+
+    pub fn regroup_margin(&self) -> f32 {
+        self.regroup_margin.unwrap_or(Self::REGROUP_MARGIN)
     }
 
     pub fn unlike_below(&self) -> f32 {
@@ -359,6 +367,7 @@ impl Layer {
         self.shift.min_words = top.shift.min_words.or(self.shift.min_words);
         self.shift.same_above = top.shift.same_above.or(self.shift.same_above);
         self.shift.other_margin = top.shift.other_margin.or(self.shift.other_margin);
+        self.shift.regroup_margin = top.shift.regroup_margin.or(self.shift.regroup_margin);
         self.shift.unlike_below = top.shift.unlike_below.or(self.shift.unlike_below);
         self.shift.same_above_over_budget = top.shift.same_above_over_budget.or(self.shift.same_above_over_budget);
         self.shift.place_above = top.shift.place_above.or(self.shift.place_above);
@@ -398,6 +407,7 @@ pub struct Settings {
     pub min_words: usize,
     pub same_above: f32,
     pub other_margin: f32,
+    pub regroup_margin: f32,
     pub unlike_below: f32,
     pub same_above_over_budget: f32,
     pub place_above: f32,
@@ -468,6 +478,7 @@ pub fn resolve(layers: impl IntoIterator<Item = Layer>) -> Settings {
         min_words: merged.shift.min_words(),
         same_above: merged.shift.same_above(),
         other_margin: merged.shift.other_margin(),
+        regroup_margin: merged.shift.regroup_margin(),
         unlike_below: merged.shift.unlike_below(),
         same_above_over_budget: merged.shift.same_above_over_budget(),
         place_above: merged.shift.place_above(),

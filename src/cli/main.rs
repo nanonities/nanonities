@@ -11,7 +11,7 @@ use nanonities::app::ctx::{Ctx, this_binary};
 use nanonities::app::launch::Opened;
 use nanonities::app::login::Login;
 use nanonities::app::run::{self, Closed};
-use nanonities::app::{create, feedback, lock, moves, shift};
+use nanonities::app::{create, feedback, lock, moves, regroup, shift};
 use nanonities::domain::classify::Verdict;
 use nanonities::domain::config::Layer;
 use nanonities::domain::nitty::{NittyId, RETURN, State};
@@ -308,6 +308,7 @@ fn topic(ctx: &Ctx, cmd: TopicCmd) -> Result<()> {
         TopicCmd::Move { nitty, to } => {
             let to = ch.move_to(nitty, to)?;
             ch.save(&ctx.store)?;
+            regroup::pin(&ctx.store, nitty)?;
             println!("{nitty} is in topic {to}");
         }
         TopicCmd::Rename { topic, title } => {

@@ -9,8 +9,8 @@
 //! `.nanonities/topics.toml`, which git ignores.
 //!
 //! The groups stay still: a new top-level nitty joins the nearest topic when
-//! it is close enough, or opens a new one; nothing regroups by itself; a
-//! nitty moves by hand (`n8s topic move`). A local topic takes the title of
+//! it is close enough, or opens a new one, and keeps it until it goes under
+//! another nitty (`app/regroup.rs`) or moves by hand (`n8s topic move`). A local topic takes the title of
 //! its first nitty until renamed.
 
 use crate::domain::classify;
@@ -403,6 +403,33 @@ impl Topics {
             .push(nitty);
         self.prune();
         Ok(to)
+    }
+
+    /// Lists `nitty` in topic `id` again, at its old place there. A local
+    /// topic that went away with it comes back.
+    pub fn put_back(&mut self, nitty: NittyId, id: &Id, title: Option<String>, at: usize, alone: bool) {
+        for c in &mut self.list {
+            c.nitties.retain(|n| *n != nitty);
+        }
+        self.prune();
+        // Its number may have gone to another topic meanwhile.
+        let gone = self.get(id).is_none();
+        let id = &if alone && !gone && !id.is_shared() {
+            self.next_id()
+        } else {
+            id.clone()
+        };
+        if self.get(id).is_none() {
+            self.list.push(Topic {
+                id: id.clone(),
+                title,
+                nitties: Vec::new(),
+            });
+        }
+        if let Some(c) = self.list.iter_mut().find(|c| c.id == *id) {
+            c.nitties.insert(at.min(c.nitties.len()), nitty);
+        }
+        self.prune();
     }
 
     /// Renames a topic and saves it; the id stays. A shared topic's title is

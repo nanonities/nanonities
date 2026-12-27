@@ -6,6 +6,7 @@ use super::{App, Place, went};
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::home_pane;
+use crate::app::regroup;
 use crate::app::rows::Item;
 use crate::app::run;
 use crate::app::target;
@@ -147,6 +148,7 @@ pub(super) fn perform(
             };
             let now = topics.move_to(id, named)?;
             topics.save(&ctx.store)?;
+            regroup::pin(&ctx.store, id)?;
             if let Some(c) = topics.get(&now) {
                 app.status = went(id, &Topics::title(c, &all));
             }
@@ -158,6 +160,7 @@ pub(super) fn perform(
                 None => format!("{id} → top level"),
             };
         }
+        Action::Undo => work.undo(ctx),
         Action::Rename { topic, title } => {
             let (_, mut topics) = load_topics(ctx)?;
             topics.rename(&ctx.store, &topic, &title)?;

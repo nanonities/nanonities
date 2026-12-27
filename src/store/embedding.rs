@@ -19,6 +19,8 @@ use std::process::{Command, Stdio};
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
+/// The model's name, which changes with it.
+pub const MODEL: &str = model::NAME;
 /// Turned off with `N8S_SIMILARITY=off`: no line is cut by its subject then.
 pub const SWITCH: &str = "N8S_SIMILARITY";
 

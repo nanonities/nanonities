@@ -20,6 +20,7 @@ pub mod monitor;
 pub mod moves;
 pub mod net;
 pub mod read_guard;
+pub mod regroup;
 pub mod relay;
 pub mod returns;
 pub mod rows;

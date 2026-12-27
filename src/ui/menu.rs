@@ -22,6 +22,7 @@ const GROUPS: [&[Verb]; 3] = [
         Verb::Screen,
         Verb::Move,
         Verb::Rename,
+        Verb::Undo,
     ],
     &[
         Verb::Pane,
