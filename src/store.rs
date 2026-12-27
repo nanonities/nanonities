@@ -18,7 +18,7 @@ use crate::domain::clock;
 use crate::domain::clock::Timestamp;
 use crate::domain::kind::{Kind, file};
 use crate::domain::nitty::NittyId;
-use crate::domain::nitty::{BORN, DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
+use crate::domain::nitty::{BORN, DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, SessionId, WROTE};
 use crate::store::error::OnFile;
 pub use crate::store::error::{Error, Result};
 use std::fs;
@@ -170,6 +170,18 @@ impl Store {
     pub fn start(&self, id: NittyId, session: Session) -> Result<Nitty> {
         let event = format!("opened: {}, session {}", session.harness, session.id);
         let n = self.get(id)?.start(session)?;
+        self.save(&n)?;
+        log(&n, &event, None)?;
+        Ok(n)
+    }
+
+    /// The id its harness gave the session, in place of the one it had.
+    pub fn renamed_session(&self, id: NittyId, session: SessionId) -> Result<Nitty> {
+        let mut n = self.get(id)?;
+        let event = format!("session {session}");
+        if let Lifecycle::Open(s) | Lifecycle::Closed(s) = &mut n.lifecycle {
+            s.id = session;
+        }
         self.save(&n)?;
         log(&n, &event, None)?;
         Ok(n)

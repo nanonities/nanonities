@@ -24,7 +24,7 @@ use crate::harness::approve::Approvals;
 use crate::harness::driver::blank;
 use crate::harness::driver::{Answer, Ask, Call, Driver, Event, Job};
 use crate::harness::end::end_child;
-use crate::store::Store;
+use crate::store::{Store, notice};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
@@ -192,6 +192,8 @@ struct Session {
     mark: Option<Option<&'static str>>,
     /// When a turn failed without saying on what limit.
     failed: Option<Instant>,
+    /// Why the process must end.
+    gone: Option<String>,
 }
 
 impl Session {
@@ -207,6 +209,7 @@ impl Session {
             writing: false,
             mark: None,
             failed: None,
+            gone: None,
         }
     }
 
@@ -218,6 +221,19 @@ impl Session {
             limit,
             at: line.unwrap_or_else(Timestamp::now),
         }
+    }
+
+    /// The queued line that [`Session::next`] sends now, if it is no command.
+    fn talk(&self) -> bool {
+        self.ready
+            && !self.held
+            && !self.live.busy
+            && self
+                .live
+                .queue
+                .iter()
+                .find(|l| self.driver.refuse(l).is_none())
+                .is_some_and(|l| crate::harness::driver::command(l).is_none())
     }
 
     /// Sends the next queued line, when no turn runs.
@@ -354,6 +370,7 @@ impl Session {
                 return self.sweep();
             }
             Event::Note(t) => self.live.note = t,
+            Event::Over(why) => self.gone = Some(why),
             Event::Jobs(jobs) if jobs.is_empty() && !self.live.busy && !self.live.jobs.is_empty() => {
                 self.jobless.get_or_insert_with(Instant::now);
             }
@@ -530,7 +547,7 @@ pub fn run(
     mut argv: Vec<String>,
     permission_mode: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<()> {
-    let n = store.get(id)?;
+    let mut n = store.get(id)?;
     let Some(_lock) = lock(&n.dir)? else { return Ok(()) };
     let harness = n.harness().with_context(|| format!("chat {id} has no harness"))?;
     let mut s = Session::new(
@@ -544,6 +561,7 @@ pub fn run(
         let mode = permission_mode()?.filter(|m| s.live.gated || m != config::AUTO);
         crate::harness::drive_claude::set_mode(&mut argv, mode.as_deref());
     }
+    s.driver.set_up(&mut argv);
     let transcript = n
         .session()
         .filter(|_| harness == Harness::Claude)
@@ -582,6 +600,14 @@ pub fn run(
         if let Some(l) = err.try_iter().filter(|l| !l.trim().is_empty()).last() {
             last_error = l;
         }
+        // Before anything is sent into it: a session nobody knows is lost.
+        if let Some(new) = s.driver.session() {
+            n = store.renamed_session(id, new)?;
+        }
+        for (path, edit) in s.driver.edits() {
+            // At worst the chat is told of its own edit.
+            let _ = notice::own_edit(store, &n, &path, &edit);
+        }
         // It started: what it warned of on the way is not why it ends.
         if starting && s.ready {
             last_error.clear();
@@ -595,7 +621,7 @@ pub fn run(
             let back = s.request(r);
             send(&mut to, back);
         }
-        if stopped {
+        if stopped || s.gone.is_some() {
             break 'run;
         }
         if let Some(all) = s.driver.commands() {
@@ -606,6 +632,13 @@ pub fn run(
         late_limit(&mut s, transcript.as_deref());
         let back = s.approved();
         send(&mut to, back);
+        // The others' hooks take it: taken here, it would be lost for them.
+        if harness == Harness::Codex
+            && s.talk()
+            && let Ok(Some(text)) = notice::added(store, &n)
+        {
+            s.driver.note(text);
+        }
         let next = s.next();
         // Before the line is sent: a quick turn may end before the next write.
         match s.mark.take() {
@@ -636,9 +669,11 @@ pub fn run(
     if let Some(l) = err.try_iter().filter(|l| !l.trim().is_empty()).last() {
         last_error = l;
     }
-    let why = (!stopped).then(|| match last_error.trim() {
-        "" => format!("the session ended ({status}); write to resume it"),
-        e => format!("the session ended ({status}): {e}"),
+    let gone = s.gone.take();
+    let why = (!stopped).then(|| match (gone, last_error.trim()) {
+        (Some(why), _) => why,
+        (None, "") => format!("the session ended ({status}); write to resume it"),
+        (None, e) => format!("the session ended ({status}): {e}"),
     });
     leave(s, &n.dir, why)
 }
