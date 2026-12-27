@@ -226,6 +226,7 @@ impl Editor {
     }
 
     pub(crate) fn insert(&mut self, text: &str) {
+        crate::store::embedding::preload();
         let new: Vec<char> = text.replace("\r\n", "\n").replace('\r', "\n").chars().collect();
         let n = new.len();
         self.text.splice(self.at..self.at, new);

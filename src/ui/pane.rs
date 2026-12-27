@@ -149,6 +149,7 @@ fn prompt(ctx: &Ctx) -> Result<String> {
                     let _ = fresh.read(ctx);
                 }
                 Event::Key(k) if k.kind != KeyEventKind::Release => {
+                    crate::store::embedding::preload();
                     let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
                     match k.code {
                         KeyCode::Enter => return Ok(line.clone()),
