@@ -1,5 +1,5 @@
 use super::input::Action;
-use super::layout::{Kind, Steps, body, folded, steps};
+use super::layout::{Kind, Prompt, Steps, body, folded, steps};
 use super::*;
 use crate::domain::activity::Doing;
 use crate::domain::clock::Timestamp;
@@ -36,6 +36,7 @@ fn chat(title: &str, running: bool) -> Chat {
         doing: if running { Doing::Running } else { Doing::Waiting },
         asks: Vec::new(),
         auto: false,
+        task: false,
     }
 }
 
@@ -615,8 +616,12 @@ fn many_tool_calls_fold_to_a_count() {
         prompt: "p".into(),
         entries: (1..=n).map(|i| Entry::Tool(format!("t{i}"))).collect(),
     };
-    assert_eq!(body(&tools(3), 40, Steps::Live).0.len(), 5);
-    let many: Vec<String> = body(&tools(9), 40, Steps::Live).0.iter().map(Line::to_string).collect();
+    assert_eq!(body(&tools(3), 40, Steps::Live, Prompt::Own).0.len(), 5);
+    let many: Vec<String> = body(&tools(9), 40, Steps::Live, Prompt::Own)
+        .0
+        .iter()
+        .map(Line::to_string)
+        .collect();
     assert_eq!(many, ["› p", "", "⚙ 9 tool calls, the last one:", "⚙ t9"]);
 }
 
@@ -658,6 +663,44 @@ fn the_steps_hide_once_the_answer_is_there() {
     assert_eq!(text(&a)[1..8], [&["› a", "▾ 3 steps"], &whole[..]].concat());
     a.click(at);
     assert_eq!(text(&a)[1..5], ["› a", "▸ 3 steps", "The", "answer."]);
+}
+
+#[test]
+fn a_task_of_n8s_hides_once_the_chat_works_on_it() {
+    let task = "1. one\n2. two\n3. three";
+    let whole = ["› 1. one", "› 2. two", "› 3. three"];
+    let started = Turn {
+        entries: Vec::new(),
+        ..turn(10, task, "")
+    };
+    let mut a = accordion(vec![(NittyId(1), vec![started])], &[NittyId(1)]);
+    a.chats.get_mut(&NittyId(1)).unwrap().task = true;
+    a.height = 30;
+    a.layout(40);
+    assert_eq!(text(&a)[1..4], whole, "nothing followed yet");
+    // The next line is the user's: it stays whole.
+    a.turns
+        .insert(NittyId(1), Rc::new(vec![worked(10, task), turn(20, task, "ok")]));
+    a.layout(40);
+    let folded = "▸ 3 task lines · click to expand";
+    assert_eq!(text(&a)[1..5], [folded, "▸ 3 steps", "The", "answer."]);
+    assert_eq!(text(&a)[5..8], whole);
+    let at = a.rows.iter().position(|r| r.kind == Kind::Task).unwrap() as u16;
+    a.click(at);
+    assert_eq!(
+        text(&a)[1..6],
+        [&["▾ 3 task lines"], &whole[..], &["▸ 3 steps"]].concat()
+    );
+    a.click(at);
+    assert_eq!(text(&a)[1..3], [folded, "▸ 3 steps"]);
+    // A short task, and a prompt of the user's, stay.
+    a.turns.insert(NittyId(1), Rc::new(vec![worked(10, "1. one\n2. two")]));
+    a.layout(40);
+    assert_eq!(text(&a)[1..3], whole[..2]);
+    a.turns.insert(NittyId(1), Rc::new(vec![worked(10, task)]));
+    a.chats.get_mut(&NittyId(1)).unwrap().task = false;
+    a.layout(40);
+    assert_eq!(text(&a)[1..4], whole);
 }
 
 #[test]

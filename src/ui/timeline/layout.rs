@@ -15,6 +15,9 @@ use std::rc::Rc;
 /// More tool calls in a row than this fold to a count and the last one.
 const TOOLS: usize = 3;
 
+/// A task of more rows than this hides once the chat works on it.
+const TASK: usize = 2;
+
 /// What a click on a line does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {
@@ -27,6 +30,8 @@ pub enum Kind {
     Asks,
     /// Stands for the steps of an answered turn.
     Steps,
+    /// Stands for the task that n8s wrote.
+    Task,
     Body,
 }
 
@@ -58,7 +63,7 @@ impl Row {
 fn prompt_lines(prompt: &str, width: usize) -> Vec<Line<'static>> {
     wrap(prompt, width.saturating_sub(2))
         .into_iter()
-        .map(|l| Line::from(vec![Span::raw("› ").cyan(), Span::raw(l).bold()]))
+        .map(|l| Line::from(vec![Span::raw("› ").dark_gray(), Span::raw(l).bold()]))
         .collect()
 }
 
@@ -102,20 +107,50 @@ pub(super) enum Steps {
     Opened,
 }
 
-/// A turn's lines, and which of them stands for its steps.
-pub(super) fn body(t: &Turn, width: usize, show: Steps) -> (Vec<Line<'static>>, Option<usize>) {
-    let mut out = prompt_lines(&t.prompt, width);
+/// How a turn shows its prompt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Prompt {
+    /// The user's own: always whole.
+    Own,
+    /// A task that n8s wrote: hidden once something follows it.
+    Task,
+    /// The same, opened by a click.
+    Opened,
+}
+
+/// The lines of a turn's prompt, and whether the first one stands for the task.
+fn prompt(t: &Turn, width: usize, show: Prompt) -> (Vec<Line<'static>>, bool) {
+    let mut lines = prompt_lines(&t.prompt, width);
+    if show == Prompt::Own || t.entries.is_empty() || lines.len() <= TASK {
+        return (lines, false);
+    }
+    let count = lines.len();
+    if show == Prompt::Opened {
+        lines.insert(0, Line::from(format!("▾ {count} task lines")).dark_gray());
+    } else {
+        lines = vec![Line::from(format!("▸ {count} task lines · click to expand")).dark_gray()];
+    }
+    (lines, true)
+}
+
+/// A turn's lines, and which of them a click opens or hides.
+pub(super) fn body(t: &Turn, width: usize, show: Steps, task: Prompt) -> (Vec<Line<'static>>, Vec<(usize, Kind)>) {
+    let (mut out, folds) = prompt(t, width, task);
+    let mut toggles = Vec::new();
+    if folds {
+        toggles.push((0, Kind::Task));
+    }
     let hide = if show == Steps::Live {
         vec![false; t.entries.len()]
     } else {
         steps(&t.entries)
     };
     let count = hide.iter().filter(|h| **h).count();
-    let toggle = (count > 0).then(|| {
+    if count > 0 {
         let mark = if show == Steps::Opened { "▾" } else { "▸" };
         out.push(Line::from(format!("{mark} {count} step{}", if count == 1 { "" } else { "s" })).dark_gray());
-        out.len() - 1
-    });
+        toggles.push((out.len() - 1, Kind::Steps));
+    }
     let shown: Vec<&Entry> = t
         .entries
         .iter()
@@ -142,7 +177,7 @@ pub(super) fn body(t: &Turn, width: usize, show: Steps) -> (Vec<Line<'static>>, 
             }
         }
     }
-    (out, toggle)
+    (out, toggles)
 }
 
 /// `── 50 · new chat · # topic · title ─────`, and `✕` at the end if `closable`.
@@ -217,10 +252,17 @@ fn weight(t: &Turn) -> usize {
         .sum()
 }
 
-/// The wrapped bodies: for each turn, the width, the weight and the steps
-/// they were made with, and the line that stands for the steps. A transcript
+/// The wrapped bodies: for each turn, the width, the weight, the steps and the
+/// prompt they were made with, and the lines that take a click. A transcript
 /// only grows.
-pub(super) type Bodies = HashMap<Key, ((usize, usize, Steps), Rc<Vec<Line<'static>>>, Option<usize>)>;
+pub(super) type Bodies = HashMap<
+    Key,
+    (
+        (usize, usize, Steps, Prompt),
+        Rc<Vec<Line<'static>>>,
+        Vec<(usize, Kind)>,
+    ),
+>;
 impl App {
     /// Rebuilds the rows. The turn at the top of the screen stays there
     /// when something above it folds or grows.
@@ -297,9 +339,15 @@ impl App {
                 own(Kind::Body, Line::from(""));
             }
             let live = !self.accordion && chat.doing == Doing::Running && k + 1 == turns.len() && Some(key) != last;
+            let task = match chat.task && k == 0 {
+                false => Prompt::Own,
+                true if self.tasks.contains(&key) => Prompt::Opened,
+                true => Prompt::Task,
+            };
             if live && !self.unfolded.contains(&id) {
-                for l in prompt_lines(&turn.prompt, width) {
-                    own(Kind::Body, l);
+                let (lines, folds) = prompt(turn, width, task);
+                for (i, l) in lines.into_iter().enumerate() {
+                    own(if folds && i == 0 { Kind::Task } else { Kind::Body }, l);
                 }
                 let now = match turn.entries.last() {
                     Some(Entry::User(s) | Entry::Assistant(s)) => s.lines().next_back().unwrap_or_default(),
@@ -324,20 +372,20 @@ impl App {
                 _ if self.steps.contains(&key) => Steps::Opened,
                 _ => Steps::Hidden,
             };
-            let made = (width, weight(turn), steps);
-            let (lines, toggle) = match self.bodies.get(&key) {
-                Some((with, lines, toggle)) if *with == made => (lines.clone(), *toggle),
+            let made = (width, weight(turn), steps, task);
+            let (lines, toggles) = match self.bodies.get(&key) {
+                Some((with, lines, toggles)) if *with == made => (lines.clone(), toggles.clone()),
                 _ => {
-                    let (lines, toggle) = body(turn, width, steps);
+                    let (lines, toggles) = body(turn, width, steps, task);
                     let lines = Rc::new(lines);
-                    self.bodies.insert(key, (made, lines.clone(), toggle));
-                    (lines, toggle)
+                    self.bodies.insert(key, (made, lines.clone(), toggles.clone()));
+                    (lines, toggles)
                 }
             };
             rows.extend((0..lines.len()).map(|i| Row {
                 key,
                 conv,
-                kind: if toggle == Some(i) { Kind::Steps } else { Kind::Body },
+                kind: toggles.iter().find(|t| t.0 == i).map_or(Kind::Body, |t| t.1),
                 text: Text::Body(lines.clone(), i),
             }));
             // Above siblings, only in the conversation the chat counts for: an

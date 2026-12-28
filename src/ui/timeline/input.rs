@@ -66,10 +66,15 @@ impl App {
                 }
                 self.layout(self.width);
             }
-            Kind::Steps => {
+            Kind::Steps | Kind::Task => {
                 let (key, top) = (row.key, self.top);
-                if !self.steps.remove(&key) {
-                    self.steps.insert(key);
+                let opened = if kind == Kind::Task {
+                    &mut self.tasks
+                } else {
+                    &mut self.steps
+                };
+                if !opened.remove(&key) {
+                    opened.insert(key);
                 }
                 self.layout(self.width);
                 // Only what is under the click moved.
