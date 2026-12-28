@@ -264,6 +264,8 @@ fn pi_chats_run_headless_too() {
         c.seed
     );
     sees(&env, &format!("→ {}", c.title));
+    // The parent has the same title: until its usage goes, the prompt is its.
+    wait_for("the prompt on the child", || !screen(&env).contains("pi 95%"));
 
     // It ends in the middle: said why, not by its first warning, and the line
     // is kept.
