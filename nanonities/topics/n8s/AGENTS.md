@@ -748,8 +748,18 @@ Decided:
    session knows, and most lines are follow-ups. Built
    (`embedding::preload`): the model loads in the background when n8s opens
    and when the user types in n8s's own prompts, asked at most once a minute.
-   Not built, only if lines still miss their score: a late score that shows a
-   hint with a key to open the line as its own chat.
+   Changed (2026-12-28, nitty 324) for a line whose score does not come in
+   2 s: it goes into the current chat at once, is scored in the background,
+   for minutes if need be, and moves to a chat of its own when it is a new
+   subject. A line with a score in time is still judged before it is sent.
+   Built (`src/app/late_line.rs`). As built, not discussed:
+   - All that was written after the line moves with it. A turn that still
+     runs is stopped; the new chat is told what the old one replied, and not
+     to do it twice; the old chat is told at its next line that it moved.
+   - `Alt+Shift+s` keeps it, for 5 s before the move. The new chat is shown
+     only if the old one is, and no key was pressed for 3 s.
+   - After an hour without a score the line stays. A late line is not split,
+     and one in a chat over budget is handed off as before.
    Lines kept with `Alt+Shift+s` and chats moved by hand are saved in
    `.nanonities/similarity.jsonl`, as cases for the next test.
 4. Decided (2026-12-22): an unsure score offers the cut. No model is
@@ -792,11 +802,18 @@ Decided:
      so no line of this project had a score in time. Now the median is about
      0.5 s, on a busy computer (load 12 to 17); not measured on an idle one.
      In a burst of load one text still took 8.5 s: the next point is for that.
+   - The similarity process ends when its binary is replaced (nitty 321).
+     Before, a busy one was never idle, so one from
+     before that optimisation ran on for a day, at 20 s a text, and no new
+     subject was found. `publish.sh` builds in `target/publish`: the test
+     build of the crate `n8s` has no optimised libraries, and had replaced
+     `target/debug/n8s`.
    - A missing score is never final: the line is not held up, and its place
      is checked again when the score arrives. A new chat placed without all
      its scores keeps `late-place` in its folder until then
      (`src/app/late.rs`), and is placed by the rule for a new line. A line
-     sent into an existing chat has that chat checked by regrouping.
+     sent into an existing chat has that chat checked by regrouping, and
+     itself moves (point 3, nitty 324) when it is a new subject.
    - A waiting line holds back regrouping for its own chat only. Chat 67,
      waiting since 2026-12-23, had stopped it for the whole project.
    Of the same decision:
@@ -1608,15 +1625,19 @@ that need the embedding model run with `cargo test --test shift
 model); all others run with `N8S_SIMILARITY=off`.
 `tests/start.rs` runs the real `n8s` in terminals of a second tmux server;
 `tests/chat.rs` (once `m1.rs`) follows one chat, `tests/workspace.rs` (once
-`m2.rs`) the workspace. `tests/headless_pi.rs` fails now and then when the
-machine is busy (seen 2026-12-25, on `main` too): run it again alone.
-`tests/switch_login.rs` often fails at its last check, also alone (5 of 8 runs
-on `main`, 2026-12-28): the question about the switch is still on the screen.
+`m2.rs`) the workspace. No test is known to be flaky (nitty 327,
+2026-12-28: `headless_pi` 60 of 60, `switch_login` 10 of 10).
+crossterm's default event source loses a key that comes together with a resize,
+until the next key: `Cargo.toml` asks for its `use-dev-tty`, and
+`tests/keys.rs` checks it. That source reads nothing with a zero timeout, so a
+loop that takes what is queued polls with `ui::QUEUED` (1 ms).
 `tests/common/environment.rs` removes `N8S_*`, `TMUX*` and `CLAUDE*` before
 any test starts, and sets one time zone, so `cargo test` also passes inside a chat; every new file
-in `tests/` needs `mod common;` for it. CI (`.github/workflows/ci.yml`) runs
+in `tests/` needs `mod common;` for it (not `keys.rs`, which starts no n8s). CI (`.github/workflows/ci.yml`) runs
 `cargo fmt --check` (120 columns), clippy with `-D warnings`, and the tests;
-it has not run yet, there was no push.
+it first ran on 2026-12-28. Its tmux is Ubuntu's 3.4, which lacks
+`pane_last_output_time`: `Tmux::panes` then takes `window_activity` (nitty
+323). Its stable clippy can be newer than the local one.
 
 Prompts starting with `<agent-message` or `<task-notification` are not
 the user's lines, so they are not judged. Chat files are written through a
@@ -1740,6 +1761,9 @@ rename.
   and the undo; `ui/sidebar/work.rs` runs it on a thread.
 - `src/app/late.rs`: `late-place`, what a chat placed without all its scores
   keeps until it is placed again. `tests/late.rs`, with a fake model.
+- `src/app/late_line.rs`: `late-lines.json`, the lines sent
+  without a score; `check` asks again (every 3 s, on a thread of
+  `ui/sidebar/work.rs`), `go` moves one. `tests/late_line.rs`, a fake model.
 - `src/app/shift.rs`: the subject cut: `judge` (shared by both hooks),
   `offer`, `keep_here`, `accept`; claude's hook (`claude_submit`).
   `src/domain/shift.rs`: `SubjectShift`, the states of a held line (on offer,
