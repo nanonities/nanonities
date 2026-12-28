@@ -1,3 +1,9 @@
+# Both packages have a binary `n8s`, and one target folder cannot hold two: a
+# plain `cargo build` builds only this one. The other: `cargo build -p n8s`.
+[workspace]
+members = ["crates/n8s"]
+default-members = ["."]
+
 [package]
 name = "nanonities"
 version = "0.1.0"
@@ -6,10 +12,12 @@ description = "A tree of short LLM agent sessions: one subject per session, a re
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/nanonities/nanonities"
 readme = "README.md"
+# What crates.io gets: nothing internal.
+include = ["/src", "/tests", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
 
 [[bin]]
 name = "n8s"
-path = "src/cli/main.rs"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1.0.105"

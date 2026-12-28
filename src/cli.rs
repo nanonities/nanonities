@@ -1,30 +1,32 @@
-//! The `n8s` binary: one function per command. What a command does is in the
-//! library; here its arguments go in and what came of it is printed.
+//! The command line of `n8s`: one function per command. What a command does is in
+//! the other layers; here its arguments go in and what came of it is printed.
 
 mod args;
 mod hooks;
 
 use self::args::{ApprovalsCmd, Cli, Cmd, TopicCmd};
+use crate::app::ctx::{Ctx, this_binary};
+use crate::app::launch::Opened;
+use crate::app::login::Login;
+use crate::app::run::{self, Closed};
+use crate::app::{create, feedback, lock, moves, regroup, shift};
+use crate::domain::classify::Verdict;
+use crate::domain::config::Layer;
+use crate::domain::nitty::{NittyId, RETURN, State};
+use crate::domain::search::{self, Field};
+use crate::domain::split::Plan;
+use crate::harness::{approve, drive};
+use crate::store::topics::{self, Topics};
+use crate::store::{Store, embedding, held, note, notice};
+use crate::ui::{feedback_popup, home, login_popup, pane, sidebar, timeline, view};
 use anyhow::Result;
 use clap::Parser;
-use nanonities::app::ctx::{Ctx, this_binary};
-use nanonities::app::launch::Opened;
-use nanonities::app::login::Login;
-use nanonities::app::run::{self, Closed};
-use nanonities::app::{create, feedback, lock, moves, regroup, shift};
-use nanonities::domain::classify::Verdict;
-use nanonities::domain::config::Layer;
-use nanonities::domain::nitty::{NittyId, RETURN, State};
-use nanonities::domain::search::{self, Field};
-use nanonities::domain::split::Plan;
-use nanonities::harness::{approve, drive};
-use nanonities::store::topics::{self, Topics};
-use nanonities::store::{Store, embedding, held, note, notice};
-use nanonities::ui::{feedback_popup, home, login_popup, pane, sidebar, timeline, view};
 use std::collections::BTreeMap;
 use std::path::Path;
 
-fn main() -> Result<()> {
+/// Runs the command line of this process. The binary `n8s` is only a call to it,
+/// in this package and in the package `n8s`.
+pub fn main() -> Result<()> {
     let cwd = std::env::current_dir()?;
     let store = || Store::find(&cwd);
     let ctx = || Ctx::new(Store::find(&cwd)?);
@@ -141,7 +143,7 @@ fn list(ctx: &Ctx) -> Result<()> {
 
 fn search(store: &Store, words: &str) -> Result<()> {
     let hits = search::search(
-        &nanonities::app::conversation::docs_with_said(store)?,
+        &crate::app::conversation::docs_with_said(store)?,
         words,
         search::EXCERPT,
     );
@@ -164,7 +166,7 @@ fn search(store: &Store, words: &str) -> Result<()> {
 
 fn find(store: &Store, words: &str) -> Result<()> {
     let me = hooks::chat();
-    let found = nanonities::app::find::run(store, me, words)?;
+    let found = crate::app::find::run(store, me, words)?;
     if found.is_empty() {
         eprintln!("nothing found");
     }
