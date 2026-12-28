@@ -14,6 +14,7 @@ use crate::store::flow::Flows;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use ratatui::style::Color;
 use ratatui::text::Line;
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -54,11 +55,37 @@ fn app(turns: Vec<(NittyId, Vec<Turn>)>, running: &[NittyId]) -> App {
 }
 
 fn text(app: &App) -> Vec<String> {
-    app.rows
-        .iter()
-        .map(|r| r.line().to_string())
-        .filter(|l| !l.is_empty())
-        .collect()
+    app.rows.iter().filter_map(|r| said(&r.line())).collect()
+}
+
+/// A row's words, without the box around a prompt.
+fn said(line: &Line) -> Option<String> {
+    let line = line.to_string();
+    let inside = line.strip_prefix("│ ").and_then(|l| l.strip_suffix(" │"));
+    let words = inside.map_or(line.as_str(), str::trim);
+    (!words.is_empty() && !words.starts_with(['╭', '╰'])).then(|| words.to_string())
+}
+
+#[test]
+fn a_prompt_stands_in_a_grey_box() {
+    let prompt = |s: &str, width| body(&turn(1, s, ""), width, Steps::Live, Prompt::Own).0;
+    let lines = prompt("ab 漢字 cd\ne", 16);
+    let rows: Vec<String> = lines.iter().take(4).map(|l| l.to_string()).collect();
+    assert_eq!(
+        rows,
+        [
+            "╭──────────────╮",
+            "│ › ab 漢字 cd │",
+            "│   e          │",
+            "╰──────────────╯"
+        ]
+    );
+    assert!(lines[..4].iter().all(|l| l.width() == 16));
+    let color = |s: &ratatui::text::Span| s.style.fg;
+    assert_eq!(color(&lines[1].spans[0]), Some(Color::DarkGray));
+    assert_eq!(color(&lines[1].spans[1]), Some(Color::Gray));
+    // No room for a box.
+    assert_eq!(prompt("a", 8)[0].to_string(), "› a");
 }
 
 #[test]
@@ -451,8 +478,7 @@ fn the_parents_text_is_above_each_of_two_siblings() {
         a.rows
             .iter()
             .filter(|r| r.conv == NittyId(end) && r.kind != Kind::Divider)
-            .map(|r| r.line().to_string())
-            .filter(|l| !l.is_empty())
+            .filter_map(|r| said(&r.line()))
             .collect::<Vec<_>>()
     };
     assert_eq!(block(2), ["› top", "TOP", "› left", "LEFT"]);
@@ -616,13 +642,13 @@ fn many_tool_calls_fold_to_a_count() {
         prompt: "p".into(),
         entries: (1..=n).map(|i| Entry::Tool(format!("t{i}"))).collect(),
     };
-    assert_eq!(body(&tools(3), 40, Steps::Live, Prompt::Own).0.len(), 5);
+    assert_eq!(body(&tools(3), 40, Steps::Live, Prompt::Own).0.len(), 7);
     let many: Vec<String> = body(&tools(9), 40, Steps::Live, Prompt::Own)
         .0
         .iter()
-        .map(Line::to_string)
+        .filter_map(said)
         .collect();
-    assert_eq!(many, ["› p", "", "⚙ 9 tool calls, the last one:", "⚙ t9"]);
+    assert_eq!(many, ["› p", "⚙ 9 tool calls, the last one:", "⚙ t9"]);
 }
 
 /// A turn that says and does some things before its answer.
@@ -669,6 +695,7 @@ fn the_steps_hide_once_the_answer_is_there() {
 fn a_task_of_n8s_hides_once_the_chat_works_on_it() {
     let task = "1. one\n2. two\n3. three";
     let whole = ["› 1. one", "› 2. two", "› 3. three"];
+    let own = ["› 1. one", "2. two", "3. three"];
     let started = Turn {
         entries: Vec::new(),
         ..turn(10, task, "")
@@ -684,7 +711,7 @@ fn a_task_of_n8s_hides_once_the_chat_works_on_it() {
     a.layout(40);
     let folded = "▸ 3 task lines · click to expand";
     assert_eq!(text(&a)[1..5], [folded, "▸ 3 steps", "The", "answer."]);
-    assert_eq!(text(&a)[5..8], whole);
+    assert_eq!(text(&a)[5..8], own);
     let at = a.rows.iter().position(|r| r.kind == Kind::Task).unwrap() as u16;
     a.click(at);
     assert_eq!(
@@ -700,7 +727,7 @@ fn a_task_of_n8s_hides_once_the_chat_works_on_it() {
     a.turns.insert(NittyId(1), Rc::new(vec![worked(10, task)]));
     a.chats.get_mut(&NittyId(1)).unwrap().task = false;
     a.layout(40);
-    assert_eq!(text(&a)[1..4], whole);
+    assert_eq!(text(&a)[1..4], own);
 }
 
 #[test]

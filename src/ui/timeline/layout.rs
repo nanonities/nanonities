@@ -60,10 +60,34 @@ impl Row {
     }
 }
 
+/// A box needs this many columns.
+const BOX: usize = 12;
+
+/// The user's own words, in a box like the one they are typed in, but darker.
+fn boxed(prompt: &str, width: usize) -> Vec<Line<'static>> {
+    if width < BOX {
+        return prompt_lines(prompt, width);
+    }
+    let room = width - 6;
+    let edge = |l: &str, r: &str| Line::from(format!("{l}{}{r}", "─".repeat(width - 2))).dark_gray();
+    let mut out = vec![edge("╭", "╮")];
+    out.extend(wrap(prompt, room).into_iter().enumerate().map(|(i, l)| {
+        let text = Span::raw(l).gray();
+        let pad = " ".repeat(room.saturating_sub(text.width()));
+        Line::from(vec![
+            Span::raw(if i == 0 { "│ › " } else { "│   " }).dark_gray(),
+            text,
+            Span::raw(format!("{pad} │")).dark_gray(),
+        ])
+    }));
+    out.push(edge("╰", "╯"));
+    out
+}
+
 fn prompt_lines(prompt: &str, width: usize) -> Vec<Line<'static>> {
     wrap(prompt, width.saturating_sub(2))
         .into_iter()
-        .map(|l| Line::from(vec![Span::raw("› ").dark_gray(), Span::raw(l).bold()]))
+        .map(|l| Line::from(vec![Span::raw("› ").dark_gray(), Span::raw(l).gray()]))
         .collect()
 }
 
@@ -110,7 +134,7 @@ pub(super) enum Steps {
 /// How a turn shows its prompt.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum Prompt {
-    /// The user's own: always whole.
+    /// The user's own: always whole, in a box.
     Own,
     /// A task that n8s wrote: hidden once something follows it.
     Task,
@@ -120,8 +144,11 @@ pub(super) enum Prompt {
 
 /// The lines of a turn's prompt, and whether the first one stands for the task.
 fn prompt(t: &Turn, width: usize, show: Prompt) -> (Vec<Line<'static>>, bool) {
+    if show == Prompt::Own {
+        return (boxed(&t.prompt, width), false);
+    }
     let mut lines = prompt_lines(&t.prompt, width);
-    if show == Prompt::Own || t.entries.is_empty() || lines.len() <= TASK {
+    if t.entries.is_empty() || lines.len() <= TASK {
         return (lines, false);
     }
     let count = lines.len();
