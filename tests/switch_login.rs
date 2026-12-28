@@ -64,5 +64,9 @@ fn a_yes_waits_for_the_login_of_the_other_harness() {
     });
     assert_eq!(store.get(NittyId(3)).unwrap().parent(), Some(NittyId(2)));
     assert_eq!(fs::read_to_string(pi.with_extension("login")).unwrap(), "xai k\n");
+    // It goes when the pane next reads the chats, and stays away.
+    wait_for("the question to go", || {
+        !t.capture(home).unwrap().contains("Should I switch")
+    });
     not_asked(&env, home);
 }
