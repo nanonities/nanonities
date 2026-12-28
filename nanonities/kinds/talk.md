@@ -151,6 +151,10 @@ Decided (2026-12-22, nitties 30 and 31):
   internal files (decisions, topics, scripts). Only the maintainer publishes.
   Built in nitty 321: `crates/n8s` is a workspace member that a plain `cargo
   build` leaves out; `include` in the root `Cargo.toml` lists what is packed.
+- Decided (2026-12-28, nitty 329; built): `publish.sh` raises the version
+  itself (patch, or `minor`, `major`, `<x.y.z>` as its argument) and commits
+  it. After a release that stopped halfway, a run without an argument
+  publishes what is missing and raises nothing.
 
 ## Working rules
 
