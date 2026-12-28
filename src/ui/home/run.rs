@@ -174,6 +174,7 @@ impl<'a> Pane<'a> {
         loop {
             self.start_over();
             self.read();
+            self.entered();
             self.arrived();
             self.home.follow_band(&self.ctx.store);
             self.shortcuts();
@@ -256,6 +257,21 @@ impl<'a> Pane<'a> {
             (self.switching, self.loaded) = (None, None);
             self.home.switching = false;
             self.home.status = done.unwrap_or_else(|e| format!("no switch: {e:#}"));
+        }
+    }
+
+    /// Sends the line entered while the one before it was on its way. After
+    /// [`Run::read`]: that line may have opened the chat this one goes to.
+    fn entered(&mut self) {
+        if let Some(text) = self.home.entered_due() {
+            if let Err(e) = self.send(text.clone(), false) {
+                self.home.sending = self.in_flight.is_some();
+                if self.in_flight.is_none() {
+                    self.home.editor.restore(&text);
+                }
+                self.home.status = format!("{e:#}");
+            }
+            let _ = fs::write(&self.draft, self.home.editor.text());
         }
     }
 

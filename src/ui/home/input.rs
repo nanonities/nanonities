@@ -95,6 +95,9 @@ impl Home {
         let after = self.editor.text();
         if after != before {
             self.suggestions.typed(&after);
+            if self.entered.take().is_some() {
+                self.status.clear();
+            }
         }
         action
     }
@@ -255,6 +258,9 @@ impl Home {
             return Action::None;
         }
         self.report = None;
+        if k.code == KeyCode::Esc && self.entered.take().is_some() {
+            self.status.clear();
+        }
         if self.suggests(&k) {
             return Action::None;
         }
@@ -332,7 +338,12 @@ impl Home {
                         return self.reply(text, now);
                     }
                     if self.sending {
-                        self.status = "the line before this one is still on its way".into();
+                        self.entered = Some(super::Entered {
+                            text,
+                            to: self.destination(),
+                            due: false,
+                        });
+                        self.status = "goes after the line before it, which is still on its way".into();
                         return Action::None;
                     }
                     let again = self.cold_here().is_some();

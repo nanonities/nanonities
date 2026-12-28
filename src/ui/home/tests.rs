@@ -1440,6 +1440,54 @@ fn a_sent_line_says_what_became_of_it_and_is_not_lost() {
 }
 
 #[test]
+fn a_line_entered_while_another_is_on_its_way_goes_after_it() {
+    let press = |h: &mut Home, code| h.event(Event::Key(KeyEvent::new(code, KeyModifiers::NONE)), Instant::now());
+    let entered = || {
+        let (mut h, d) = home(Live::default());
+        h.sent();
+        h.editor.insert("the next");
+        assert_eq!(press(&mut h, KeyCode::Enter), Action::None);
+        assert!(h.status.contains("still on its way"));
+        assert_eq!(h.entered_due(), None, "not before the other arrived");
+        (h, d)
+    };
+    let arrive = |h: &mut Home, sent| h.arrived("a line", sent, Instant::now());
+
+    let (mut h, _d) = entered();
+    arrive(&mut h, Ok(Sent::Here));
+    assert_eq!(h.entered_due().as_deref(), Some("the next"));
+    assert_eq!((h.editor.text().as_str(), h.entered_due()), ("", None), "once");
+
+    // The line before it opened a chat: it goes there, or nowhere.
+    let (mut h, _d) = entered();
+    arrive(&mut h, Ok(Sent::New(NittyId(2))));
+    h.target = Some(Target::Chat(NittyId(2)));
+    assert_eq!(h.entered_due().as_deref(), Some("the next"));
+    let (mut h, _d) = entered();
+    arrive(&mut h, Ok(Sent::New(NittyId(2))));
+    assert_eq!((h.entered_due(), h.status.as_str()), (None, NOT_SENT));
+    assert_eq!(h.editor.text(), "the next");
+
+    // Changed, or taken back with an esc.
+    for code in [KeyCode::Char('x'), KeyCode::Esc] {
+        let (mut h, _d) = entered();
+        press(&mut h, code);
+        arrive(&mut h, Ok(Sent::Here));
+        assert_eq!((h.entered_due(), h.status.as_str()), (None, ""));
+        assert!(h.editor.text().starts_with("the next"));
+    }
+
+    // The line before it waits for a cut, or came back.
+    let (mut h, _d) = entered();
+    arrive(&mut h, Ok(Sent::NewSubject));
+    assert_eq!((h.entered_due(), h.status.as_str()), (None, NOT_SENT));
+    let (mut h, _d) = entered();
+    arrive(&mut h, Err(anyhow::anyhow!("no model")));
+    assert_eq!((h.entered_due(), h.status.as_str()), (None, "no model"));
+    assert_eq!(h.editor.text(), "a line\nthe next");
+}
+
+#[test]
 fn a_line_for_a_cold_chat_comes_back_and_goes_on_or_is_sent_anyway() {
     let enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE);
     let now = Instant::now();

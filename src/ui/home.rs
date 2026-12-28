@@ -99,6 +99,8 @@ pub struct Home {
     switching: bool,
     /// A line is being judged and sent.
     sending: bool,
+    /// Enter was pressed on the next line meanwhile: it goes after that one.
+    entered: Option<Entered>,
     /// The chat whose cache is cold, and the tokens a line would send again:
     /// the line is back in the input, and the next enter sends it anyway.
     cold: Option<(NittyId, u64)>,
@@ -130,6 +132,16 @@ pub struct Home {
     new_waits: bool,
     held: Vec<NittyId>,
 }
+
+/// A line entered while the one before it was on its way.
+struct Entered {
+    text: String,
+    to: Target,
+    /// The line before it has arrived.
+    due: bool,
+}
+
+const NOT_SENT: &str = "not sent yet: ↵ sends it";
 
 impl Home {
     /// Where the next line goes: a conversation's latest chat. A proposal is
@@ -253,6 +265,7 @@ impl Home {
     /// A line leaves the input: every chat folds but the one it is for.
     fn sent(&mut self) {
         self.sending = true;
+        self.entered = None;
         self.wrote = true;
         self.report = None;
         self.held_since = None;
@@ -276,6 +289,12 @@ impl Home {
     fn arrived(&mut self, text: &str, sent: Result<Sent>, now: Instant) {
         self.sending = false;
         self.held_since = matches!(sent, Ok(Sent::NewSubject)).then_some(now);
+        // Only after a line that went to a chat is it clear where the next goes.
+        let went = match sent {
+            Ok(Sent::Here) => Some(None),
+            Ok(Sent::New(id)) => Some(Some(id)),
+            _ => None,
+        };
         self.status = match sent {
             Ok(Sent::Here | Sent::New(_) | Sent::NewSubject | Sent::Popup) => String::new(),
             Ok(Sent::Cold(id, tokens)) => {
@@ -292,5 +311,36 @@ impl Home {
                 format!("{e:#}")
             }
         };
+        match (went, &mut self.entered) {
+            (Some(new), Some(e)) => {
+                e.to = new.map_or(e.to, Target::Chat);
+                e.due = true;
+            }
+            (None, Some(_)) => self.not_sent(),
+            (_, None) => {}
+        }
+    }
+
+    /// The line entered while another was on its way, once that has arrived
+    /// and the target was read again. It stays in the input if it was changed,
+    /// if the user went elsewhere, or if a question came that it would answer.
+    fn entered_due(&mut self) -> Option<String> {
+        let e = self.entered.take_if(|e| e.due)?;
+        if self.editor.text() == e.text && self.destination() == e.to && self.typing().is_none() {
+            return Some(self.editor.take());
+        }
+        self.entered = Some(e);
+        self.not_sent();
+        None
+    }
+
+    /// Forgets the enter, and says so if its line still waits in the input.
+    fn not_sent(&mut self) {
+        if let Some(e) = self.entered.take()
+            && self.status.is_empty()
+            && self.editor.text() == e.text
+        {
+            self.status = NOT_SENT.into();
+        }
     }
 }
