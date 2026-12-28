@@ -4,6 +4,7 @@ use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::headless::{CONFIRM, PATIENCE, drives, running, send, stop, takes, wait};
 use crate::app::home_pane::{self, HOME, Report, home, in_main, show};
+use crate::app::late_line;
 use crate::app::login;
 use crate::app::returns;
 use crate::app::run::{self, closed};
@@ -162,6 +163,8 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str, anyway: bool) -> Result<Sent> {
             && matches!(verdict, Verdict::Same | Verdict::Budget)
             && let Some(tokens) = cold(ctx, &n)?
         {
+            // Not sent: it is judged again when it is.
+            late_line::forget(&n, text)?;
             return Ok(Sent::Cold(id, tokens));
         }
         match verdict {

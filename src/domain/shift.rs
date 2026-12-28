@@ -8,6 +8,9 @@ use std::time::Duration;
 
 /// How long a line waits for the user to keep it in its session.
 pub const WAIT: Duration = Duration::from_secs(1);
+/// The same for a line that is in its session already: nothing waits for it,
+/// and the user may be looking elsewhere. A starting value.
+pub const LATE_WAIT: Duration = Duration::from_secs(5);
 
 /// The states of a held line. Without one, no line is held.
 #[derive(Debug, PartialEq, Eq)]
@@ -50,6 +53,9 @@ pub enum HoldReason {
     Budget,
     /// Several subjects.
     Split(Plan),
+    /// A new subject, but its session has the line already: the scores came
+    /// late.
+    Late,
 }
 
 /// What a line that was not refused becomes.
@@ -61,11 +67,18 @@ pub enum Accepted {
     Split(String, Plan),
     /// It waits on, for its session's handoff.
     HandingOff(HandingOff),
+    /// It leaves the session that has it.
+    Moved(String),
 }
 
 impl Offer {
     pub fn is_due(&self, now: u64) -> bool {
-        u128::from(now.saturating_sub(self.since)) >= WAIT.as_millis()
+        let wait = if self.reason == HoldReason::Late {
+            LATE_WAIT
+        } else {
+            WAIT
+        };
+        u128::from(now.saturating_sub(self.since)) >= wait.as_millis()
     }
 
     pub fn accept(self) -> Accepted {
@@ -73,6 +86,7 @@ impl Offer {
             HoldReason::NewSubject => Accepted::NewSubject(self.line),
             HoldReason::Budget => Accepted::HandingOff(HandingOff { line: self.line }),
             HoldReason::Split(plan) => Accepted::Split(self.line, plan),
+            HoldReason::Late => Accepted::Moved(self.line),
         }
     }
 }
@@ -115,6 +129,8 @@ mod tests {
             [0, 5_000, 5_999, 6_000].map(|now| o.is_due(now)),
             [false, false, false, true]
         );
+        let late = offer(HoldReason::Late);
+        assert_eq!([6_000, 9_999, 10_000].map(|now| late.is_due(now)), [false, false, true]);
     }
 
     #[test]

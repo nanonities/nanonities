@@ -374,6 +374,7 @@ impl<'a> Pane<'a> {
         self.start_builds();
         self.start_relays();
         self.start_fallbacks();
+        self.work.check_late(self.ctx);
         self.regroup();
         // Last, so that nothing above is still pending.
         self.end_idle();
@@ -392,6 +393,7 @@ impl<'a> Pane<'a> {
         for id in shift::due(&self.ctx.store).unwrap_or_default() {
             self.came_of(match shift::accept(self.ctx, id) {
                 Ok(Done::HandingOff) => format!("{id}: over budget; writing its handoff."),
+                Ok(Done::Moved(new)) => format!("{id}: its line was a new subject; it moved to {new}."),
                 Ok(Done::Opened(new)) => format!("{id}: new subject opened {}.", ids_of(&new)),
                 Err(e) => format!("{e:#}"),
             });

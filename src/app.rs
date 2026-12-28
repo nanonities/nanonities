@@ -13,6 +13,7 @@ pub mod headless;
 pub mod home_pane;
 pub mod idle;
 pub mod late;
+pub mod late_line;
 pub mod launch;
 pub mod lock;
 pub mod login;
