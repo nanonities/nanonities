@@ -195,7 +195,7 @@ fn nothing_moves_while_the_user_is_at_work_or_without_scores() {
     assert_eq!(ask(&|_, _| Alike::Later), Came::Later);
     assert_eq!(ask(&|_, t| Alike::Scores(vec![None; t.len()])), Came::Later);
     // What `N8S_SIMILARITY=off` answers.
-    assert_eq!(ask(&|_, _| Alike::Never), Came::Settled);
+    assert_eq!(ask(&|_, _| Alike::Never), Came::NoModel);
     assert_eq!(parent(&s, 3), Some(id(1)));
     // With a model after all, it is asked again.
     assert_eq!(run(&s, SAUCE), moved(&[3]));
@@ -372,4 +372,52 @@ fn a_moved_chat_is_told_only_what_changes_from_then_on() {
     fs::write(at("nanonities/topics/food/AGENTS.md"), "# Food\nsalt\npepper\n").unwrap();
     assert!(notice::take(&s, &n).unwrap().unwrap().contains("+pepper"));
     assert!(n.file(NITTY).exists());
+}
+
+/// 4 was placed under 1, where it was typed, before its scores were there.
+fn late() -> (tempfile::TempDir, Store) {
+    let (d, s) = misplaced();
+    let n = s.get(chat(&s, Some(1), "tomato")).unwrap();
+    let home = vec!["rust chat".into(), "a reply".into()];
+    Late::new("tomato line here", id(1), home, Some(id(1)))
+        .keep(&n)
+        .unwrap();
+    (d, s)
+}
+
+#[test]
+fn a_late_score_has_the_place_checked_again() {
+    // Unlike the chat it was typed in, and not enough like another: a new line
+    // goes to the top. Regrouping alone would leave it.
+    let (_d, s) = late();
+    assert_eq!(check_by(&s, &CFG, &|_, _| Alike::Later, &free).unwrap(), Came::Later);
+    assert_eq!(parent(&s, 4), Some(id(1)));
+    let like = &[("tomato", "pasta", 0.68), ("tomato", "rust", 0.5)];
+    let shown = || Some(BTreeSet::from([id(4)]));
+    assert_eq!(check_by(&s, &CFG, &scores(like), &shown).unwrap(), Came::Settled);
+    assert_eq!(run(&s, like), moved(&[4]), "once the user has left it");
+    assert_eq!(parent(&s, 4), None);
+    assert_eq!(Late::of(&s.get(id(4)).unwrap()), None);
+    assert_eq!(undo(&s).unwrap(), [id(4)]);
+    assert_eq!(run(&s, like), Came::Settled, "put back, it stays");
+
+    // Like the reply it was typed after.
+    let (_d, s) = late();
+    let like = &[
+        ("tomato", "pasta", 0.68),
+        ("tomato", "rust", 0.5),
+        ("tomato", "a", 0.67),
+    ];
+    assert_eq!(run(&s, like), Came::Settled);
+    assert_eq!(parent(&s, 4), Some(id(1)));
+    assert_eq!(Late::of(&s.get(id(4)).unwrap()), None);
+}
+
+#[test]
+fn a_late_score_does_not_move_what_the_user_placed() {
+    let (_d, s) = late();
+    moves::move_to(&s, id(4), Some(id(3))).unwrap();
+    let like = &[("tomato", "pasta", 0.9), ("tomato", "rust", 0.3)];
+    assert_eq!(run(&s, like), Came::Settled);
+    assert_eq!(parent(&s, 4), Some(id(3)));
 }

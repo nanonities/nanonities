@@ -29,3 +29,8 @@ pulldown-cmark = { version = "0.13", default-features = false }
 [dev-dependencies]
 ctor = "1.0.15"
 tempfile = "3.27.0"
+
+# The similarity model runs in the libraries: without this a text took 13 s
+# in the debug build. It costs time only when the libraries are first built.
+[profile.dev.package."*"]
+opt-level = 3

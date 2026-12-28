@@ -16,6 +16,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const FAKE: &str = r#"#!/bin/sh
@@ -92,12 +93,16 @@ pub fn setup() -> Option<Env> {
 
 /// For a test that needs the similarity model: waits until it answers. The
 /// first time it is downloaded, 640 MB.
-pub fn model() {
+#[must_use = "the model is this test's until the guard is dropped"]
+pub fn model() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    // A test that failed gives its turn on.
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     embedding::enable(PathBuf::from(env!("CARGO_BIN_EXE_n8s")));
     let end = Instant::now() + Duration::from_mins(15);
     loop {
         match embedding::scores("a line", &["a text".into()], 1, embedding::FOR_A_LINE) {
-            Alike::Scores(s) if s[0].is_some() => return,
+            Alike::Scores(s) if s[0].is_some() => return turn,
             Alike::Never => panic!("no similarity model: run with `-- --ignored`; see ~/.cache/nanonities"),
             _ => assert!(Instant::now() < end, "the model did not come"),
         }

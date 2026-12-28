@@ -20,6 +20,7 @@
 use crate::app::alike::{self, Chats, Until};
 use crate::app::create;
 use crate::app::ctx::Ctx;
+use crate::app::late::{self, Late, Place};
 use crate::app::run;
 use crate::domain::classify::{self, Verdict};
 use crate::domain::clock;
@@ -36,6 +37,7 @@ use crate::domain::turn;
 use crate::harness::thread::claude_user_lines;
 use crate::store::Store;
 use crate::store::cases::{self, Case};
+use crate::store::embedding;
 use crate::store::held::{self, through};
 use crate::store::notice;
 use anyhow::{Context, Result};
@@ -305,8 +307,8 @@ pub fn accept(ctx: &Ctx, id: NittyId) -> Result<Done> {
     let offer = held::offer(&n)?.with_context(|| format!("nitty {id}: no line waits"))?;
     match offer.accept() {
         Accepted::NewSubject(line) => {
-            let parent = placement(ctx, &n, &line);
-            Ok(Done::Opened(vec![open_subject(ctx, &n, parent, &line)?]))
+            let place = placed(ctx, &n, &line);
+            Ok(Done::Opened(vec![open_subject(ctx, &n, &place, &line)?]))
         }
         Accepted::Split(line, plan) => Ok(Done::Opened(open_split(ctx, &n, &line, plan)?)),
         Accepted::HandingOff(waits) => {
@@ -314,7 +316,13 @@ pub fn accept(ctx: &Ctx, id: NittyId) -> Result<Done> {
                 Some(pane) => ask_handoff(ctx, &n, &waits, &pane)?,
                 // Nothing to hand off from: the line opens a child without one.
                 // It goes on with this chat's topic, so nothing is looked for.
-                None => drop(open_subject(ctx, &n, Some(n.id), &waits.line)?),
+                None => {
+                    let under = Place {
+                        parent: Some(n.id),
+                        late: None,
+                    };
+                    open_subject(ctx, &n, &under, &waits.line)?;
+                }
             }
             Ok(Done::HandingOff)
         }
@@ -410,9 +418,9 @@ pub fn waiting(store: &Store, id: NittyId) -> bool {
     store.get(id).is_ok_and(|n| held::holds_line(&n))
 }
 
-/// Opens the child under `parent`, and drops the waiting line.
-fn open_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, line: &str) -> Result<NittyId> {
-    let child = new_subject(ctx, n, parent, line, "", line.trim())?;
+/// Opens the child at `place`, and drops the waiting line.
+fn open_subject(ctx: &Ctx, n: &Nitty, place: &Place, line: &str) -> Result<NittyId> {
+    let child = new_subject(ctx, n, place, line, "", line.trim())?;
     held::drop_offer(n)?;
     if let Some(p) = running(ctx, n)?
         && is_claude(n)
@@ -448,14 +456,7 @@ fn open_split(ctx: &Ctx, n: &Nitty, line: &str, plan: Plan) -> Result<Vec<NittyI
         let own = split::text(message, &parts, group);
         let seed = split::marked(message, &parts, group);
         let about = split::unnumbered(&own);
-        children.push(new_subject(
-            ctx,
-            n,
-            placement(ctx, n, about),
-            about,
-            split::NOTE,
-            &seed,
-        )?);
+        children.push(new_subject(ctx, n, &placed(ctx, n, about), about, split::NOTE, &seed)?);
     }
     held::drop_offer(n)?;
     if let Some(p) = &pane {
@@ -640,10 +641,10 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<NittyId>>> {
     Ok(Some(ids))
 }
 
-/// Creates the nitty of a new subject under `parent`: titled by `about`,
+/// Creates the nitty of a new subject at `place`: titled by `about`,
 /// seeded with the names of `n` and of its parent, a `note` if any, and `line`.
-fn new_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, about: &str, note: &str, line: &str) -> Result<NittyId> {
-    let under = match parent.and_then(|p| ctx.store.get(p).ok()) {
+fn new_subject(ctx: &Ctx, n: &Nitty, place: &Place, about: &str, note: &str, line: &str) -> Result<NittyId> {
+    let under = match place.parent.and_then(|p| ctx.store.get(p).ok()) {
         Some(p) => format!("{} \"{}\", the chat it is shown under.", p.id, p.title),
         None => "none, a top-level chat.".into(),
     };
@@ -653,28 +654,41 @@ fn new_subject(ctx: &Ctx, n: &Nitty, parent: Option<NittyId>, about: &str, note:
         n.title,
         if note.is_empty() { "" } else { "\n" },
     );
-    Ok(create::create_from(&ctx.store, parent, &title_of(about), &seed, Some(n.id))?.id)
+    let child = create::create_from(&ctx.store, place.parent, &title_of(about), &seed, Some(n.id))?;
+    if let Some(late) = &place.late {
+        // Without it the chat only keeps the place it has.
+        late.keep(&child).ok();
+    }
+    Ok(child.id)
 }
 
 /// The parent of a new subject. The conversation it was typed in comes first:
 /// a line that goes on with it goes at its end, under `n`, even when an earlier
 /// chat of it is more alike. Else the most similar other chat, or none (the
 /// top) when nothing reaches `[shift] place_above`. It only decides where the
-/// new nitty sits. Without the scores it stays under `n`.
+/// new nitty sits. Without the scores it stays under `n`, until they come.
 pub fn placement(ctx: &Ctx, n: &Nitty, message: &str) -> Option<NittyId> {
+    placed(ctx, n, message).parent
+}
+
+fn placed(ctx: &Ctx, n: &Nitty, message: &str) -> Place {
     let cfg = ctx.launch_settings().map(|s| bars(&s)).unwrap_or_default();
     let until = Until::for_a_line();
     let Ok(chats) = Chats::read(&ctx.store) else {
-        return Some(n.id);
+        return Place {
+            parent: Some(n.id),
+            late: None,
+        };
     };
     let reply = alike::last_turn(&ctx.store, n, message).map_or(String::new(), |t| t.reply());
     // The harness may have recorded the line this is a part of.
     let mut home = chats.home(n.id, message, classify::reply_lines(&reply, cfg.min_words()));
     home.retain(|t| !t.contains(message.trim()));
-    match chats.score(n.id, message, home, until) {
-        Some(scored) if scored.leaves(false, &cfg) => classify::place(&scored.others, cfg.place_above()),
-        _ => Some(n.id),
-    }
+    let scored = chats.score(n.id, message, home.clone(), until);
+    let parent = scored.as_ref().map_or(Some(n.id), |s| late::place(n.id, s, &cfg));
+    let known = home.is_empty() || scored.is_some_and(|s| s.whole);
+    let late = (!known && embedding::enabled()).then(|| Late::new(message, n.id, home, parent));
+    Place { parent, late }
 }
 
 #[cfg(test)]

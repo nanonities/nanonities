@@ -79,6 +79,11 @@ pub fn enable(binary: PathBuf) {
     }
 }
 
+/// False when it is turned off: no score is on its way then.
+pub fn enabled() -> bool {
+    BINARY.get().is_some()
+}
+
 /// The start of a text, as the model reads it.
 pub fn start_of(text: &str) -> String {
     let start: String = text.trim().chars().take(READ).collect();
