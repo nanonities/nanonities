@@ -60,32 +60,18 @@ fn stops(rows: &[Item], folds: Folds) -> Vec<Stop> {
     tree::sections(rows, folds).into_iter().flatten().flatten().collect()
 }
 
-/// The sidebar's foot: averages over every nitty, and cache reads per day.
-#[derive(Debug, Clone, Default, PartialEq)]
-pub struct Foot {
-    pub turns: f64,
-    pub peak: u64,
-    /// The last days, today's last; one without any is 0.
-    pub per_day: Vec<u64>,
-}
-
-pub fn foot(rows: &[Item], days: u32, now: u64) -> Option<Foot> {
+/// Cache reads per day, today's last; one without any is 0. Empty when no
+/// nitty has numbers.
+pub fn per_day(rows: &[Item], days: u32, now: u64) -> Vec<u64> {
     use crate::ui::stats;
     let all = || rows.iter().filter_map(|r| r.stats.usage.as_ref());
-    let counted = stats::counted(all());
-    if counted.is_empty() {
-        return None;
+    if stats::counted(all()).is_empty() {
+        return Vec::new();
     }
-    let turns: Vec<u64> = counted.iter().map(|u| u64::from(u.turns)).collect();
-    let peak: Vec<u64> = counted.iter().map(|u| u.peak).collect();
-    Some(Foot {
-        turns: stats::average(&turns),
-        peak: stats::average(&peak) as u64,
-        per_day: stats::sent(all(), &stats::days(now, days))
-            .iter()
-            .map(|s| s.cache_read)
-            .collect(),
-    })
+    stats::sent(all(), &stats::days(now, days))
+        .iter()
+        .map(|s| s.cache_read)
+        .collect()
 }
 
 /// What the input being typed is for.
@@ -188,10 +174,11 @@ pub struct App {
     /// The map is on, and where its button was last drawn.
     pub map: bool,
     button: Rect,
-    /// Averages and cache reads per day, when any nitty has numbers.
-    pub foot: Option<Foot>,
-    /// Where it was last drawn.
-    foot_at: Rect,
+    /// The statistics are open; their graph on the heading, cache reads per
+    /// day, and where it was last drawn.
+    pub stats: bool,
+    pub per_day: Vec<u64>,
+    graph: Rect,
     /// The tokens of context where a row warns and where the budget cut
     /// falls.
     pub budget: (u64, u64),
@@ -237,8 +224,9 @@ impl Default for App {
             lines: Vec::new(),
             map: false,
             button: Rect::default(),
-            foot: None,
-            foot_at: Rect::default(),
+            stats: false,
+            per_day: Vec::new(),
+            graph: Rect::default(),
             budget: (
                 crate::domain::config::BudgetCfg::WARN,
                 crate::domain::config::BudgetCfg::CUT,

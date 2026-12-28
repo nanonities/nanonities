@@ -4,7 +4,7 @@ use super::draw::draw;
 use super::input::Action;
 use super::perform::{ids_of, perform, place, select_main, stay_key};
 use super::work::Work;
-use super::{App, Place, foot};
+use super::{App, Place, per_day};
 use crate::app::closing;
 use crate::app::ctx::Ctx;
 use crate::app::fallback;
@@ -231,7 +231,7 @@ impl<'a> Pane<'a> {
             }
             Err(e) => self.app.status = format!("{e:#}"),
         }
-        self.app.foot = foot(&self.rows, 30, clock::seconds());
+        self.app.per_day = per_day(&self.rows, 30, clock::seconds());
         self.app.locks = lock::waiting(&ctx.store);
         self.app.oversize = oversize(&ctx.store);
         self.watched = self.rows.iter().filter_map(watch).collect();
@@ -284,6 +284,7 @@ impl<'a> Pane<'a> {
         self.app.moving.clone_from(&self.sampler.traffic);
         self.app.readings.clone_from(&self.sampler.readings);
         self.app.map = band::has_map(store);
+        self.app.stats = band::has_stats(store);
         self.app.frame = (self.opened.elapsed().as_millis() / FRAME.as_millis()) as usize;
     }
 

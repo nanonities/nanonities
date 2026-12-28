@@ -1,6 +1,6 @@
 //! The statistics: how much was sent and read again, in the map's band. A bar
 //! graph on top, the figures below it by scrolling. A click on the left
-//! pane's foot opens and closes it (`sidebar.rs`).
+//! pane's small graph opens and closes it (`sidebar.rs`).
 
 use crate::domain::clock;
 use crate::domain::nitty::NittyId;
@@ -203,7 +203,7 @@ impl StatsBox {
         } else {
             String::new()
         };
-        let long = format!("{}a click on the foot closes ", more.replace("more ", "more · "));
+        let long = format!("{}a click on the small graph closes ", more.replace("more ", "more · "));
         let room = usize::from(area.width).saturating_sub(x + 1);
         if let Some(text) = [long, more].into_iter().find(|t| wide(t) <= room) {
             f.render_widget(Paragraph::new(Line::from(text).dark_gray().right_aligned()), area);
@@ -481,7 +481,7 @@ mod tests {
             s[0].starts_with(" STATISTICS   hours [days]  [cache reads] context  messages "),
             "{s:#?}"
         );
-        assert!(s[0].ends_with(" more · a click on the foot closes"), "{s:#?}");
+        assert!(s[0].ends_with(" more · a click on the small graph closes"), "{s:#?}");
         let bars = |from: usize, text: &str| format!("{}{text}", " ".repeat(from * 3));
         assert_eq!(s[1], format!("   4M │{}", bars(29, "██")), "{s:#?}");
         assert_eq!(s[3], format!("      │{}", bars(28, "▄▄ ██")));

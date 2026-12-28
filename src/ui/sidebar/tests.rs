@@ -564,13 +564,13 @@ fn the_button_beside_the_first_heading_turns_the_map_on_and_off() {
 }
 
 #[test]
-fn the_foot_has_one_decimal_keeps_empty_days_and_opens_the_statistics() {
+fn the_graph_on_the_heading_keeps_empty_days_and_opens_the_statistics() {
     use crate::harness::usage::{Sent, Usage};
     let now = Timestamp::at("2026-12-22T12:00:00Z").seconds();
     let mut rows: Vec<Item> = (1..=3)
         .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
         .collect();
-    assert_eq!(foot(&rows, 30, now), None);
+    assert!(per_day(&rows, 30, now).is_empty());
     for (r, (turns, back)) in rows.iter_mut().zip([(1, 0), (2, 0), (1, 3)]) {
         let sent = Sent {
             cache_read: 10,
@@ -584,28 +584,29 @@ fn the_foot_has_one_decimal_keeps_empty_days_and_opens_the_statistics() {
             ..Usage::default()
         });
     }
-    let ft = foot(&rows, 5, now).unwrap();
-    assert_eq!(ft.per_day, [0, 10, 0, 0, 20]);
+    let days = per_day(&rows, 5, now);
+    assert_eq!(days, [0, 10, 0, 0, 20]);
     let mut app = App {
-        foot: Some(ft),
+        per_day: days,
         ..App::default()
     };
     let s = screen(&mut app, &rows, 14);
-    assert_eq!(s[12].trim_end(), "per chat: 1.3 turns · peak 80k");
-    assert_eq!(s[13].trim_end(), " ▄  █");
+    assert_eq!(s[1], " RECENT CHATS     ▄  █ map ○─ ");
     assert_eq!(
-        (app.click_at(0, 12, &rows), app.click_at(29, 13, &rows)),
-        (Action::Stats, Action::Stats)
+        [16, 17, 21, 22, 23].map(|x| app.click_at(x, 1, &rows)),
+        [Action::None, Action::Stats, Action::Stats, Action::None, Action::Map]
     );
-    assert_ne!(app.click_at(0, 10, &rows), Action::Stats);
-    // While something is typed there is no foot.
+    // Only the last days that fit, today's at the right.
+    app.per_day = (1..=30).map(|d| if d > 22 { 8 } else { 0 }).collect();
+    assert_eq!(screen(&mut app, &rows, 14)[1], " RECENT CHATS ████████ map ○─ ");
+    // During a search there is none.
     app.input = Some(Input {
         kind: Kind::Search,
         label: String::new(),
         text: String::new(),
     });
-    screen(&mut app, &rows, 14);
-    assert_ne!(app.click_at(0, 13, &rows), Action::Stats);
+    assert!(!screen(&mut app, &rows, 14).concat().contains('█'));
+    assert_ne!(app.click_at(18, 1, &rows), Action::Stats);
 }
 
 #[test]
@@ -764,7 +765,7 @@ fn chats_waiting_for_a_lock_have_a_line_each() {
 }
 
 #[test]
-fn files_that_are_too_large_are_told_above_the_foot() {
+fn files_that_are_too_large_are_told_at_the_bottom() {
     let rows = vec![item(NittyId(1), None, 1, State::Open, 0)];
     let file = |name: &str, size, limit| Oversize {
         name: name.into(),
