@@ -237,7 +237,7 @@ mod tests {
             calls(&json!({"type":"mcpToolCall","server":"db","tool":"get","arguments":{}})).len(),
             1
         );
-        assert_eq!(calls(&json!({"type":"reasoning"})), [String::new(); 0]);
+        assert!(calls(&json!({"type":"reasoning"})).is_empty());
     }
 
     #[test]
