@@ -1,6 +1,6 @@
 [package]
 name = "n8s"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "A tree of short LLM agent sessions: installs the n8s command of nanonities"
 license = "MIT OR Apache-2.0"
@@ -10,4 +10,4 @@ readme = "README.md"
 [dependencies]
 anyhow = "1.0.105"
 # The same version, always: a release publishes `nanonities` first, then this.
-nanonities = { path = "../..", version = "=0.1.0" }
+nanonities = { path = "../..", version = "=0.1.1" }
