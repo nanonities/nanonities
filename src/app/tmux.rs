@@ -66,8 +66,8 @@ pub struct Pane {
     pub nitty: Option<NittyId>,
     pub role: String,
     pub state: String,
-    /// When the pane last printed, in seconds since the epoch; 0 when tmux
-    /// is too old to say.
+    /// When the pane last printed, in seconds since the epoch; of an older
+    /// tmux, when its window last did. 0 when tmux says neither.
     pub activity: u64,
     pub dead: bool,
     /// The process tmux started in it: `n8s pane`, the harness's parent.
@@ -213,7 +213,7 @@ impl Tmux {
     /// Every pane of the project's session; none without a server or session.
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let format = format!(
-            "#{{pane_id}}\t#{{window_id}}\t#{{{ID}}}\t#{{{ROLE}}}\t#{{{STATE}}}\t#{{pane_last_output_time}}\t#{{pane_dead}}\t#{{pane_pid}}\t#{{{BUILD}}}\t#{{pane_active}}"
+            "#{{pane_id}}\t#{{window_id}}\t#{{{ID}}}\t#{{{ROLE}}}\t#{{{STATE}}}\t#{{?pane_last_output_time,#{{pane_last_output_time}},#{{window_activity}}}}\t#{{pane_dead}}\t#{{pane_pid}}\t#{{{BUILD}}}\t#{{pane_active}}"
         );
         let Ok(out) = self.run(&["list-panes", "-s", "-t", &self.target(), "-F", &format]) else {
             return Ok(Vec::new());
