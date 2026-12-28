@@ -7,6 +7,7 @@ use crate::app::feedback::{
 };
 use crate::domain::nitty::NittyId;
 use crate::domain::text::whole;
+use crate::ui::QUEUED;
 use anyhow::{Context, Result, bail, ensure};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout};
@@ -338,7 +339,7 @@ fn event_loop(p: &mut Popup, terminal: &mut DefaultTerminal) -> Result<()> {
 
 /// Something new is on screen: keys pressed before it do not count for it.
 fn fresh(p: &mut Popup) -> Result<()> {
-    while event::poll(Duration::ZERO)? {
+    while event::poll(QUEUED)? {
         event::read()?;
     }
     p.last = Instant::now();

@@ -16,6 +16,7 @@ use crate::domain::nitty::NittyId;
 use crate::harness::approve;
 use crate::harness::drive::{self, Request};
 use crate::store::Store;
+use crate::ui::QUEUED;
 use crate::ui::band;
 use crate::ui::compose::{self, Editor};
 use crate::ui::keys::{Bar, Fresh, pass};
@@ -174,6 +175,7 @@ impl<'a> Pane<'a> {
         loop {
             self.start_over();
             self.read();
+            self.entered();
             self.arrived();
             self.home.follow_band(&self.ctx.store);
             self.shortcuts();
@@ -259,12 +261,27 @@ impl<'a> Pane<'a> {
         }
     }
 
+    /// Sends the line entered while the one before it was on its way. After
+    /// [`Run::read`]: that line may have opened the chat this one goes to.
+    fn entered(&mut self) {
+        if let Some(text) = self.home.entered_due() {
+            if let Err(e) = self.send(text.clone(), false) {
+                self.home.sending = self.in_flight.is_some();
+                if self.in_flight.is_none() {
+                    self.home.editor.restore(&text);
+                }
+                self.home.status = format!("{e:#}");
+            }
+            let _ = fs::write(&self.draft, self.home.editor.text());
+        }
+    }
+
     /// Waits one `TICK` for input, and does all that has come.
     fn input(&mut self) -> Result<()> {
         let before = self.home.editor.text();
         let mut wait = TICK;
         while event::poll(wait)? {
-            wait = Duration::ZERO;
+            wait = QUEUED;
             let action = self.home.event(event::read()?, Instant::now());
             let chosen = action.chosen();
             if let Err(e) = self.perform(action) {
