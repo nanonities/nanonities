@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub const RELAY: &str = "relay";
 
 /// The line on offer: `<milliseconds>`, then nothing, ` budget` or
-/// ` split <plan>`; the line itself from the second line on.
+/// ` split <plan>` or ` late`; the line itself from the second line on.
 pub const SHIFT: &str = "shift";
 
 pub const PASS: &str = "shift-pass";
@@ -113,6 +113,7 @@ fn parse_offer(text: &str) -> Result<Option<Offer>, BadOffer> {
     let (since, reason) = head.split_once(' ').unwrap_or((head, ""));
     let reason = match reason.split_once(' ') {
         _ if reason == "budget" => HoldReason::Budget,
+        _ if reason == "late" => HoldReason::Late,
         Some(("split", plan)) => HoldReason::Split(plan.parse()?),
         _ => HoldReason::NewSubject,
     };
@@ -136,6 +137,7 @@ pub fn hold(n: &Nitty, offer: &Offer) -> Result<()> {
         HoldReason::NewSubject => String::new(),
         HoldReason::Budget => " budget".into(),
         HoldReason::Split(plan) => format!(" split {plan}"),
+        HoldReason::Late => " late".into(),
     };
     let path = n.file(SHIFT);
     fs::write(&path, format!("{}{reason}\n{}", offer.since, offer.line)).on("writing", &path)?;

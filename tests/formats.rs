@@ -323,6 +323,7 @@ fn a_held_line_loads() {
         ("1766570000000\na trip\n\nto Rome", "a trip\n\nto Rome", false),
         ("1766570000000 budget\ngo on", "go on", true),
         ("1766570000000 split 0|1\nx\n\ny\n", "x\n\ny\n", false),
+        ("1766570000000 late\ngo on", "go on", false),
         ("1766570000000 split |0|1\nx\n\ny", "x\n\ny", false),
     ] {
         fs::write(n.dir.join("shift"), text).unwrap();

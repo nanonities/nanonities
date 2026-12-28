@@ -6,6 +6,7 @@ use super::{App, Place};
 use crate::app::closing;
 use crate::app::ctx::Ctx;
 use crate::app::home_pane::{self, Report};
+use crate::app::late_line;
 use crate::app::regroup::{self, Came};
 use crate::app::rows::Item;
 use crate::app::shift;
@@ -22,6 +23,8 @@ use std::time::{Duration, Instant};
 
 /// A check that could not end is asked again after so long.
 const AGAIN: Duration = Duration::from_secs(10);
+/// The lines without a score are asked about again after so long.
+const LATE_AGAIN: Duration = Duration::from_secs(3);
 /// Without a model it is tried again after so long, though nothing changed.
 const MODEL_AGAIN: Duration = Duration::from_mins(10);
 
@@ -30,6 +33,7 @@ enum Done {
     Toggled { came: Result<Toggled>, right: bool },
     Regrouped { came: Result<Came>, sign: u64 },
     Undone(Result<Vec<NittyId>>),
+    Late(Result<late_line::Came>),
     Built(NittyId, Result<Vec<NittyId>>),
 }
 
@@ -53,6 +57,10 @@ pub(super) struct Work {
     /// Whether that check had no model, so that it is not the last word.
     no_model: bool,
     asked: Option<Instant>,
+    /// The lines without a score are being asked about.
+    late: bool,
+    /// When they are asked about again.
+    late_next: Option<Instant>,
     /// Asked while one was on its way: it comes after.
     next: Option<Toggle>,
 }
@@ -69,6 +77,8 @@ impl Default for Work {
             settled: None,
             no_model: false,
             asked: None,
+            late: false,
+            late_next: None,
             next: None,
         }
     }
@@ -139,6 +149,17 @@ impl Work {
         });
     }
 
+    /// Asks again about the lines that went into their chat without a score,
+    /// also while the user is at work: only the line's own chat changes.
+    pub(super) fn check_late(&mut self, ctx: &Ctx) {
+        let wait = self.late_next.is_some_and(|at| Instant::now() < at);
+        if self.late || wait || !embedding::enabled() || !late_line::any(&ctx.store) {
+            return;
+        }
+        self.late = true;
+        self.start(ctx, |ctx| Done::Late(ctx.and_then(|ctx| late_line::check(&ctx))));
+    }
+
     pub(super) fn undo(&self, ctx: &Ctx) {
         self.start(ctx, |ctx| Done::Undone(ctx.and_then(|ctx| regroup::undo(&ctx.store))));
     }
@@ -174,6 +195,14 @@ impl Work {
                             self.settled = Some(sign);
                             app.status = format!("regrouping: {e:#}");
                         }
+                    }
+                }
+                Done::Late(came) => {
+                    self.late = false;
+                    let no_model = matches!(came, Ok(late_line::Came::NoModel));
+                    self.late_next = Some(Instant::now() + if no_model { MODEL_AGAIN } else { LATE_AGAIN });
+                    if let Err(e) = came {
+                        app.status = format!("late lines: {e:#}");
                     }
                 }
                 Done::Undone(came) => {

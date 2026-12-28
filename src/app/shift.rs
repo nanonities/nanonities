@@ -21,6 +21,7 @@ use crate::app::alike::{self, Chats, Until};
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::late::{self, Late, Place};
+use crate::app::late_line;
 use crate::app::run;
 use crate::domain::classify::{self, Verdict};
 use crate::domain::clock;
@@ -50,7 +51,7 @@ use std::path::PathBuf;
 /// belongs to its own nitty. A line that by its words stays (`classify.rs`) is
 /// not cut either, only the budget can still move it. Any other line is
 /// scored, and may be split: see [`split_plan`]. Without all the scores of its
-/// own conversation it stays.
+/// own conversation it goes in, and is asked about again (`late_line.rs`).
 pub fn judge(ctx: &Ctx, id: NittyId, lines: &[String], reply: &str, message: &str) -> Result<Verdict> {
     let message = turn::strip(message);
     let n = ctx.store.get(id)?;
@@ -81,6 +82,10 @@ pub fn judge(ctx: &Ctx, id: NittyId, lines: &[String], reply: &str, message: &st
     let more = classify::reply_lines(reply, cfg.min_words()).into_iter().chain(lines);
     let home = chats.home(id, message, more);
     let Some(scored) = chats.score(id, message, home.clone(), until) else {
+        if !over && !home.is_empty() && embedding::enabled() {
+            // Without it the line only stays.
+            late_line::keep(&n, message, home).ok();
+        }
         return stays();
     };
     let leaves = scored.leaves(over, &cfg);
@@ -261,6 +266,12 @@ pub fn offer_split(store: &Store, id: NittyId, message: &str, plan: &Plan) -> Re
     hold(store, id, message, HoldReason::Split(plan.clone()))
 }
 
+/// Lets the user keep `message`, which its session has already, for
+/// [`crate::domain::shift::LATE_WAIT`]; then moves it to a chat of its own.
+pub fn offer_late(store: &Store, id: NittyId, message: &str) -> Result<()> {
+    hold(store, id, message, HoldReason::Late)
+}
+
 fn hold(store: &Store, id: NittyId, message: &str, reason: HoldReason) -> Result<()> {
     let offer = Offer {
         since: clock::millis(),
@@ -297,6 +308,8 @@ pub fn due(store: &Store) -> Result<Vec<NittyId>> {
 pub enum Done {
     /// It opened these chats.
     Opened(Vec<NittyId>),
+    /// It left the session that had it already, for this chat.
+    Moved(NittyId),
     /// Over budget: its session was asked for a handoff, if it still runs.
     HandingOff,
 }
@@ -310,6 +323,7 @@ pub fn accept(ctx: &Ctx, id: NittyId) -> Result<Done> {
             let place = placed(ctx, &n, &line);
             Ok(Done::Opened(vec![open_subject(ctx, &n, &place, &line)?]))
         }
+        Accepted::Moved(line) => Ok(Done::Moved(late_line::go(ctx, &n, &line)?)),
         Accepted::Split(line, plan) => Ok(Done::Opened(open_split(ctx, &n, &line, plan)?)),
         Accepted::HandingOff(waits) => {
             match running(ctx, &n)? {
@@ -368,6 +382,21 @@ pub fn keep_here(ctx: &Ctx, id: NittyId) -> Result<bool> {
     let Some(shift) = held::shift(&n)? else {
         return Ok(false);
     };
+    if let SubjectShift::Offered(o) = &shift
+        && o.reason == HoldReason::Late
+    {
+        // The session has it already.
+        held::drop_offer(&n)?;
+        late_line::forget(&n, &o.line)?;
+        cases::add(
+            &ctx.store,
+            &Case::Kept {
+                chat: id,
+                line: &o.line,
+            },
+        );
+        return Ok(true);
+    }
     if shift.over_budget() {
         held::set_relay(&n, &Relay::Kept)?;
     }
@@ -413,9 +442,10 @@ fn type_in(ctx: &Ctx, n: &crate::domain::nitty::Nitty, pane: &str, text: &str) -
     }
 }
 
-/// The waiting line of the shown nitty, if it is still waiting.
+/// Whether a line of the nitty is held back from its session.
 pub fn waiting(store: &Store, id: NittyId) -> bool {
-    store.get(id).is_ok_and(|n| held::holds_line(&n))
+    let late = |n: &Nitty| matches!(held::shift(n), Ok(Some(SubjectShift::Offered(o))) if o.reason == HoldReason::Late);
+    store.get(id).is_ok_and(|n| held::holds_line(&n) && !late(&n))
 }
 
 /// Opens the child at `place`, and drops the waiting line.
@@ -643,7 +673,7 @@ pub fn split_new(ctx: &Ctx) -> Result<Option<Vec<NittyId>>> {
 
 /// Creates the nitty of a new subject at `place`: titled by `about`,
 /// seeded with the names of `n` and of its parent, a `note` if any, and `line`.
-fn new_subject(ctx: &Ctx, n: &Nitty, place: &Place, about: &str, note: &str, line: &str) -> Result<NittyId> {
+pub(crate) fn new_subject(ctx: &Ctx, n: &Nitty, place: &Place, about: &str, note: &str, line: &str) -> Result<NittyId> {
     let under = match place.parent.and_then(|p| ctx.store.get(p).ok()) {
         Some(p) => format!("{} \"{}\", the chat it is shown under.", p.id, p.title),
         None => "none, a top-level chat.".into(),
