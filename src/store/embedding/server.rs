@@ -8,9 +8,9 @@ use crate::store::error::{Error, OnFile, Result};
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,30 @@ fn dir() -> Option<PathBuf> {
 /// Its name says which model answers: another build may use another one.
 pub(super) fn socket() -> Option<PathBuf> {
     Some(dir()?.join(format!("{}.sock", model::NAME)))
+}
+
+/// Which file is at `path` now; a build puts another one there.
+fn file_at(path: &Path) -> Option<(u64, u64, i64, i64)> {
+    let m = fs::metadata(path).ok()?;
+    Some((m.dev(), m.ino(), m.mtime(), m.mtime_nsec()))
+}
+
+/// The binary of this process, as it was when the process started.
+struct Binary {
+    path: PathBuf,
+    was: (u64, u64, i64, i64),
+}
+
+impl Binary {
+    fn at(path: PathBuf) -> Option<Binary> {
+        let was = file_at(&path)?;
+        Some(Binary { path, was })
+    }
+
+    /// Whether a new build took its place. While it is missing, none has yet.
+    fn replaced(&self) -> bool {
+        file_at(&self.path).is_some_and(|now| now != self.was)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -142,10 +166,15 @@ impl Shared {
         s.told(line.0, &keys)
     }
 
-    /// Makes what is queued, one text at a time, until `end` says so.
-    fn work(&self, embed: &mut model::Embed, end: impl Fn(&State) -> bool) {
+    /// Makes what is queued, one text at a time, until nothing is and `idle`
+    /// says so. `replaced` ends it also with texts left, which are made when
+    /// they are asked for again: a busy process would never be idle.
+    fn work(&self, embed: &mut model::Embed, replaced: impl Fn() -> bool, idle: impl Fn() -> bool) {
         let mut s = self.lock();
         loop {
+            if replaced() {
+                return;
+            }
             if let Some((k, text)) = s.next() {
                 drop(s);
                 let made = embed(&text);
@@ -153,7 +182,7 @@ impl Shared {
                 // One that cannot be made is like no other.
                 s.vectors.add(k, &made.unwrap_or_default());
                 self.changed.notify_all();
-            } else if end(&s) {
+            } else if idle() {
                 return;
             } else {
                 s = self
@@ -178,8 +207,10 @@ fn serve(shared: &Shared, stream: UnixStream) -> std::io::Result<()> {
     (&stream).write_all(told.as_bytes())
 }
 
-/// The process: `n8s similarity`. It returns at once when another one runs.
+/// The process: `n8s similarity`. It returns at once when another one runs. It
+/// ends when its binary is replaced, and the next question starts the new one.
 pub fn run() -> Result<()> {
+    let binary = std::env::current_exe().ok().and_then(Binary::at);
     let dir = dir().ok_or(Error::NoCache)?;
     fs::DirBuilder::new()
         .recursive(true)
@@ -222,9 +253,9 @@ pub fn run() -> Result<()> {
         Ok(mut embed) => {
             let _ = fs::remove_file(&failed);
             shared.set(Model::Ready);
-            shared.work(&mut embed, |_| {
-                asked.lock().unwrap_or_else(PoisonError::into_inner).elapsed() >= IDLE
-            });
+            let replaced = || binary.as_ref().is_some_and(Binary::replaced);
+            let idle = || asked.lock().unwrap_or_else(PoisonError::into_inner).elapsed() >= IDLE;
+            shared.work(&mut embed, replaced, idle);
             Ok(())
         }
         Err(why) => {
@@ -272,10 +303,30 @@ mod tests {
         assert_eq!((old.scores, old.later), (vec![None; 3], true), "nothing is made yet");
         assert!(shared.answer(ask(None, &["reply"], 0, 0)).scores.is_empty());
         // It ends when nothing is left.
-        shared.work(&mut fake(&made), |_| true);
+        shared.work(&mut fake(&made), || false, || true);
         assert_eq!(*made.lock().unwrap(), ["line", "lone", "reply", "other", "old"]);
         let told = shared.answer(ask(Some("line"), &["lone", "other", ""], 3, 60_000));
         assert_eq!(told.scores, [Some(1.0), Some(0.0), None]);
+    }
+
+    #[test]
+    fn a_busy_process_ends_when_its_binary_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("n8s");
+        fs::write(&path, "old").unwrap();
+        let binary = Binary::at(path.clone()).unwrap();
+        assert!(!binary.replaced());
+        fs::rename(&path, dir.path().join("kept")).unwrap();
+        assert!(!binary.replaced(), "a build is still writing the new one");
+        fs::write(&path, "new").unwrap();
+        assert!(binary.replaced());
+
+        let shared = Shared::default();
+        shared.set(Model::Ready);
+        shared.answer(ask(Some("line"), &["text"], 1, 0));
+        let made = Arc::new(Mutex::new(Vec::new()));
+        shared.work(&mut fake(&made), || binary.replaced(), || false);
+        assert!(made.lock().unwrap().is_empty());
     }
 
     #[test]
