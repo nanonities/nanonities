@@ -21,6 +21,7 @@ const NAMES: usize = 32;
 pub(crate) struct Suggestions {
     pi: Vec<Slash>,
     claude: Vec<Slash>,
+    codex: Vec<Slash>,
     chosen: usize,
     /// It was chosen with the arrows.
     pub(crate) moved: bool,
@@ -37,6 +38,7 @@ impl Suggestions {
         if line.starts_with('/') {
             self.pi = commands::load(store, Harness::Pi);
             self.claude = commands::load(store, Harness::Claude);
+            self.codex = commands::load(store, Harness::Codex);
         }
     }
 
@@ -47,6 +49,7 @@ impl Suggestions {
         let theirs = match harness {
             Harness::Pi => &self.pi,
             Harness::Claude => &self.claude,
+            Harness::Codex => &self.codex,
         };
         slash::matching(slash::all(theirs, own_only), line)
     }

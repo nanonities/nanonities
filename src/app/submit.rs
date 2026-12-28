@@ -133,12 +133,8 @@ pub fn submit(ctx: &Ctx, t: Target, text: &str, anyway: bool) -> Result<Sent> {
     }
     let id = match t {
         Target::Chat(id) => id,
-        Target::New { other } => {
-            let harness = match other {
-                true => Some(ctx.default_harness()?.other()),
-                false => None,
-            };
-            return Ok(shift::new_prompt(ctx, text, harness, || {})?.map_or(Sent::Split, Sent::New));
+        Target::New { on } => {
+            return Ok(shift::new_prompt(ctx, text, on, || {})?.map_or(Sent::Split, Sent::New));
         }
     };
     let n = ctx.store.get(id)?;

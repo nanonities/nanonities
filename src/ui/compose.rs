@@ -53,8 +53,8 @@ pub struct Editor {
     /// The last cut, which ctrl+y pastes.
     cut: Vec<char>,
     pub(crate) default_harness: Harness,
-    /// The other harness was chosen.
-    other: bool,
+    /// The harness chosen in place of it.
+    on: Option<Harness>,
     error: String,
     pub(crate) focused: bool,
 }
@@ -88,13 +88,13 @@ pub(crate) fn cursor(input: Rect, skip: usize, (row, column): (usize, usize)) ->
 }
 
 impl Editor {
-    pub fn new(text: &str, default_harness: Harness, other: bool) -> Editor {
+    pub fn new(text: &str, default_harness: Harness, on: Option<Harness>) -> Editor {
         let text: Vec<char> = text.chars().collect();
         Editor {
             at: text.len(),
             text,
             default_harness,
-            other,
+            on,
             ..Editor::default()
         }
     }
@@ -105,18 +105,8 @@ impl Editor {
 
     /// The harness Enter starts, and the one it can switch to.
     fn harnesses(&self) -> (Harness, Harness) {
-        let default = self.default_harness;
-        let second = default.other();
-        if self.other {
-            (second, default)
-        } else {
-            (default, second)
-        }
-    }
-
-    /// The harness to ask for: none for the configured default.
-    fn chosen(&self) -> Option<Harness> {
-        self.other.then(|| self.harnesses().0)
+        let now = self.on.unwrap_or(self.default_harness);
+        (now, now.next())
     }
 
     /// The text, taken out of the input.
@@ -397,7 +387,7 @@ pub fn draw(f: &mut Frame, ed: &Editor, keys: &Keys) {
 /// subjects: then the sidebar opens their chats a second later.
 fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
     let text = ed.text();
-    let target = Target::New { other: ed.other };
+    let target = Target::New { on: ed.on };
     let done = match slash::own(&text) {
         // It is a new chat already.
         Some((Own::Clear, rest)) => {
@@ -417,7 +407,7 @@ fn send(ctx: &Ctx, ed: &mut Editor) -> Result<()> {
         return Ok(());
     }
     let mut kept = false;
-    let sent = crate::app::shift::new_prompt(ctx, &text, ed.chosen(), || {
+    let sent = crate::app::shift::new_prompt(ctx, &text, ed.on, || {
         // Sending it again would make a second chat.
         let _ = fs::remove_file(draft_path(&ctx.store));
         kept = true;
@@ -446,7 +436,7 @@ fn leave(ctx: &Ctx) -> Result<()> {
 fn act(ctx: &Ctx, ed: &mut Editor, verb: Verb, i: usize) -> Result<()> {
     match verb {
         Verb::Harness => {
-            ed.other = !ed.other;
+            ed.on = Harness::step(ed.on, ed.default_harness);
             Ok(())
         }
         // It is here already.
@@ -459,7 +449,8 @@ fn act(ctx: &Ctx, ed: &mut Editor, verb: Verb, i: usize) -> Result<()> {
 pub fn run(ctx: &Ctx, other: bool) -> Result<()> {
     let draft = fs::read_to_string(draft_path(&ctx.store)).unwrap_or_default();
     let default = ctx.default_harness().unwrap_or_default();
-    let mut ed = Editor::new(&draft, default, other);
+    let on = if other { Harness::step(None, default) } else { None };
+    let mut ed = Editor::new(&draft, default, on);
     ed.focused = ctx.tmux.this_pane_active().unwrap_or(true);
     let mut terminal = ratatui::init();
     let _ = execute!(std::io::stdout(), event::EnableFocusChange, event::EnableBracketedPaste);
@@ -552,7 +543,7 @@ mod tests {
 
     #[test]
     fn edits_at_the_cursor_and_sends() {
-        let mut ed = Editor::new("", Harness::Pi, false);
+        let mut ed = Editor::new("", Harness::Pi, None);
         assert_eq!(
             press(&mut ed, KeyCode::Enter, KeyModifiers::NONE),
             EditorAction::None,
@@ -578,18 +569,22 @@ mod tests {
 
     #[test]
     fn the_harness_is_the_configured_one_or_the_other() {
-        for (other, chosen) in [(true, Some(Harness::Claude)), (false, None)] {
-            assert_eq!(Editor::new("", Harness::Pi, other).chosen(), chosen);
+        let (pi, claude, codex) = (Harness::Pi, Harness::Claude, Harness::Codex);
+        for (on, shown) in [
+            (None, (pi, claude)),
+            (Some(claude), (claude, codex)),
+            (Some(codex), (codex, pi)),
+        ] {
+            assert_eq!(Editor::new("", pi, on).harnesses(), shown);
         }
-        assert_eq!(Editor::new("", Harness::Claude, true).chosen(), Some(Harness::Pi));
     }
 
     #[test]
     fn up_and_down_walk_the_lines_and_never_get_stuck() {
-        let mut ed = Editor::new("one line only", Harness::Pi, false);
+        let mut ed = Editor::new("one line only", Harness::Pi, None);
         assert!(!ed.step(-1, 20) && !ed.step(1, 20));
         // Broken at a space, in a long word, at a tab, and at newlines.
-        let mut ed = Editor::new("aaa bbb ccc\nabcdefghijklmnop\n\n\tx\nend", Harness::Pi, false);
+        let mut ed = Editor::new("aaa bbb ccc\nabcdefghijklmnop\n\n\tx\nend", Harness::Pi, None);
         let mut seen = Vec::new();
         for _ in 0..12 {
             let (lines, row) = ed.lines(8);
@@ -603,7 +598,7 @@ mod tests {
             assert_eq!(ed.lines(8).1.0, want);
         }
         // The same column, or the end of a shorter line.
-        let mut ed = Editor::new("abcdef\nab\nabcdef", Harness::Pi, false);
+        let mut ed = Editor::new("abcdef\nab\nabcdef", Harness::Pi, None);
         ed.step(-1, 20);
         assert_eq!(ed.lines(20).1, (1, 2));
         ed.step(-1, 20);
@@ -612,7 +607,7 @@ mod tests {
 
     #[test]
     fn a_long_prompt_keeps_the_cursor_in_view() {
-        let mut ed = Editor::new(&"line\n".repeat(30), Harness::Pi, false);
+        let mut ed = Editor::new(&"line\n".repeat(30), Harness::Pi, None);
         ed.insert("the end");
         let mut term = Terminal::new(TestBackend::new(60, 12)).unwrap();
         let mut shown = |ed: &Editor| {
@@ -646,7 +641,7 @@ mod tests {
     /// `|` is the cursor, in the text given and in the one wanted.
     fn after(text: &str, keys: &[(KeyCode, KeyModifiers)]) -> String {
         let (before, rest) = text.split_once('|').unwrap();
-        let mut ed = Editor::new(&format!("{before}{rest}"), Harness::Pi, false);
+        let mut ed = Editor::new(&format!("{before}{rest}"), Harness::Pi, None);
         ed.at = before.chars().count();
         for (code, m) in keys {
             press(&mut ed, *code, *m);
@@ -704,7 +699,7 @@ mod tests {
 
     #[test]
     fn wide_characters_take_two_columns() {
-        let mut ed = Editor::new("日本日本日\nabcdef", Harness::Pi, false);
+        let mut ed = Editor::new("日本日本日\nabcdef", Harness::Pi, None);
         ed.at = 3;
         assert_eq!(
             ed.lines(5),

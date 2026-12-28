@@ -1,10 +1,13 @@
 //! What n8s and a harness it drives without a terminal say to each other; each
-//! harness has its own driver (`drive_claude.rs`, `drive_pi.rs`).
+//! harness has its own driver (`drive_claude.rs`, `drive_codex.rs`, `drive_pi.rs`).
 
 use crate::domain::clock::Timestamp;
 use crate::domain::limit::UsageLimit;
+use crate::domain::nitty::SessionId;
 use crate::domain::slash::Slash;
+use crate::store::notice::Edit;
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// One harness, headless: its flags, and its protocol as lines on stdin and
 /// stdout. No I/O here. Every `Vec<String>` is lines for its stdin.
@@ -12,9 +15,24 @@ pub trait Driver {
     /// The headless command, from the one for its own screen without the
     /// first message. `known`: the session has a transcript already.
     fn argv(&self, argv: Vec<String>, known: bool) -> Vec<String>;
+    /// Takes out of the command, just before it runs, what `argv` put there
+    /// for the protocol.
+    fn set_up(&mut self, _argv: &mut Vec<String>) {}
     /// Sent when the process has started. No line of the user goes before
     /// the driver has read an [`Event::Ready`].
     fn hello(&mut self) -> Vec<String>;
+    /// The id of a new session, once, from a harness that chooses it itself.
+    fn session(&mut self) -> Option<SessionId> {
+        None
+    }
+    /// The files its tools edited since the last call, from a harness whose
+    /// hooks do not tell n8s.
+    fn edits(&mut self) -> Vec<(PathBuf, Edit)> {
+        Vec::new()
+    }
+    /// n8s's own text for the session, sent with the next line that is no
+    /// command. Only for a harness whose hooks do not add it.
+    fn note(&mut self, _text: String) {}
     /// Why a line cannot go to the headless harness (a slash command that
     /// needs its own screen), told to the user.
     fn refuse(&self, line: &str) -> Option<String>;
@@ -74,6 +92,8 @@ pub enum Event {
     Ask(Ask),
     /// To be told to the user.
     Note(String),
+    /// It cannot go on, and why: its process is of no use any more.
+    Over(String),
     /// The jobs that run in the background now, all of them.
     Jobs(Vec<Job>),
     /// The ask with this id needs no answer any more.

@@ -2,9 +2,11 @@
 //! Flags checked against `pi --help` (pi 1.9.1) and `claude --help`.
 
 pub mod approve;
+pub mod codex;
 pub mod commands;
 pub mod drive;
 pub mod drive_claude;
+pub mod drive_codex;
 pub mod drive_pi;
 pub mod driver;
 pub mod end;
@@ -12,22 +14,28 @@ pub mod hooks;
 pub mod thread;
 pub mod usage;
 
+use crate::domain::config::codex_model;
 use crate::domain::harness::Harness;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::SessionId;
 use anyhow::{Result, bail};
 use std::path::Path;
 
+/// codex's setting for the text it adds to its own instructions.
+pub(crate) const INSTRUCTIONS: &str = "developer_instructions=";
+
 /// The program that runs a harness when the configuration names none.
 pub fn default_command(harness: Harness) -> &'static str {
     match harness {
         Harness::Pi => "pi",
         Harness::Claude => "claude",
+        Harness::Codex => "codex",
     }
 }
 
 /// The model as the harness takes it, or an error for an impossible pair.
-/// pi takes any `provider/id`; claude takes Anthropic models only.
+/// pi takes any `provider/id`; claude takes Anthropic models only,
+/// codex OpenAI's only.
 fn model(harness: Harness, llm: &str) -> Result<&str> {
     match harness {
         Harness::Pi => Ok(llm),
@@ -35,6 +43,10 @@ fn model(harness: Harness, llm: &str) -> Result<&str> {
             None => Ok(llm),
             Some(("anthropic", id)) => Ok(id),
             Some((provider, _)) => bail!("claude runs Anthropic models only, not `{provider}`"),
+        },
+        Harness::Codex => match codex_model(llm) {
+            Some(id) => Ok(id),
+            None => bail!("codex runs OpenAI models only, not `{llm}`"),
         },
     }
 }
@@ -90,8 +102,15 @@ pub fn command(harness: Harness, l: &Launch) -> Result<Spec> {
                 add(&["--disallowedTools", &l.without.join(",")]);
             }
         }
+        // It gives the id itself, so its own screen can only resume; without
+        // one, `drive_codex.rs` turns this into its headless start.
+        Harness::Codex => add(&["resume", l.session.as_str()]),
     }
-    add(&["--append-system-prompt", l.protocol]);
+    match harness {
+        Harness::Pi | Harness::Claude => add(&["--append-system-prompt", l.protocol]),
+        // A value of `-c` is TOML, whose one-line string JSON's is too.
+        Harness::Codex => add(&["-c", &format!("{INSTRUCTIONS}{}", serde_json::json!(l.protocol))]),
+    }
     if let Some(llm) = l.llm {
         add(&["--model", model(harness, llm)?]);
     }
@@ -143,6 +162,28 @@ mod tests {
                 ("N8S_RETURN".to_string(), "/r.md".to_string())
             ]
         );
+    }
+
+    #[test]
+    fn codex_resumes_with_the_instructions_as_a_setting() {
+        let l = Launch {
+            protocol: "say \"hi\"\nthen stop",
+            ..launch(true, Some("openai/gpt-5.5"))
+        };
+        assert_eq!(
+            args(&command(Harness::Codex, &l).unwrap()),
+            [
+                "resume",
+                "S",
+                "-c",
+                r#"developer_instructions="say \"hi\"\nthen stop""#,
+                "--model",
+                "gpt-5.5"
+            ]
+        );
+        for no in ["anthropic/claude-opus-5-5", "opus", "xai/grok-4.7"] {
+            assert!(command(Harness::Codex, &launch(true, Some(no))).is_err(), "{no}");
+        }
     }
 
     #[test]

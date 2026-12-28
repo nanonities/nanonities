@@ -139,7 +139,7 @@ impl Home {
             Some(Target::Chat(id)) if self.known.get(&id).is_none_or(|k| k.nitty.state() != State::Proposed) => {
                 Target::Chat(self.end(id))
             }
-            t => t.unwrap_or(Target::New { other: false }),
+            t => t.unwrap_or(Target::New { on: None }),
         }
     }
 
@@ -203,7 +203,7 @@ impl Home {
     /// `n8s` started again while this pane was running: nothing is shown, but
     /// for what the chats ask. The text in the input stays.
     fn start_empty(&mut self) {
-        self.set_target(Target::New { other: false });
+        self.set_target(Target::New { on: None });
         self.app.visible = Some(BTreeSet::new());
         self.app.fold_all_but(None);
         (self.full, self.list, self.picked, self.menu) = (None, None, None, None);

@@ -18,7 +18,9 @@ use crate::domain::clock;
 use crate::domain::clock::Timestamp;
 use crate::domain::kind::{Kind, file};
 use crate::domain::nitty::NittyId;
-use crate::domain::nitty::{BORN, DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, WROTE};
+use crate::domain::nitty::{
+    BORN, DIR, LOG, Lifecycle, NITTY, Nitty, OPENED, Proposal, RETURN, Session, SessionId, WROTE,
+};
 use crate::store::error::OnFile;
 pub use crate::store::error::{Error, Result};
 use std::fs;
@@ -175,6 +177,18 @@ impl Store {
         Ok(n)
     }
 
+    /// The id its harness gave the session, in place of the one it had.
+    pub fn renamed_session(&self, id: NittyId, session: SessionId) -> Result<Nitty> {
+        let mut n = self.get(id)?;
+        let event = format!("session {session}");
+        if let Lifecycle::Open(s) | Lifecycle::Closed(s) = &mut n.lifecycle {
+            s.id = session;
+        }
+        self.save(&n)?;
+        log(&n, &event, None)?;
+        Ok(n)
+    }
+
     /// Closes a nitty, with its return if there is one.
     /// The return is copied into the log; `return.md` stays while closed.
     pub fn close(&self, id: NittyId) -> Result<Nitty> {
@@ -261,7 +275,7 @@ pub(crate) fn log(n: &Nitty, event: &str, body: Option<&str>) -> Result<()> {
 
 const PROJECT_CONFIG: &str = "\
 # Project layer: overrides the global layer, key by key; a nitty overrides it.
-# harness = \"pi\"                 # pi | claude
+# harness = \"pi\"                 # pi | claude | codex
 # llm = \"anthropic/claude-sonnet-5-6\"
 # focus_key = \"M-s\"            # moves between the sidebar and the session
 # [keys]                        # n8s's own keys, as tmux names them; empty: none
@@ -378,6 +392,25 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::init(dir.path()).unwrap();
         (dir, store)
+    }
+
+    #[test]
+    fn the_id_a_harness_gives_takes_the_place_of_the_first_one() {
+        let (_d, store) = store();
+        let n = store.create(None, "t", "t").unwrap();
+        let own: SessionId = "5cbb1dc4-7a21-4a5e-9d8f-1b1df9d2a5c4".parse().unwrap();
+        let n = store.start(n.id, Session::on(Harness::Codex, own)).unwrap();
+        let first = n.session().unwrap().clone();
+        let new: SessionId = "01a2b981-98b8-7253-af1e-ad9406aad7a9".parse().unwrap();
+        store.renamed_session(n.id, new.clone()).unwrap();
+        let n = store.get(n.id).unwrap();
+        assert_eq!(n.session().unwrap().id, new);
+        assert_ne!(first.id, new);
+        assert_eq!((n.state(), n.harness()), (State::Open, Some(Harness::Codex)));
+        store.close(n.id).unwrap();
+        store.renamed_session(n.id, first.id.clone()).unwrap();
+        let n = store.get(n.id).unwrap();
+        assert_eq!((n.state(), &n.session().unwrap().id), (State::Closed, &first.id));
     }
 
     #[test]

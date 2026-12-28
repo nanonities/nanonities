@@ -8,6 +8,7 @@ use crate::app::login::{Login, wanted};
 use crate::domain::harness::Harness;
 use anyhow::{Context, Result};
 use std::io::{BufRead, Write};
+use std::process::Stdio;
 
 /// `switch`: a yes to go on on this harness waits for the login. `out`: its
 /// logout instead.
@@ -67,9 +68,21 @@ fn act(ctx: &Ctx, mut login: Login, out: bool) -> Result<Option<bool>> {
     }
     println!("The {} of {harness} itself:\n", if out { "logout" } else { "login" });
     let mut c = login.command(out);
-    c.current_dir(dir)
-        .status()
-        .with_context(|| format!("running {harness}"))?;
+    c.current_dir(dir);
+    let running = || format!("running {harness}");
+    if harness == Harness::Codex && login.api_key && !out {
+        // It takes the key from a pipe only.
+        let key = secret("The API key, which is not shown, or nothing to leave: ")?;
+        if key.is_empty() {
+            return Ok(None);
+        }
+        let mut child = c.stdin(Stdio::piped()).spawn().with_context(running)?;
+        // One that ended at once says why itself.
+        let _ = writeln!(child.stdin.take().context("stdin")?, "{key}");
+        child.wait()?;
+    } else {
+        c.status().with_context(running)?;
+    }
     login.ready(dir).map(Some)
 }
 
@@ -78,6 +91,27 @@ fn chosen<'a>(all: &'a [String], line: &str) -> Option<&'a String> {
         Ok(i) => all.get(i.checked_sub(1)?),
         Err(_) => all.iter().find(|p| p.eq_ignore_ascii_case(line)),
     }
+}
+
+/// A line the terminal does not show.
+fn secret(says: &str) -> Result<String> {
+    // SAFETY: a zeroed termios is a valid one to be filled, and both calls
+    // only read or write it.
+    let old = unsafe {
+        let mut t: libc::termios = std::mem::zeroed();
+        (libc::tcgetattr(libc::STDIN_FILENO, &mut t) == 0).then_some(t)
+    };
+    let set = |t: &libc::termios| unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, t) };
+    if let Some(mut t) = old {
+        t.c_lflag &= !libc::ECHO;
+        set(&t);
+    }
+    let line = ask(says);
+    if let Some(t) = old {
+        set(&t);
+    }
+    println!();
+    line
 }
 
 fn ask(says: &str) -> Result<String> {

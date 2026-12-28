@@ -76,6 +76,7 @@ impl Login {
             (Harness::Claude, _) => &["auth", "status"],
             (Harness::Pi, Some(p)) => &["auth", "check", "--provider", p, "--json"],
             (Harness::Pi, None) => &["--list-models"],
+            (Harness::Codex, _) => &["login", "status"],
         };
         let out = self.says(args, dir)?;
         let json = || {
@@ -88,6 +89,10 @@ impl Login {
             (Harness::Pi, Some(_)) => json()?["status"] == "ready",
             // A table of the models it can use, or a sentence.
             (Harness::Pi, None) => out.trim_start().starts_with("provider"),
+            // Its warnings may come before.
+            (Harness::Codex, _) => out
+                .lines()
+                .any(|l| l.starts_with("Logged in") || l.starts_with("API key configured")),
         })
     }
 
@@ -102,10 +107,21 @@ impl Login {
     /// Its own login, or its logout, for the terminal it is run in.
     pub fn command(&self, out: bool) -> Command {
         let mut c = Command::new(&self.program);
-        c.args(["auth", if out { "logout" } else { "login" }])
-            .args(&self.provider);
-        if self.api_key && !out && self.harness == Harness::Pi {
-            c.arg(API_KEY);
+        let what = if out { "logout" } else { "login" };
+        let key = self.api_key && !out;
+        match self.harness {
+            Harness::Pi | Harness::Claude => {
+                c.args(["auth", what]).args(&self.provider);
+                if key && self.harness == Harness::Pi {
+                    c.arg(API_KEY);
+                }
+            }
+            Harness::Codex => {
+                c.arg(what);
+                if key {
+                    c.arg("--with-api-key");
+                }
+            }
         }
         c
     }
@@ -144,22 +160,35 @@ pub fn wanted(text: &str) -> (Option<&str>, bool) {
     (text.split_whitespace().find(|w| !w.starts_with('-')), key)
 }
 
+/// The same, but the first word may name a harness, whose login it is then:
+/// `/login codex`.
+fn named(text: &str) -> (Option<Harness>, Option<&str>, bool) {
+    let (first, key) = wanted(text);
+    match first.and_then(|w| w.parse().ok()) {
+        Some(h) => {
+            let mut words = text.split_whitespace().filter(|w| !w.starts_with('-'));
+            (Some(h), words.nth(1), key)
+        }
+        None => (None, first, key),
+    }
+}
+
 /// Opens the login of `harness` in a popup. `switch`: a yes to go on there at
 /// a usage limit waits for it (`fallback.rs`).
 pub fn open(ctx: &Ctx, harness: Harness, provider: Option<&str>, switch: bool) -> Result<()> {
     popup(ctx, harness, provider, if switch { &["--switch"] } else { &[] })
 }
 
-/// `/login` and `/logout`, for the harness of the chat the line was for.
-/// `text`: what followed.
+/// `/login` and `/logout`, for the harness `text` names, or for that of the
+/// chat the line was for. `text`: what followed.
 pub fn asked(ctx: &Ctx, t: Target, text: &str, out: bool) -> Result<()> {
     let default = ctx.default_harness()?;
-    let harness = match t {
-        Target::Chat(id) => ctx.store.get(id)?.harness().unwrap_or(default),
-        Target::New { other: true } => default.other(),
-        Target::New { other: false } => default,
+    let (named, provider, key) = named(text);
+    let harness = match (named, t) {
+        (Some(h), _) => h,
+        (None, Target::Chat(id)) => ctx.store.get(id)?.harness().unwrap_or(default),
+        (None, Target::New { on }) => on.unwrap_or(default),
     };
-    let (provider, key) = wanted(text);
     let flags = [out.then_some("--out"), key.then_some(API_KEY)];
     popup(ctx, harness, provider, &flags.into_iter().flatten().collect::<Vec<_>>())
 }
@@ -169,4 +198,22 @@ fn popup(ctx: &Ctx, harness: Harness, provider: Option<&str>, flags: &[&str]) ->
     argv.extend(provider.map(|p| format!("--provider={p}")));
     argv.extend(flags.iter().map(|f| f.to_string()));
     ctx.tmux.popup(&argv, &ctx.pane_env(), &ctx.store.root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_login_may_name_its_harness_its_provider_or_both() {
+        for (text, want) in [
+            ("", (None, None, false)),
+            ("xai", (None, Some("xai"), false)),
+            ("codex", (Some(Harness::Codex), None, false)),
+            ("codex --api-key", (Some(Harness::Codex), None, true)),
+            ("--api-key pi xai", (Some(Harness::Pi), Some("xai"), true)),
+        ] {
+            assert_eq!(named(text), want, "{text}");
+        }
+    }
 }

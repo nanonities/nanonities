@@ -69,7 +69,7 @@ fn s(v: &Value) -> &str {
     v.as_str().unwrap_or_default()
 }
 
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     text.split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -135,7 +135,7 @@ fn ask(v: &Value) -> Option<Ask> {
     Some(ask)
 }
 
-fn chosen(options: &[(String, String)], reply: &str) -> Option<String> {
+pub(super) fn chosen(options: &[(String, String)], reply: &str) -> Option<String> {
     let r = reply.trim();
     let by_text = options
         .iter()

@@ -11,6 +11,7 @@ use crate::app::launch::{Opened, prepare, window_name};
 use crate::app::target::{Target, set_target, target};
 use crate::app::tmux::{self, ID, ROLE, STATE, Workspace};
 use crate::domain::config::{self, Layer};
+use crate::domain::harness::Harness;
 use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
@@ -82,6 +83,15 @@ pub fn open_screen(ctx: &Ctx, id: NittyId, cli: Layer) -> Result<(Opened, String
     {
         return Ok((Opened::Live, p.id.clone()));
     }
+    let n = ctx.store.get(id)?;
+    if ctx.settings(&n, cli.clone())?.harness == Harness::Codex
+        && crate::harness::thread::path_of(&ctx.store.root, &n).is_none()
+    {
+        bail!(
+            "chat {id} has no codex session yet, and codex's own screen would not tell n8s which one it starts: \
+             write its first line in the timeline (it needs `headless = true`)"
+        );
+    }
     let (opened, spec) = prepare(ctx, id, cli, None)?;
     let mut argv = vec![ctx.exe(), "pane".into(), id.to_string(), "--".into()];
     argv.extend(spec.argv);
@@ -118,13 +128,21 @@ pub fn show(ctx: &Ctx, id: NittyId, focus: bool) -> Result<String> {
 }
 
 /// Shows the new prompt in the main area and gives it the keyboard.
-/// `other`: on the other harness, or toggled when it is already there.
+/// `other`: on the next harness, one step further each time.
 pub fn compose(ctx: &Ctx, other: bool) -> Result<()> {
     let ws = workspace(ctx)?;
     if ctx.launch_settings()?.headless {
         use crate::app::target::{Target, target};
-        let was = target(&ctx.store) == Some(Target::New { other: true });
-        return crate::app::home_pane::show(ctx, Target::New { other: other && !was }, true).map(drop);
+        let was = match target(&ctx.store) {
+            Some(Target::New { on }) => on,
+            _ => None,
+        };
+        let on = if other {
+            Harness::step(was, ctx.default_harness()?)
+        } else {
+            None
+        };
+        return crate::app::home_pane::show(ctx, Target::New { on }, true).map(drop);
     }
     if ctx.tmux.panes()?.iter().any(|p| p.id == ws.main && p.role == "blank") {
         ctx.tmux.select(&ws.main)?;
@@ -239,7 +257,7 @@ pub fn closed(ctx: &Ctx, id: NittyId) -> Result<()> {
     let flows = Flows::new(&all);
     let over = !all.iter().any(|n| n.state() == State::Open && flows.together(n.id, id));
     if over && target(&ctx.store).is_none_or(|t| matches!(t, Target::Chat(at) if flows.together(at, id))) {
-        set_target(&ctx.store, Target::New { other: false })?;
+        set_target(&ctx.store, Target::New { on: None })?;
     }
     home_pane::report(ctx, &Report::Closed(id))
 }
