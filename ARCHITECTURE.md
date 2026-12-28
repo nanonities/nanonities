@@ -40,7 +40,7 @@ A module uses its own layer and the ones above it in this table;
 | `harness` | What is particular to pi and Claude Code: launch commands, hooks, transcripts, token counts, and driving them without a screen. |
 | `app` | What the user can do: open, send, close, move. It joins the store, tmux and the harnesses. |
 | `ui` | The panes. In the big ones the state, `input.rs`, `draw.rs` and the loop in `run.rs` are apart. |
-| `cli` | The `n8s` binary: arguments, one function per command, Claude Code's hooks. |
+| `cli` | The command line, which the binary `n8s` calls: arguments, one function per command, Claude Code's hooks. |
 
 ## A chat's states
 

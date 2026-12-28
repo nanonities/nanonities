@@ -8,8 +8,8 @@ so that we can agree on the direction before you write the code.
 CI runs these, and a change needs all three to pass:
 
 ```sh
-cargo fmt --check
-cargo clippy --all-targets -- -D warnings
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 ```
 

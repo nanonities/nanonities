@@ -40,11 +40,13 @@ the network marks and the memory figures need Linux.
 ## Install
 
 You need a recent stable Rust, tmux, and pi or Claude Code, installed and
-logged in. From a clone of this repository:
+logged in.
 
 ```sh
-cargo install --path . --locked
+cargo install n8s --locked
 ```
+
+Or, from a clone of this repository, `cargo install --path . --locked`.
 
 The embedding model (Qwen3-Embedding-0.6B, 640 MB) is downloaded from Hugging
 Face the first time it is needed; until it is there, no line opens a new chat

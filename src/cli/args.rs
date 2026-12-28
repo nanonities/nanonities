@@ -1,10 +1,10 @@
 //! The command line, as clap reads it.
 
+use crate::domain::harness::Harness;
+use crate::domain::nitty::NittyId;
+use crate::domain::split::Plan;
+use crate::store::topics::Id;
 use clap::{Parser, Subcommand};
-use nanonities::domain::harness::Harness;
-use nanonities::domain::nitty::NittyId;
-use nanonities::domain::split::Plan;
-use nanonities::store::topics::Id;
 use std::ffi::OsString;
 
 /// A tree of short LLM agent sessions: one subject per session. Alone, opens

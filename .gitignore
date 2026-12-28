@@ -1,4 +1,6 @@
 /target
+# Secrets, never committed.
+.env
 /discussions
 # Topics of this clone only; shared ones have a name.
 /nanonities/topics/[0-9]*

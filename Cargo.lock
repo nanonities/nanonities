@@ -2156,6 +2156,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "n8s"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nanonities",
+]
+
+[[package]]
 name = "nanonities"
 version = "0.1.0"
 dependencies = [

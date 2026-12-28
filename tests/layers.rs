@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// From the inside out. Each is `src/<layer>.rs` and the folder `src/<layer>/`;
-/// `cli` is the binary, which may use them all.
+/// `cli` is the command line, which may use them all.
 const LAYERS: [&str; 6] = ["domain", "store", "harness", "app", "ui", "cli"];
 
 fn sources(dir: &Path) -> Vec<PathBuf> {
@@ -53,7 +53,7 @@ fn no_layer_uses_one_further_out() {
     for path in sources(&src) {
         let name = path.strip_prefix(&src).unwrap().with_extension("");
         let layer = name.iter().next().unwrap().to_str().unwrap();
-        if layer == "lib" {
+        if layer == "lib" || layer == "main" {
             continue;
         }
         if !LAYERS.contains(&layer) {

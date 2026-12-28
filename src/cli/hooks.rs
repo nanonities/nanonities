@@ -6,12 +6,12 @@
 //! A hook never fails the turn: what goes wrong is told on stderr, and the
 //! session goes on as if there were no hook.
 
+use crate::app::ctx::Ctx;
+use crate::app::{relay, shift};
+use crate::domain::nitty::{ASKING, NittyId, WAITING};
+use crate::harness::{approve, drive};
+use crate::store::{Store, notice};
 use anyhow::Result;
-use nanonities::app::ctx::Ctx;
-use nanonities::app::{relay, shift};
-use nanonities::domain::nitty::{ASKING, NittyId, WAITING};
-use nanonities::harness::{approve, drive};
-use nanonities::store::{Store, notice};
 use std::path::{Path, PathBuf};
 
 /// None outside a chat's session.
@@ -66,7 +66,7 @@ fn warm() -> Option<()> {
     let call: serde_json::Value = serde_json::from_str(&input()).ok()?;
     let transcript = std::fs::read_to_string(call["transcript_path"].as_str()?).ok()?;
     let n = store(&std::env::current_dir().ok()?).ok()?.get(chat()?).ok()?;
-    nanonities::harness::thread::warm(&n, &transcript);
+    crate::harness::thread::warm(&n, &transcript);
     Some(())
 }
 
@@ -98,7 +98,7 @@ pub fn before_tool() {
 pub fn read_guard() {
     let call: serde_json::Value = serde_json::from_str(&input()).unwrap_or_default();
     let cwd = std::env::current_dir().unwrap_or_default();
-    if let Some(why) = nanonities::app::read_guard::refuse(&call, &cwd) {
+    if let Some(why) = crate::app::read_guard::refuse(&call, &cwd) {
         println!("{why}");
     }
 }
