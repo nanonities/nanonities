@@ -16,3 +16,7 @@ pub mod stats;
 pub mod stats_box;
 pub mod timeline;
 pub mod view;
+
+/// How long a loop waits for one more event of those already queued. Not zero:
+/// crossterm's `use-dev-tty` reads nothing then.
+pub const QUEUED: std::time::Duration = std::time::Duration::from_millis(1);

@@ -16,6 +16,7 @@ use crate::domain::nitty::NittyId;
 use crate::harness::approve;
 use crate::harness::drive::{self, Request};
 use crate::store::Store;
+use crate::ui::QUEUED;
 use crate::ui::band;
 use crate::ui::compose::{self, Editor};
 use crate::ui::keys::{Bar, Fresh, pass};
@@ -280,7 +281,7 @@ impl<'a> Pane<'a> {
         let before = self.home.editor.text();
         let mut wait = TICK;
         while event::poll(wait)? {
-            wait = Duration::ZERO;
+            wait = QUEUED;
             let action = self.home.event(event::read()?, Instant::now());
             let chosen = action.chosen();
             if let Err(e) = self.perform(action) {

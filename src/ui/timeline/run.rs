@@ -7,6 +7,7 @@ use crate::app::ctx::Ctx;
 use crate::app::run;
 use crate::domain::nitty::NittyId;
 use crate::store::selected::selected_path;
+use crate::ui::QUEUED;
 use crate::ui::keys::{asked, pass};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event, MouseButton, MouseEventKind};
@@ -63,7 +64,7 @@ fn event_loop(ctx: &Ctx, terminal: &mut ratatui::DefaultTerminal) -> Result<()> 
         let mut wait = Duration::from_millis(100);
         // All that is queued, then one draw: the wheel sends many events.
         while event::poll(wait)? {
-            wait = Duration::ZERO;
+            wait = QUEUED;
             // tmux may refuse, for a pane that just went away.
             match event::read()? {
                 Event::Key(k) if let Some(a) = asked(&ctx.keys().unwrap_or_default(), &k, false) => {
