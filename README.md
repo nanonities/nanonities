@@ -1,12 +1,13 @@
 # nanonities
 
-nanonities (`n8s`) keeps the sessions of an LLM coding agent short: one
-session for each subject, arranged as a tree of chats.
+nanonities (`n8s`) is a switchboard for agent harnesses: you type in one
+place, and each subject goes to its own short session. The reins stay in your
+hands.
 
 Long sessions are expensive, because every request reads the whole context
 again. The usual remedy is manual: notice that the subject changed, ask for a
-handoff, clear, paste. n8s does that for you. You type in one place, and a new
-subject gets a new session with a small context.
+handoff, clear, paste. n8s does that for you: a new subject gets a new session
+with a small context, and the sessions are arranged as a tree of chats.
 
 n8s is not an agent. It runs [pi](https://pi.dev) or
 [Claude Code](https://claude.com/claude-code) as they are, with your login,
@@ -101,7 +102,7 @@ Your own settings are in `~/.config/nanonities/config.toml`, a project's in
 `.nanonities/config.toml`; the project's win. Every key is optional:
 
 ```toml
-harness = "claude"   # or "pi", the default
+harness = "claude"   # or "codex", or "pi", the default
 headless = true      # n8s's own input and timeline, not the harness's screen;
                      # false is the default
 switch_at_limit = true  # at a usage limit, ask to go on on the other harness;
@@ -110,6 +111,7 @@ switch_at_limit = true  # at a usage limit, ask to go on on the other harness;
 [budget]
 warn = 70000         # tokens
 cut = 100000         # 0 turns the cut off
+cold = 50000         # a cold chat this large suggests a new one; 0: never
 
 [fallback]           # not needed for that question: it only names the model
 harness = "pi"       # only with `headless = true`

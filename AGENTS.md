@@ -38,6 +38,9 @@ Decided (2026-12-23, nitties 41 and 43), the words the user sees:
 - **topic**: a group of similar chats, made by n8s, never created by hand
   and never sent text. It replaces "channel".
 - **subject**: what one chat holds. "Topic shift" is now "subject shift".
+- **switchboard** (decided 2026-12-26, nitty 267): what n8s is, in one
+  word: "a switchboard for agent harnesses". A description, always
+  lowercase, never a name, because other tools are called Switchboard.
 - **harness**: the agent CLI that nanonities launches (pi, claude, grok,
   cursor).
 - **llm**: the provider and model given to the harness.
@@ -75,6 +78,14 @@ Decided:
    are edited only in the main working tree, never in a nitty's
    worktree, so every nitty sees the same version. Code goes in
    worktrees; decisions do not.
+
+Decided (2026-12-27, nitty 283):
+
+- An **epic** is work too large for one chat, with a goal and an end: one
+  file, `nanonities/epics/<name>.md`, holding what is left to do. Decisions
+  stay in the topic's file. Read an epic only when working on it; a chat
+  that finishes a part ticks it there, in the main working tree.
+  `grep Status: nanonities/epics/*` lists them.
 
 ## Working rules
 
