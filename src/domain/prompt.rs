@@ -20,32 +20,45 @@ pub const STOPPED: &str = "The previous session stopped mid-turn: check the stat
 /// subject cut or a split puts before the line, and without the handoff or
 /// the return before it, which the conversation above already has.
 pub fn prompt_of(n: &Nitty) -> &str {
+    parts(n).0
+}
+
+/// Whether n8s wrote what [`prompt_of`] gives: the task of a build, or what a
+/// relay left to do.
+pub fn is_task(n: &Nitty) -> bool {
+    parts(n).1
+}
+
+/// The prompt, and whether it is a task that n8s wrote.
+fn parts(n: &Nitty) -> (&str, bool) {
     if n.seed.starts_with("New subject, from nitty ")
         && let Some((_, line)) = n.seed.split_once("\n\n")
     {
-        return line;
+        return (line, false);
     }
     // Before the others, and the last one: the seed it quotes may hold any.
     if n.seed.starts_with("Continues nitty ")
         && let Some((_, line)) = n.seed.rsplit_once(&format!("\n\n{STOPPED}\n\n"))
     {
-        return line;
+        return (line, false);
     }
     let after = |mark: &str| n.seed.split_once(&format!("\n\n{mark}\n\n")).map(|(_, rest)| rest);
     if n.seed.starts_with("Continues nitty ")
-        && let Some(line) = after(LINE).or_else(|| after(REST))
+        && let Some(found) = after(LINE)
+            .map(|line| (line, false))
+            .or_else(|| after(REST).map(|task| (task, true)))
     {
-        return line;
+        return found;
     }
     if n.seed.starts_with("The user said yes to building what nitty ")
         && let Some(task) = after(BUILD)
     {
-        return task;
+        return (task, true);
     }
     if let Some(line) = n.seed.strip_prefix(crate::domain::split::NOTE) {
-        return line.trim_start();
+        return (line.trim_start(), false);
     }
-    &n.seed
+    (&n.seed, false)
 }
 
 /// How the prompt n8s typed on close used to start, before it collected the
@@ -93,10 +106,19 @@ mod tests {
             )
             .unwrap();
         assert_eq!(prompt_of(&c), "go on");
+        let relay = store
+            .create(
+                None,
+                "t",
+                &format!("Continues nitty 1 \"x\". Its handoff:\n\n- a\n\n{REST}\n\nthe rest"),
+            )
+            .unwrap();
+        assert_eq!((prompt_of(&relay), is_task(&relay)), ("the rest", true));
         let d = store.create(None, "t", &format!("The user said yes to building what nitty 1 \"x\" settled. Its return:\n\n- a\n\n{BUILD}\n\nthe thing")).unwrap();
         assert_eq!(prompt_of(&d), "the thing");
+        assert!(is_task(&d) && ![&a, &b, &c].into_iter().any(is_task));
         let quoted = format!("{}\n\n{STOPPED}\n\nthe last line", c.seed);
         let e = store.create(None, "t", &quoted).unwrap();
-        assert_eq!(prompt_of(&e), "the last line");
+        assert_eq!((prompt_of(&e), is_task(&e)), ("the last line", false));
     }
 }

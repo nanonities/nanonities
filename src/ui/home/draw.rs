@@ -580,7 +580,7 @@ impl Home {
             .map(|(i, l)| Line::from(format!(" {} {l}", if i == 0 { ">" } else { " " })))
             .collect();
         let edge = if self.editor.focused {
-            Style::default().fg(Color::Cyan)
+            Style::default().fg(Color::Gray)
         } else {
             Style::default().dark_gray()
         };

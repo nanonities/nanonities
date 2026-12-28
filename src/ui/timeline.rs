@@ -12,6 +12,7 @@
 //!
 //! Once a turn has its answer, the steps to it (tool calls, and what the
 //! harness said between them) hide behind one grey line; a click shows them.
+//! A task that n8s wrote hides the same way as soon as the chat works on it.
 //!
 //! With `headless` on, `home.rs` draws the same scroll as an accordion: a
 //! conversation that is not open is one line, and a scroll bar stands on the
@@ -33,6 +34,7 @@ use self::layout::{Bodies, Row};
 use crate::domain::activity::{Doing, midturn, urgency};
 use crate::domain::clock::Timestamp;
 use crate::domain::nitty::{Nitty, NittyId};
+use crate::domain::prompt::is_task;
 use crate::domain::turn::Turn;
 use crate::store::flow::Flows;
 use crate::store::topics::Topics;
@@ -57,6 +59,8 @@ pub struct Chat {
     pub asks: Vec<String>,
     /// What it asks is answered with a yes until its turn ends.
     pub auto: bool,
+    /// Its first prompt is a task that n8s wrote.
+    pub task: bool,
 }
 impl Chat {
     pub(crate) fn of(n: &Nitty, all: &[Nitty], topics: &Topics, doing: Doing) -> Chat {
@@ -69,6 +73,7 @@ impl Chat {
             doing,
             asks: Vec::new(),
             auto: false,
+            task: is_task(n),
         }
     }
 }
@@ -89,6 +94,8 @@ pub struct App {
     pub unfolded: BTreeSet<NittyId>,
     /// Answered turns whose steps a click opened.
     steps: BTreeSet<Key>,
+    /// Tasks n8s wrote that a click opened.
+    tasks: BTreeSet<Key>,
     /// Which chats are one conversation.
     pub flows: Flows,
     /// The chats whose conversations are here, the others being hidden whole;

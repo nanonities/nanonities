@@ -190,7 +190,7 @@ pub fn thread_lines(entries: &[Entry], width: usize) -> Vec<Line<'static>> {
             Entry::User(t) => {
                 out.push(Line::from(""));
                 for l in wrap(t, width.saturating_sub(2)) {
-                    out.push(Line::from(vec![Span::raw("› ").cyan(), Span::raw(l).bold()]));
+                    out.push(Line::from(vec![Span::raw("› ").dark_gray(), Span::raw(l).bold()]));
                 }
             }
             Entry::Assistant(t) => {
