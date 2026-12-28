@@ -68,7 +68,7 @@ impl Idle {
         let mut idle: Vec<(NittyId, u64)> = live
             .iter()
             .filter(|r| r.waiting && !r.shown && !moving.contains(&r.id))
-            // An older tmux does not say when a pane last printed.
+            // Kept when tmux does not say when it last printed.
             .filter_map(|r| Some((r, output.get(&r.id).copied().filter(|t| *t > 0)?)))
             // A keystroke is echoed, so it counts as output.
             .map(|(r, out)| (r.id, now.saturating_sub(out.max(r.wrote / 1000).max(self.busy[&r.id]))))

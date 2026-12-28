@@ -123,7 +123,7 @@ fn files(transcript: &str, root: &Path, own: &Path) -> BTreeSet<String> {
         // A moved chat's session wrote to its old path, now a link.
         .filter(|(id, f)| {
             let f = Path::new(f);
-            let real = f.parent().map(&absolute).unwrap_or_default();
+            let real = f.parent().map(absolute).unwrap_or_default();
             !failed.contains(id) && !f.starts_with(&own) && !real.starts_with(&own)
         })
         .map(|(_, f)| {
