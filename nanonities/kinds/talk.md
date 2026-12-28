@@ -142,6 +142,15 @@ Decided (2026-12-22, nitties 30 and 31):
 - Decided (2026-12-25, nitty 168): the licence is MIT OR Apache-2.0, as
   in `Cargo.toml`: both, the user picks one. The licence files are
   written in step 12 of the refactoring plan.
+- Decided (2026-12-28, nitty 320): both `nanonities` and `n8s` are published
+  on crates.io (both free that day), from this repository. `nanonities` holds
+  the code; `n8s` is a few lines that call `nanonities::cli::main()`, pinned to
+  the same version, because crates.io bars crates that only hold a name. Both
+  install the binary `n8s`; the README names only `cargo install n8s --locked`.
+  A release publishes `nanonities` first, then `n8s`. The packages hold no
+  internal files (decisions, topics, scripts). Only the maintainer publishes.
+  Built in nitty 321: `crates/n8s` is a workspace member that a plain `cargo
+  build` leaves out; `include` in the root `Cargo.toml` lists what is packed.
 
 ## Working rules
 

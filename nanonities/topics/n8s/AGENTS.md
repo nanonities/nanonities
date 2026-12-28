@@ -157,7 +157,12 @@ Decided:
    which `--help` does not list (claude 2.1.357). Risk: `-p` skips
    claude's folder-trust dialog. A line written during a
    turn waits for its end; `/clear` is refused (changed by point 23), since it would change the
-   session. Not built: image paste, Markdown styling.
+   session. Not built: image paste.
+   Decided (2026-12-27, nitty 272; built in 273): the timeline styles
+   the harness's replies as Markdown, never the user's prompts or tool
+   lines. `pulldown-cmark` parses, `src/ui/markdown.rs` makes the lines.
+   A single line break stays one; code blocks have no box, so a copy
+   stays clean; links show their address; no syntax colours for now.
    Proposed (built this way, not confirmed): Alt+Shift+PageUp scrolls the
    timeline from anywhere; more than 3 tool calls in a row fold to a
    count and the last one.
@@ -179,10 +184,18 @@ Decided:
    them; longer text stays, since it may be an answer given before the
    chat went on working. A turn without an answer (interrupted) hides
    nothing. `n8s view` and the harness's own screen are unchanged.
+   Decided and built (2026-12-28, nitty 319): a task that n8s wrote (a
+   build's `Next`, what a relay left) shows whole until something follows
+   it, then becomes `▸ 6 task lines · click to expand`; a click opens and
+   hides it. Tasks of one or two rows, and the user's own prompts, stay
+   whole. Colours: the user's prompts are grey text in a box like the input's,
+   with a darker grey border; the border of the focused input is light grey.
+   A task that n8s wrote has no box.
 6. Decided (2026-12-22, nitty 25; `src/store/topics.rs`): groups stay still. A
    new top-level nitty joins the topic holding its most similar nitty when
-   the similarity reaches `[shift] join_above` (0.40), or opens a new
-   topic. Nothing regroups by itself. A
+   the similarity reaches `[shift] join_above` (0.66), or opens a new
+   topic. Changed (2026-12-27, nitty 302): chats regroup by
+   themselves (Subject shift, "Regrouping"). A
    topic takes its first nitty's title. Without the model, each
    top-level nitty gets its own topic. `n8s view` shows
    a `# topic` heading with its nitties one step in; its
@@ -695,26 +708,67 @@ Decided:
 2. It uses a local embedding, never an LLM (2026-12-25, nitty 170; open
    point 8).
 3. Decided (2026-12-22): the cut itself is The slice. The first
-   classifier is `model2vec-rs` with `minishlab/blink-8M`: static, no
-   key after the download, the same text gives the same vector. A
-   larger model waits until this one has been counted on real
-   transcripts and cannot tell a new subject from the same one.
+   classifier, `minishlab/blink-8M`, was counted and could not tell a new
+   subject from the same one.
+   Decided (2026-12-27, nitties 287 and 288; built in nitties 289 to 295):
+   the similarity check stays and is improved:
+   a. The model is chosen by a test on this project's real cuts, not by
+      public rankings: `blink-8M`, `bge-small-en-v1.5`, `EmbeddingGemma`,
+      `Qwen3-Embedding-0.6B` (the expected winner) and `4B`. The best one
+      under about 0.3 s per check is the default; a larger one can be a
+      setting. Still local, never an LLM that writes text.
+   b. The model stays loaded in one background process, which the hooks
+      ask, and the vectors of old lines are saved.
+   c. Staying is the default: a line leaves its conversation only if it
+      is unlike it and closer to another chat by a margin, or unlike
+      everything with a very low score.
+   d. Short lines, answers to the last reply and lines that point back to
+      it stay without a score.
+   e. A line is scored against each earlier line and each line of the
+      last reply; the best match counts, never one joined text.
+   f. Target: at most 5% of real follow-ups separated, then as many new
+      subjects caught as possible. The bars are measured again.
+   Result, on 347 lines of this project (284 follow-ups, 63 new subjects).
+   Bars chosen on 4/5 and counted on the rest: caught / wrongly separated,
+   median time of a text, memory:
+   - blink-8M 15% / 1.9%, under 1 ms, 77 MB
+   - bge-small 44% / 3.0%, 15 ms, 270 MB
+   - EmbeddingGemma Q8 44% / 2.5%, 67 ms, 1.5 GB
+   - Qwen3 0.6B Q8 51% / 3.1%, 85 ms, 1.2 GB
+   - Qwen3 0.6B Q8 on the first 300 characters 54% / 3.8%, 51 ms, 1.2 GB:
+     chosen
+   - Qwen3 4B Q4 37% / 2.8%, about 3.8 GB, not timed on the CPU
+   As built, not discussed: the process is one for all projects, starts by
+   itself, ends after 10 idle minutes and downloads the model (640 MB) in the
+   background. A line waits for it at most 2 s; without a score it stays. A
+   line alone takes about 150 ms (p95 about 0.3 s). `N8S_SIMILARITY=off`
+   turns it off.
+   Decided (2026-12-27, nitty 297): the check stays before the line is sent,
+   never "a child at once, moved later": a move changes the tree, not what a
+   session knows, and most lines are follow-ups. Built
+   (`embedding::preload`): the model loads in the background when n8s opens
+   and when the user types in n8s's own prompts, asked at most once a minute.
+   Not built, only if lines still miss their score: a late score that shows a
+   hint with a key to open the line as its own chat.
+   Lines kept with `Alt+Shift+s` and chats moved by hand are saved in
+   `.nanonities/similarity.jsonl`, as cases for the next test.
 4. Decided (2026-12-22): an unsure score offers the cut. No model is
    called to break the tie. A wrong cut is one key to refuse; a missed
    cut is the long session.
-5. Decided (2026-12-22): the line is compared to a window of recent
-   user lines in this nitty, plus its title. Not to the whole
-   transcript, and not to tool output.
-6. Decided (2026-12-22): a short line is not classified. All of these are
-   configuration. Now: at least 4 words, a window
-   of 8 user lines (starting values), cosine 0.35 (`minishlab/blink-8M`).
-   Below it offers the cut.
-   Why (2026-12-23, nitty 62, measured on 94 transcripts): 0.35 cuts at
-   most 61% of a session's own lines and wrongly keeps 12% from another
-   session of the project; 0.55 cut 80%. The model hardly
-   tells the two apart; proposed, not confirmed: then a larger model
-   (point 3). `place_above` is 0.45 (7% of lines from other projects still
-   find a parent; at 0.40, 16%); `join_above` is 0.40 (4%).
+5. Changed (2026-12-27, point 3 e): the line is compared to every user line
+   and title of its conversation, and to each line of the last reply; the
+   best match counts. The conversation is the chat, those above it, and those
+   they were typed in. Not to tool output, nor to older replies.
+6. Decided (2026-12-22): a short line (under 4 words) is not classified. All
+   of these are configuration. Bars, proposed, not confirmed by the user
+   (nitty 294): a line leaves when its best match at home is under
+   `[shift] same_above` (0.57) and another chat's is higher by
+   `other_margin` (0.08), or when home is under `unlike_below` (0.35).
+   Measured with the built code on the lines of point 3: 29 of 63 new
+   subjects caught, 6 of 284 follow-ups wrongly separated (2.1%), 5 of the
+   105 that were once cut (4.8%). The bars were chosen on the same lines.
+   `place_above` is 0.71 (7% of lines from other projects still find a
+   parent); `join_above` is 0.66 (4%).
 7. Built for pi and claude: see open point 10.
 8. Placement follows meaning (2026-12-22, nitties 14 and 28;
    `shift::placement`). The new nitty goes under the most similar nitty
@@ -724,9 +778,37 @@ Decided:
    changes where it sits, never what any session holds. Every
    nitty is scored (closed and proposed ones too) by title and seed; a
    tie goes to the deeper, then the newer one; below `[shift] place_above`
-   (0.45, point 6) for all, the new nitty is a top-level chat. Without the
+   (0.71, point 6) for all, the new nitty is a top-level chat. Without the
    model it stays under the current nitty. The one key means
    stay, not a choice of parent.
+   Changed (2026-12-26, nitties 268 and 269): the conversation typed in
+   is tried first ("The tree", b).
+   Decided (2026-12-27, nitty 275): chats are linked by fixed rules and the
+   local model, never by an LLM, also not by a chat that found its origin
+   with `n8s find`. Same input, same place, however busy the computer is.
+   Built (nitties 309 and 314):
+   - The model's libraries are optimised in the debug build too
+     (`Cargo.toml`, `profile.dev.package."*"`): there a text took 8 to 21 s,
+     so no line of this project had a score in time. Now the median is about
+     0.5 s, on a busy computer (load 12 to 17); not measured on an idle one.
+     In a burst of load one text still took 8.5 s: the next point is for that.
+   - A missing score is never final: the line is not held up, and its place
+     is checked again when the score arrives. A new chat placed without all
+     its scores keeps `late-place` in its folder until then
+     (`src/app/late.rs`), and is placed by the rule for a new line. A line
+     sent into an existing chat has that chat checked by regrouping.
+   - A waiting line holds back regrouping for its own chat only. Chat 67,
+     waiting since 2026-12-23, had stopped it for the whole project.
+   Of the same decision:
+   - Measured and left out (2026-12-27, nitty 310): a second rule for lines
+     that say too little ("I did not understand the answer to gui?"): a rare
+     word of the line in another chat's title, with a reply opened recently
+     there, lowers the score needed. As first described, 32% or more of its
+     links were wrong. The best of 22,400 settings that link that line to
+     its chat had 12 right and 0 wrong on the lines it was chosen on, but
+     settings chosen on 4/5 of the lines were 32% wrong on the rest (limit
+     5%). `opened` was not known for past lines: the last line written in a
+     chat stood for it. Scripts: `.nanonities/similarity/rule310/`.
 9. Decided (2026-12-22): the confirm is an Alt+Shift key, not a dialog
    inside the harness. The withheld line waits one second. Doing
    nothing opens the child. `Alt+Shift+s` sends the line back into the
@@ -753,12 +835,13 @@ Decided:
    paste, an answer to the last reply, a closing request and a first
    line (a seed, when its session gets it)
    are never split; a short part joins its neighbour. Proposed: a
-   part is new only under `[shift] split_below` (starting value 0.30; 0
+   part is new only under `[shift] split_below` (0.35; 0
    turns the split off) for the session's subject and for every part
    that stays; new parts alike share a chat; the parts that stay are
    typed into the session, which stays shown; without any, the first new
-   chat is shown; a split wins over the budget cut. At 0.30 none of 15
-   real lines with several parts split, and 48 of 124 made-up pairs did.
+   chat is shown; a split wins over the budget cut. 2% of
+   neighbouring lines of one chat are under 0.35, and 26% of the lines of two
+   chats.
    A new prompt is split too (`shift::new_prompt`,
    from the new prompt and from the headless input): each subject opens a top-level chat, the first is shown. It
    waits its second in `.nanonities/new-split`; `Alt+Shift+s` keeps one
@@ -775,11 +858,12 @@ Decided:
    - it opens with a yes or no (`y`, `yes`,
      `no`, `I agree`, `I confirm`; not `ok`, which often only
      acknowledges) and the reply asked a question (`classify::is_yes_no`);
-   - its best score against one line of the reply reaches `[shift]
-     answer_above` (0.45; `classify::reply_score`). Line by line, since a
-     whole reply blurs the match. 2% of lines paired with an unrelated
-     reply reach 0.45. Known miss: answers with too few shared words
-     ("is this built or not?").
+   - it points back to the reply: it quotes it, says "you said" or the like,
+     or opens with a word that needs what was before, as "and"
+     (`classify::points_back`).
+   Changed (2026-12-27, point 3 d and e): likeness to a line of the reply is
+   no longer an answer by itself (`answer_above` is gone); those lines count
+   as part of the conversation (point 5).
 14. Decided (2026-12-22, nitties 29 and 30): placement has no toggles.
    The one key means stay or not, never where. A
    wrong place is fixed later by a move command; a move changes no
@@ -792,8 +876,9 @@ Decided:
    absolute paths: what it writes there still arrives. The store skips
    links. Proposed: links are never cleaned up.
 15. Decided (2026-12-24, nitty 104): over the budget, a line
-   is the same subject only from 0.55 (a setting of its own, `[shift]
-   same_above_over_budget`), not 0.35. The
+   is the same subject only from a bar of its own, `[shift]
+   same_above_over_budget` (0.58 with the new model, whatever the other
+   chats score: 34 of 63 caught, 24 of 284 wrong). The
    session is left anyway, so a wrong cut costs little: only the handoff.
    The answer rules (point 13) stay as they are.
 
@@ -811,6 +896,50 @@ Earlier draft:
    sees a fork. Off by default, switched on per project.
 7. (Now point 6.)
 
+### Regrouping (decided 2026-12-27, nitty 302; built in nitties 303 to 305)
+
+Replaces "Nothing regroups by itself". n8s checks in the background, all
+the time, whether each chat still sits in its best place. A move changes
+only the place in the list, never what a chat knows.
+
+1. When: only when the answer could have changed: a chat got new lines, a
+   new chat could be a better home for existing ones, or the model or the
+   bars changed (then every chat is checked, which also repairs the chats
+   placed before the improved check).
+2. Clear wins only: the new place must beat the current one by a margin,
+   larger than the one for placing a new line, and measured on this
+   project's real chats first.
+3. Never moved: the chat the user is in, chats placed by hand, builds, and
+   continuations of their parent. A chat whose move was undone stays put.
+4. Calm list: moves wait until the user has stopped typing and navigating
+   for a while, then happen together. One line says "3 chats regrouped",
+   with a key that undoes them.
+
+As built (`src/app/regroup.rs`). The values and rules below were chosen by
+the agent that built it, not discussed with the maintainer:
+
+- A chat is judged by its own lines, without answers, lines that point back
+  and closing requests: the mean of each line's best match in a place. The
+  new place needs `place_above` (0.71) and `[shift] regroup_margin` (0.10)
+  over the current one. A top-level chat, or a move under a newer chat,
+  needs 0.81. Under `unlike_below` with no better place, it goes to the top.
+- Measured on this project (303 chats, 160 judged): 10 chats move at 0.10,
+  9 rightly by the agent's judgement (301 under 100 is wrong); 14 at 0.08,
+  8 at 0.15. The first pass takes 87 s without saved vectors, later ones
+  about 1 s, so any change checks all chats.
+- Moves wait for 60 s without a key (a proposal, not measured) and for an
+  attached terminal. Chats with a pane, and the one shown, stay.
+- `alt+u` (`undo`) puts the last moves back, and those chats stay for good.
+  A chat never goes back by itself to a parent it left, and a top-level one
+  never goes under a newer one, so the moves come to an end.
+- A chat moved to a topic by hand is pinned from now on; such moves made
+  before this were recorded nowhere, so those chats are not protected.
+- Scores that are not all there are asked for again after 10 s, and without
+  a model after 10 minutes, unless similarity is turned off (nitty 309).
+- State: `.nanonities/regroup.json`. In a chat's log: `regrouped: from`; by
+  hand it is `moved: from`.
+- Open: top-level chats do not change topic by themselves. At 0.10, 15 would.
+
 ### The tree (decided 2026-12-25, nitty 190; built)
 
 Replaces whatever says otherwise, here and in The composer, point 18.
@@ -822,6 +951,13 @@ Replaces whatever says otherwise, here and in The composer, point 18.
   children, without the embedding; for other cuts the embedding picks the
   chat whose topic the line continues. If that chat already has a child,
   the new one is its sibling. Similar to nothing: a top-level chat.
+  Changed (2026-12-26, nitties 268 and 269; built in nitty 270): the
+  conversation the line was typed in is tried first. On a match the new
+  chat goes at the end of that path, under the chat it was typed in, even if
+  it is more like an earlier one: a cut never makes a branch inside its own
+  conversation. No match: the rule above. Sessions stay separate, as in a).
+  Changed (2026-12-27, nitties 289 to 295): "match" is the rule of Subject
+  shift, points 5 and 6; the bar of its own, `here_above`, is gone.
 - c) The right pane shows the path from the top chat down to this one as
   one conversation; the parent's text is repeated above each sibling. It
   no longer follows `from`. The cuts inside a path are not shown.
@@ -830,6 +966,10 @@ Replaces whatever says otherwise, here and in The composer, point 18.
   each sibling has its own row; a chat with one child shares its row.
   Changed (nitty 251): siblings are branches under their parent's heading
   (UI, Recent chats).
+  Decided (2026-12-26, nitties 268 and 269; built in nitty 270): a row takes
+  the title of its first chat, not of its latest; its mark and second
+  line still come from the latest. A heading and its branches keep their
+  own titles; as built, a branch of several chats has its own first one's.
 - d) The seed names both chats: the one it is shown under and the one the
   line was typed in.
 - e) `n8s find "<words>"`, without an LLM, searches the conversations: the
@@ -839,9 +979,9 @@ Replaces whatever says otherwise, here and in The composer, point 18.
   something it does not have. One clear match: it uses it and names the
   chat; several: it lists them numbered and the user picks; none: it asks.
 - As built, not discussed (starting values, tried on this project's chats):
-  - A passage without the words counts from a similarity of 0.5: at 0.6
-    much of what fits is lost; in about 10 queries, words about nothing in
-    the chats stayed under 0.45. Similar passages under 6 words are left out.
+  - A passage without the words counts from a similarity of 0.68
+    (new model; about 5 to 7% of unrelated ones reach it).
+    Similar passages under 6 words are left out.
   - Passages found by similarity come most alike first, whatever the chat.
     Within a chat: the passage with most words, then the latest. At most 2
     per chat, and the same excerpt once.
@@ -1138,6 +1278,13 @@ the statistics box:
     the map's switch or key takes the band back from the statistics; "cache
     today" on the bar is local too; the switches are not kept between
     starts; a click on one scrolls back to the graph.
+    Decided (2026-12-27, nitty 307; built): the
+    foot is gone, and its label with it (the box has the numbers). Its small
+    graph is on the first heading, between "RECENT CHATS" and the map's
+    switch: the last days that fit, about 8 at the usual width, up to 30.
+    A click on it opens and closes the box; it is cyan while the box is
+    open. It scrolls away with the heading, and a search hides it. This
+    replaces "foot" in points 19, 22 and 25.
 
 Decided (2026-12-25, nitties 183 and 185; built in nitties 189 to 223, merged
 into main in nitty 223), navigation and shortcuts. It replaces the keys of
@@ -1161,7 +1308,8 @@ The composer, points 12, 14 and 15, and of M2 where they differ:
     list and is never a command: `n x c m t q` and `j/k` are gone there.
 30. Acting on a chat, from both panes: `ctrl+n` new, `alt+x` close, `alt+c`
     continue, `alt+h` harness, `alt+r` own screen, `alt+t` move to a topic,
-    `alt+e` rename the topic. `esc` also stays, while a line is being moved
+    `alt+e` rename the topic, `alt+u` undo the last regrouping (nitty 305).
+    `esc` also stays, while a line is being moved
     to a new chat. The answers (`alt+y`, `alt+n`, `alt+a`, `alt+1…9`) stay.
 31. `?`, in the left pane or in an empty input, opens a menu of all
     actions, chosen with `↑↓` and `↵`, each with its shortcut. When a chat
@@ -1182,6 +1330,30 @@ The composer, points 12, 14 and 15, and of M2 where they differ:
     n8s have no key, only the menu. A chat counts as visited (`alt+←`) after
     one second. After `alt+x` the right side is a new prompt, so `alt+c`
     right then says "no chat here".
+35. The cold cache (decided 2026-12-27, nitty 274; built in nitties 276
+    and 277).
+    a) A chat's row shows a mark once its prompt cache has probably
+    expired. b) Writing into a cold chat that holds a large context (50k
+    tokens, a starting value) suggests continue instead of resuming. It
+    only suggests: the line can still go to the same session.
+    c) No keep-alive requests, for any harness: nothing is sent while the
+    user is not writing. Measured on claude's transcripts: with the 1-hour
+    lifetime, 1 of 2620 requests missed under an hour idle, 18 of 18 over
+    it; those misses are about 4% of the input cost, and pinging every
+    idle chat would cost more than it saves. grok has no documented
+    lifetime and no way to extend it; most of its misses come within a
+    minute, so not from idling.
+    d) n8s leaves claude's cache lifetime at its default.
+    As built, not discussed: the mark is a dim `❄` before the row's `%`, on
+    closed chats too, not while a turn runs. Only claude's chats can be
+    cold; pi's never count as such. For b) the line comes back into the
+    input with "cold cache, 82k tokens: alt+c continue in a new chat · ↵
+    send here" under it. `alt+c` closes the chat if it is open, without a
+    model, and opens a child with the return and the line. The size is
+    `[budget] cold`, 0 for no hint. A line judged a new subject opens its
+    chat without the hint; the hint comes before the budget cut. There is
+    none for a line typed in a harness's own screen, nor for a harness's
+    commands.
 
 Proposed: no dollar cost (prices differ by model and change); the
 budget cut is settled in open point 13.
@@ -1215,6 +1387,26 @@ Proposed:
   hook is installed.
 - An impossible pair is refused before launch: pi takes any
   `provider/id`; claude only Anthropic models; grok only xAI.
+- codex (asked for by the user on 2026-12-27, nitty 308; how it works was
+  chosen by the agent, not decided by the user). Checked against codex
+  0.180.0 with a fake model; a real login and a real model were not tried.
+  - Only OpenAI models. New chats go round pi, claude, codex with the
+    harness key. At its limit codex offers claude; nothing offers codex
+    unless `[fallback]` names it.
+  - Headless is `codex app-server` (JSON-RPC, a line each). codex chooses the
+    session's id itself: n8s stores it in place of its own when the session
+    has started. So codex's own screen opens only for a chat that has had a
+    turn.
+  - Its hooks need the user's trust, so n8s uses none: the driver itself
+    adds the notice about shared files as a second text of the user's line,
+    and records codex's own edits. On codex's own screen neither happens.
+  - A session that cannot start or resume ends with codex's reason, and the
+    line is kept.
+  - `/login codex` and `/logout codex` work from any chat (`/login pi xai`
+    too). `/login codex --api-key` reads the key without showing it and
+    gives it to codex by a pipe, the only way codex takes it.
+  - `/model`, `/effort` and `/compact` go by the protocol; other commands
+    need codex's own screen. A secret or a form is declined, and said.
 - pi facts, checked in pi 1.9.1 (`pi --help`, `docs/extensions.md`):
   `--session-id` (finds or creates the session in the current folder),
   `--append-system-prompt <text|file>`, `--model provider/id`, `--name`,
@@ -1386,6 +1578,9 @@ clones. It replaces nitty 33's decision to keep `topics.toml` in git:
   the title. Renaming a shared topic changes its file's first line. A
   running chat is told the new path in one line, not shown the file. An old
   `topics.toml` moves on first load; one that comes back is ignored.
+- Decided (2026-12-27, nitty 306): epics (`nanonities/epics/`) and shared
+  topics are in git, never ignored. Only numbered topic folders are ignored,
+  in the project's `.gitignore`.
 - Open: a new chat joins a topic by likeness to its chats, so never by
   itself a shared topic without chats in this clone, only when moved there.
 
@@ -1408,11 +1603,15 @@ the root, is the short version for outsiders: processes, layers, a chat's
 states, the main flows. Update it when one of those changes.
 
 Tests: `cargo test`, with a fake harness and a private tmux server; those
-that need `minishlab/blink-8M` run with `cargo test -- --ignored`.
+that need the embedding model run with `cargo test --test shift
+--test regroup -- --ignored` (640 MB the first time; they take turns on the
+model); all others run with `N8S_SIMILARITY=off`.
 `tests/start.rs` runs the real `n8s` in terminals of a second tmux server;
 `tests/chat.rs` (once `m1.rs`) follows one chat, `tests/workspace.rs` (once
 `m2.rs`) the workspace. `tests/headless_pi.rs` fails now and then when the
 machine is busy (seen 2026-12-25, on `main` too): run it again alone.
+`tests/switch_login.rs` often fails at its last check, also alone (5 of 8 runs
+on `main`, 2026-12-28): the question about the switch is still on the screen.
 `tests/common/environment.rs` removes `N8S_*`, `TMUX*` and `CLAUDE*` before
 any test starts, and sets one time zone, so `cargo test` also passes inside a chat; every new file
 in `tests/` needs `mod common;` for it. CI (`.github/workflows/ci.yml`) runs
@@ -1429,8 +1628,9 @@ rename.
   loop, a `Pane` that does what was asked, and `tests.rs` needs no tmux. Also
   `home/{asks,known,load}.rs`, `sidebar/perform.rs`,
   `timeline/{layout,reader}.rs`.
-- `src/lib.rs` holds the modules; `src/cli/main.rs` is the `n8s` binary, one
-  function per command, with the arguments in `src/cli/args.rs` and claude's
+- `src/lib.rs` holds the modules; `src/cli.rs` is the command line
+  (`nanonities::cli::main`, which `src/main.rs` and the crate `crates/n8s`
+  only call; nitty 321), one function per command, with the arguments in `src/cli/args.rs` and claude's
   hooks, which never fail a turn, in `src/cli/hooks.rs`:
   alone, the workspace; `init`, `new <title> [--under <id>] [--seed
   <text>]`, `list` (`*` marks a running session), `open <id>
@@ -1448,7 +1648,8 @@ rename.
   `src/app/launch.rs`: `prepare`, the harness command and the state moved on.
 - `src/app/headless.rs`: a driven chat's process, started, written to and
   stopped. `src/app/submit.rs`: what a line of the prompt does, closing by the
-  user, and alt+r. `src/app/target.rs`: the chat the prompt writes to.
+  user, alt+r, and the hint for a cold chat (UI point 35).
+  `src/app/target.rs`: the chat the prompt writes to.
   `src/app/home_pane.rs`: the pane with the timeline, and what it is told.
 - `src/harness/drive.rs`: `n8s drive`, the loop around a headless harness.
   `src/harness/driver.rs`: what it and the harness's driver say to each other.
@@ -1469,6 +1670,7 @@ rename.
   limit, for the sidebar's hint (`nanonities/kinds/talk.md`, open point 1).
 - `src/ui/timeline.rs`: the timeline (The composer, point 5, step a), its
   accordion and scroll bar (point 12), which `src/ui/home.rs` draws.
+  `src/ui/markdown.rs`: a reply's Markdown as styled lines of a width.
 - `src/domain/entry.rs`: what a transcript holds. `src/domain/turn.rs`: a chat's turns,
   made from it. `src/store/flow.rs`: which chats are one conversation:
   a path by parent, from a top chat down to one end of the tree and named by
@@ -1527,8 +1729,17 @@ rename.
 - `src/domain/config.rs`: the layers and their merging; `focus_key`.
   `src/store/config_file.rs`: reading a layer, changing one key; `N8S_CONFIG`
   names the global file.
-- `src/domain/classify.rs`: the verdict and the window. `src/store/embedding.rs`: the
-  cosine of `minishlab/blink-8M`.
+- `src/domain/classify.rs`: the rules without a score, and `leaves`, the rule
+  with one. `src/app/alike.rs`: the scores of a line, for its conversation and
+  every other chat. `src/store/embedding.rs`: asks the background process for
+  scores; in `embedding/`, `server.rs` is that process, `model.rs`
+  Qwen3-Embedding-0.6B, `vectors.rs` the saved vectors (in
+  `~/.cache/nanonities`, without any text). `src/store/cases.rs`:
+  `.nanonities/similarity.jsonl`, what the user corrected.
+- `src/app/regroup.rs`: which chats have a clearly better place, their moves
+  and the undo; `ui/sidebar/work.rs` runs it on a thread.
+- `src/app/late.rs`: `late-place`, what a chat placed without all its scores
+  keeps until it is placed again. `tests/late.rs`, with a fake model.
 - `src/app/shift.rs`: the subject cut: `judge` (shared by both hooks),
   `offer`, `keep_here`, `accept`; claude's hook (`claude_submit`).
   `src/domain/shift.rs`: `SubjectShift`, the states of a held line (on offer,
@@ -1537,11 +1748,12 @@ rename.
   cut and of the relay (`shift`, `shift-pass`, `handoff-wait`, `handoff.md`,
   `relay`), as these types. `src/harness/hooks.rs`: pi's
   extension and claude's settings file, `.nanonities/claude-settings.json`, given with `--settings` at each
-  claude launch. A hook call takes about 50 ms once the model is cached.
+  claude launch. A hook call waits at most 2 s for scores.
 - `src/harness/usage.rs`: a session's numbers from its harness's files: for
   claude, the transcript's `usage` (one count per message id,
   `<synthetic>` skipped), turns, cache reads, the window; cached by the
-  file's size and time. The sidebar row's `%` uses it for claude nitties.
+  file's size and time. The sidebar row's `%` uses it for claude nitties. Also
+  when claude's prompt cache was last used and its lifetime: `cold`.
 - `src/ui/stats.rs`: the status bar's two lines, averages and medians, what was
   sent per local hour or day. `src/ui/stats_box.rs`: the statistics box
   (UI points 22 to 25), which `src/ui/home.rs` draws in the map's band.
@@ -1560,6 +1772,10 @@ rename.
   pi's, read from its error text), and `Hit`, a turn that failed on one.
   Tested by `tests/fallback.rs`, `tests/switch_login.rs` and
   `tests/switch_to_claude.rs`.
+- codex: `src/harness/codex.rs` reads its items, live and in its transcript,
+  and finds the transcript by the day in the session's id;
+  `src/harness/drive_codex.rs` is its driver. Tested by
+  `tests/headless_codex.rs`, the login too. Merged 2026-12-28.
 - `src/app/login.rs`: the login of a harness: installed, ready, pi's providers,
   and its own login or logout in a popup: `open` for any caller, `asked` for
   `/login` and `/logout`. `src/ui/login_popup.rs`: the popup's terminal part
@@ -1844,3 +2060,24 @@ built stays as it is until the brainstorm settles it.
     cover the known needs. Periodic chats wait too: open point 1 no longer
     needs them. Reconsidered when a real user asks for something these
     cannot do.
+
+### GUI and remote control
+
+26. **A GUI that commands a worker on the laptop** (nitties 275 and 278).
+    Decided (2026-12-27, nitty 278): the phone comes first, before the
+    browser; for remote access the best lasting solution is wanted, not
+    the simplest one.
+    The plan, part by part: `nanonities/epics/remote-access.md`.
+    Decided (2026-12-27, nitties 281 and 283):
+    - A relay of our own, encrypted end to end, instead of Tailscale. It is
+      open source; we also run one, free for now.
+    - The chats n8s draws itself (`headless = true`) come first; the
+      harnesses' own screens, through tmux, are the next step.
+    - The app is in Flutter, for Android and iPhone.
+
+    Proposed, and assumed by the plan:
+    - The relay has no accounts and no message history, and deletes its
+      connection logs after a few days. Its address is a setting.
+    - One repository, with `app/` and `relay/`. Installing n8s brings in
+      neither.
+    - Android is tested first, unless the maintainer's phone is an iPhone.
