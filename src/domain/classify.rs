@@ -327,7 +327,8 @@ mod tests {
         assert!(leaves(0.56, Some(0.65)));
         assert!(!leaves(0.56, Some(0.60)), "not better enough there");
         assert!(!leaves(0.56, None));
-        assert!(leaves(0.50, None), "a project with one conversation has no other chat");
+        assert!(!leaves(0.50, None), "a short follow-up; `n8s shift` finds the rest");
+        assert!(leaves(0.30, None));
     }
 
     #[test]
