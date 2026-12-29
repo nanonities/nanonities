@@ -41,12 +41,12 @@ const CLOSING_WORDS: &[&str] = &["return", "close", "closing", "done"];
 /// The longest line still taken as a closing request by its words.
 const CLOSING_MAX_WORDS: usize = 8;
 
-/// Whether `message` asks to wrap the nitty up: the handoff prompt n8s
-/// types, a line of any length that holds both "write" and "return", or a
+/// Whether `message` asks to wrap the nitty up: a prompt n8s types
+/// itself, a line of any length that holds both "write" and "return", or a
 /// short line with a closing word.
 pub fn is_closing(message: &str) -> bool {
     let text = message.trim();
-    if text.starts_with(crate::domain::prompt::HANDOFF_PREFIX) {
+    if crate::domain::prompt::is_own(text) {
         return true;
     }
     let has = |k: &str| {

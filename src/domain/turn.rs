@@ -4,7 +4,7 @@
 use crate::domain::clock::Timestamp;
 use crate::domain::entry::Entry;
 use crate::domain::nitty::{Nitty, without_header};
-use crate::domain::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX, prompt_of};
+use crate::domain::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX, KEPT_PREFIX, prompt_of};
 
 /// What n8s writes of itself in a chat; what follows it is another answer.
 pub(crate) const ASKED: &str = "n8s asked for";
@@ -79,6 +79,7 @@ pub fn turns(n: &Nitty, entries: Vec<(Option<Timestamp>, Entry)>) -> Vec<Turn> {
         let e = match e {
             Entry::User(t) if t.starts_with(CLOSING_PREFIX) => Entry::Tool(format!("{ASKED} the return")),
             Entry::User(t) if t.starts_with(HANDOFF_PREFIX) => Entry::Tool(format!("{ASKED} a handoff")),
+            Entry::User(t) if t.starts_with(KEPT_PREFIX) => Entry::Tool(format!("{ASKED} an answer here")),
             Entry::User(t) if t.starts_with("[Request interrupted") => Entry::Tool("interrupted".into()),
             Entry::User(t) => {
                 out.push(Turn {
@@ -106,6 +107,7 @@ mod tests {
     use super::*;
     use crate::app::create;
     use crate::domain::nitty::NittyId;
+    use crate::domain::prompt::kept_prompt;
     use crate::store::Store;
 
     #[test]
@@ -123,6 +125,7 @@ mod tests {
                 user(&first),
                 user(&format!("{CLOSING_PREFIX} x")),
                 user("go on\n\n[n8s notice] `AGENTS.md` changed"),
+                user(&kept_prompt("go on")),
             ],
         );
         assert_eq!(
@@ -130,6 +133,7 @@ mod tests {
             ["the line\n\nand more", "go on"]
         );
         assert_eq!(t[0].entries, [Entry::Tool("n8s asked for the return".into())]);
+        assert_eq!(t[1].entries, [Entry::Tool("n8s asked for an answer here".into())]);
         assert_eq!(turns(&n, Vec::new())[0].prompt, "the line");
         let on = create::create_from(
             &store,

@@ -96,6 +96,7 @@ while IFS= read -r line; do
       case "$line" in *'"confirmed":true'*) reply "made it" ;; *) reply "did not" ;; esac ;;
     "Hand this nitty off:"*) echo "handoff of $N8S_NITTY" > "${N8S_RETURN%return.md}handoff.md"; reply "handed off" ;;
     "fill the context") percent 95; reply "full" ;;
+    *"move this") "$N8S_EXE" shift > "$N8S_RETURN.shift" 2>&1; reply "not for this chat" ;;
     "yes, build") printf -- '- Decided: x\n\n## Next\n\nBuild the thing\n' > "$N8S_RETURN"; reply "it builds" ;;
     *) reply "you said $text" ;;
   esac
@@ -327,4 +328,7 @@ fn pi_chats_run_headless_too() {
             "{line} in {all:?}"
         );
     }
+
+    let next = NittyId(store.all().unwrap().iter().map(|n| n.id.0).max().unwrap() + 1);
+    common::agent_moves_a_line(&env, NittyId(1), next);
 }

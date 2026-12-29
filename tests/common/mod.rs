@@ -224,6 +224,7 @@ while IFS= read -r line; do
       sleep 7
       say '{"type":"user","parent_tool_use_id":null,"message":{"role":"user","content":[{"tool_use_id":"T1","type":"tool_result","content":"ok"}]}}'
       reply "all green" ;;
+    *"move this") "$N8S_EXE" shift > "$N8S_RETURN.shift" 2>&1; reply "not for this chat" ;;
     "yes, build") printf -- '- Decided: x\n\n## Next\n\nBuild the thing\n' > "$N8S_RETURN"; reply "it builds" ;;
     *) reply "you said $text" ;;
   esac
@@ -330,6 +331,54 @@ pub fn headless(env: Env) -> (Env, PathBuf) {
     );
     let ctx = Ctx::with(store, tmux, Some(config), env.ctx.exe.clone()).unwrap();
     (Env { ctx, ..env }, fake)
+}
+
+/// In a driven chat with a turn behind it: its agent runs `n8s shift` on a
+/// line, which the user keeps, and on another one, which moves to `child`.
+pub fn agent_moves_a_line(env: &Env, id: NittyId, child: NittyId) {
+    use nanonities::app::{headless, shift};
+    use nanonities::domain::nitty::{State, WAITING};
+    let (ctx, store) = (&env.ctx, &env.ctx.store);
+    let file = |name: &str| store.get(id).unwrap().file(name);
+    let said = || fs::read_to_string(file("return.md.shift")).unwrap_or_default();
+    let answered = || {
+        let asked = |l: &String| l.contains("The user keeps this line in this chat:");
+        lines(store, id).iter().filter(|l| asked(l)).count()
+    };
+
+    let kept = "one more thing, move this";
+    headless::send(ctx, id, kept).unwrap();
+    wait_for("the offer", || file("shift").exists());
+    wait_for("its answer", || said().contains("End your turn now"));
+    assert!(!shift::waiting(store, id), "the session has the line");
+    assert!(shift::keep_here(ctx, id).unwrap());
+    wait_for("the answer to be asked for", || {
+        answered() == 1 && file(WAITING).exists()
+    });
+    let again = shift::by_agent(store, id).unwrap_err().to_string();
+    assert!(again.contains("the user kept this line"), "{again}");
+    assert!(!file("shift").exists());
+
+    let moved = "something else, move this";
+    headless::send(ctx, id, moved).unwrap();
+    wait_for("the new chat", || {
+        store.get(child).is_ok_and(|c| c.state() == State::Open)
+    });
+    let n = store.get(child).unwrap();
+    assert_eq!(n.from, Some(id));
+    assert!(n.seed.ends_with(&format!("\n\n{moved}")), "{}", n.seed);
+    assert!(
+        n.seed.contains("left it unanswered") && !n.seed.contains(kept),
+        "{}",
+        n.seed
+    );
+    assert!(!n.seed.contains("not for this chat"), "{}", n.seed);
+    assert_eq!(answered(), 1);
+    assert_eq!(store.get(id).unwrap().state(), State::Open, "the old chat stays");
+    // Its own seed never leaves it.
+    wait_for("its first turn", || n.file(WAITING).exists());
+    let seed = shift::by_agent(store, child).unwrap_err().to_string();
+    assert!(seed.contains("only the line it started from"), "{seed}");
 }
 
 /// The terminals the user opens `n8s` in.

@@ -117,7 +117,7 @@ impl ChatSnapshot {
 pub(super) fn overlay(n: &Nitty, base: &Rc<Vec<Turn>>, live: &Live) -> Rc<Vec<Turn>> {
     let mut turns = base.as_ref().clone();
     // A turn n8s asked for is not the user's: the transcript has it, folded.
-    let own = |t: &&drive::LiveTurn| !t.prompt.trim_start().starts_with(crate::domain::prompt::HANDOFF_PREFIX);
+    let own = |t: &&drive::LiveTurn| !crate::domain::prompt::is_own(&t.prompt);
     if let Some(t) = live.turn.as_ref().filter(own) {
         // No transcript yet: the seed alone stands for the first turn.
         if let [only] = &turns[..]
