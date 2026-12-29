@@ -40,6 +40,9 @@ use std::time::{Duration, Instant};
 pub const LIVE: &str = "drive.json";
 /// What the user asks for: one [`Request`] a line, as JSON.
 pub const INBOX: &str = "drive.in";
+/// Lines that wait for a driver of the current build, one a line, as JSON:
+/// the one that runs is older and still at work.
+pub const NEXT: &str = "drive.next";
 pub const LOCK: &str = "drive.lock";
 /// Set for a driven harness, so that n8s's hooks inside it judge nothing:
 /// the line was judged before it was sent.
@@ -118,6 +121,10 @@ pub struct Live {
     /// whose driver does not know [`Request::Mode`].
     #[serde(default)]
     pub gated: bool,
+    /// The n8s this driver runs, as `tmux::build_of` names it; none from a
+    /// build that did not say.
+    #[serde(default)]
+    pub build: Option<String>,
     /// Lines written and not sent yet; the next process sends them when this
     /// one ended before it could.
     pub queue: VecDeque<String>,
@@ -172,6 +179,12 @@ pub fn request(dir: &Path, r: &Request) -> Result<()> {
     let mut f = fs::OpenOptions::new().create(true).append(true).open(&path)?;
     f.write_all(line.as_bytes())
         .with_context(|| format!("writing {}", path.display()))
+}
+
+/// The lines in [`NEXT`].
+pub fn held_back(n: &Nitty) -> Vec<String> {
+    let text = fs::read_to_string(n.file(NEXT)).unwrap_or_default();
+    text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
 /// What the process does with events and requests, without its I/O.
@@ -545,6 +558,7 @@ pub fn run(
     store: &Store,
     id: NittyId,
     mut argv: Vec<String>,
+    build: Option<String>,
     permission_mode: impl FnOnce() -> Result<Option<String>>,
 ) -> Result<()> {
     let mut n = store.get(id)?;
@@ -554,6 +568,7 @@ pub fn run(
         driver(harness).with_context(|| format!("no headless driver for chat {id}"))?,
         Approvals::new(store),
     );
+    s.live.build = build;
     s.live.gated = harness == Harness::Claude && crate::harness::hooks::gated(&argv);
     if harness == Harness::Claude {
         // alt+m may have come since the command was made; from here on, with

@@ -9,7 +9,7 @@ use crate::app::ctx::{Ctx, this_binary};
 use crate::app::launch::Opened;
 use crate::app::login::Login;
 use crate::app::run::{self, Closed};
-use crate::app::{create, feedback, lock, moves, regroup, shift};
+use crate::app::{create, feedback, headless, lock, moves, regroup, shift};
 use crate::domain::classify::Verdict;
 use crate::domain::config::Layer;
 use crate::domain::nitty::{NittyId, RETURN, State};
@@ -85,8 +85,10 @@ pub fn main() -> Result<()> {
         Cmd::Home => home::run(&ctx()?)?,
         Cmd::Drive { id, argv } => {
             let ctx = ctx()?;
-            drive::run(&ctx.store, id, argv, || Ok(ctx.launch_settings()?.permission_mode))?;
+            let mode = || Ok(ctx.launch_settings()?.permission_mode);
+            drive::run(&ctx.store, id, argv, crate::app::build::running(), mode)?;
         }
+        Cmd::Renew { id } => headless::renew(&ctx()?, id)?,
         Cmd::Notice { id } => print_notice(&store()?, id)?,
         Cmd::Offer { id, budget, split } => offer(&store()?, id, budget, split)?,
         Cmd::Pane { id, other, argv } => pane::run(&ctx()?, id, other, argv)?,

@@ -401,6 +401,9 @@ impl Home {
                 .collect::<Vec<_>>()
                 .join(" ⏎ ");
             match (l.note.is_empty(), queued.is_empty()) {
+                (true, false) if !l.busy && !l.jobs.is_empty() => {
+                    return format!("next, when its background jobs end and n8s restarts it: {queued}");
+                }
                 (true, false) => return format!("next, when this turn ends: {queued}"),
                 (false, false) => return format!("{} (not sent yet: {queued})", l.note),
                 (false, true) => return l.note.clone(),

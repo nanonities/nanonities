@@ -13,7 +13,7 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/nanonities/nanonities"
 readme = "README.md"
 # What crates.io gets: nothing internal.
-include = ["/src", "/tests", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
+include = ["/src", "/build.rs", "/tests", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT"]
 
 [[bin]]
 name = "n8s"

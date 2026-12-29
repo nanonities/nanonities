@@ -14,7 +14,7 @@ token=$(sed -nE 's/^(export )?CARGO_PUBLISH_UPDATE=//p' .env | tail -n 1 | tr -d
 [ -n "$token" ] || die "no CARGO_PUBLISH_UPDATE in .env"
 [ "$(git branch --show-current)" = main ] || die "not on main"
 # Checked before the version is raised: cargo would refuse only after it.
-dirty=$(git status --porcelain -- Cargo.toml Cargo.lock crates src tests README.md LICENSE-APACHE LICENSE-MIT)
+dirty=$(git status --porcelain -- Cargo.toml Cargo.lock crates src build.rs tests README.md LICENSE-APACHE LICENSE-MIT)
 [ -z "$dirty" ] || die "not committed:"$'\n'"$dirty"
 
 # Is version $2 of the crate at index path $1 on crates.io?

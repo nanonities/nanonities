@@ -10,6 +10,7 @@ use crate::app::ctx::Ctx;
 use crate::app::fallback;
 use crate::app::feedback;
 use crate::app::finished::Finished;
+use crate::app::headless;
 use crate::app::home_pane::{self, Report};
 use crate::app::idle::{Idle, Memory};
 use crate::app::lock;
@@ -32,11 +33,14 @@ use crate::ui::keys::{Bar, Fresh, asked};
 use anyhow::Result;
 use ratatui::crossterm::event::{self, Event};
 use ratatui::crossterm::execute;
+use std::collections::BTreeMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::time::{Duration, Instant};
 
 const REFRESH: Duration = Duration::from_secs(1);
+/// A chat whose driver could not be replaced is asked about again after so long.
+const RENEW_AGAIN: Duration = Duration::from_secs(5);
 const FRAME: Duration = Duration::from_millis(100);
 
 /// Writes the status bar's two lines into tmux: the shown nitty's on the
@@ -121,6 +125,8 @@ struct Pane<'a> {
     finished: Option<Finished>,
     memory: Memory,
     idle: Idle,
+    /// When a chat's driver was last asked to be replaced.
+    renewed: BTreeMap<NittyId, Instant>,
     work: Work,
     sampler: Sampler,
     watched: Vec<Watched>,
@@ -141,7 +147,10 @@ impl<'a> Pane<'a> {
     fn new(ctx: &'a Ctx) -> Self {
         let root = ctx.store.root.file_name();
         let settings = ctx.launch_settings().ok();
-        let mut app = App::default();
+        let mut app = App {
+            build: crate::app::build::short(),
+            ..App::default()
+        };
         if let Some(s) = &settings {
             app.budget = (s.budget_warn, s.budget_cut);
         }
@@ -155,6 +164,7 @@ impl<'a> Pane<'a> {
             finished: None,
             memory: Memory::default(),
             idle: Idle::default(),
+            renewed: BTreeMap::new(),
             work: Work::default(),
             sampler: Sampler::start(),
             watched: Vec::new(),
@@ -376,6 +386,7 @@ impl<'a> Pane<'a> {
         self.start_builds();
         self.start_relays();
         self.start_fallbacks();
+        self.start_renewals();
         self.work.check_late(self.ctx);
         self.regroup();
         // Last, so that nothing above is still pending.
@@ -431,6 +442,22 @@ impl<'a> Pane<'a> {
                 Ok(child) => format!("{id}: over budget; {child} goes on."),
                 Err(e) => format!("{id}: the relay did not start: {e:#}"),
             });
+        }
+    }
+
+    /// A driver of an older build came to rest, and a line waits for the
+    /// current one. In processes of their own, which take turns; asked again
+    /// for one that did not end well.
+    fn start_renewals(&mut self) {
+        self.renewed.retain(|_, at| at.elapsed() < RENEW_AGAIN);
+        for n in self.ctx.store.all().unwrap_or_default() {
+            if self.renewed.contains_key(&n.id) || !headless::renewable(self.ctx, &n).unwrap_or(false) {
+                continue;
+            }
+            self.renewed.insert(n.id, Instant::now());
+            if let Ok(mut c) = headless::renew_command(self.ctx, n.id).spawn() {
+                std::thread::spawn(move || c.wait());
+            }
         }
     }
 

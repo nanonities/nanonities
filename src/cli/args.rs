@@ -10,7 +10,7 @@ use std::ffi::OsString;
 /// A tree of short LLM agent sessions: one subject per session. Alone, opens
 /// the project's workspace, and creates `.nanonities/` on first run.
 #[derive(Parser)]
-#[command(name = "n8s", version)]
+#[command(name = "n8s", version = crate::app::build::version())]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Cmd>,
@@ -180,6 +180,10 @@ pub enum Cmd {
         #[arg(last = true)]
         argv: Vec<String>,
     },
+    /// Gives a driven chat the lines that wait for a driver of the current
+    /// build, restarting its driver when it can.
+    #[command(hide = true)]
+    Renew { id: NittyId },
     /// What to add after the line about to be sent: what changed in the
     /// shared files since nitty `id` last saw them, and the notes queued for
     /// it. The pi hook calls it with the

@@ -52,7 +52,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     } else {
         Vec::new()
     };
-    let [head, list, input, locks, status, oversize, keys] = Layout::vertical([
+    let [head, list, input, locks, status, oversize, keys, build] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Min(1),
         Constraint::Length(input_height),
@@ -64,6 +64,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
             0
         }),
         Constraint::Length(help.len() as u16),
+        Constraint::Length(u16::from(!app.build.is_empty())),
     ])
     .areas(area);
     let bar = if app.focused {
@@ -120,6 +121,7 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         Paragraph::new(oversize_lines(&app.oversize, oversize.width as usize)).dark_gray(),
         oversize,
     );
+    f.render_widget(Paragraph::new(app.build.as_str()).dark_gray(), build);
     let hint = if app.focused {
         Style::default().dim()
     } else {
