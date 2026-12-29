@@ -414,7 +414,7 @@ fn place(
             (score >= over).then(|| move_to(Some(to), score))
         }
         None => {
-            let unlike = home.is_some_and(|h| h < cfg.unlike_below());
+            let unlike = home.is_some_and(|h| h < cfg.regroup_top_below());
             (unlike && !left.contains(&None)).then(|| move_to(None, 0.0))
         }
     }

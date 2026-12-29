@@ -122,7 +122,7 @@ llm = "xai/grok-4.7"
 [shift]
 same_above = 0.57    # under it a line leaves for a chat it is more like
 other_margin = 0.08  # more like by so much; lower opens new chats more often
-unlike_below = 0.35  # under it a line leaves anyway
+unlike_below = 0.55  # under it a line leaves anyway
 
 [keys]               # as tmux names them; "" for no key
 find = "M-f"         # Alt+f instead of Ctrl+k
