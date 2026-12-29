@@ -1638,6 +1638,9 @@ in `tests/` needs `mod common;` for it (not `keys.rs`, which starts no n8s). CI 
 it first ran on 2026-12-28. Its tmux is Ubuntu's 3.4, which lacks
 `pane_last_output_time`: `Tmux::panes` then takes `window_activity` (nitty
 323). Its stable clippy can be newer than the local one.
+Its `/bin/sh` is dash, here it is bash: the fake harnesses in
+`tests/common/mod.rs` must work in both (nitty 329: `read` cut by ctrl+c
+returns 130 in one, 1 in the other).
 
 Prompts starting with `<agent-message` or `<task-notification` are not
 the user's lines, so they are not judged. Chat files are written through a
