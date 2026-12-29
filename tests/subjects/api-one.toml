@@ -1,0 +1,116 @@
+# A weather API for farmers, in Python with FastAPI: one conversation.
+
+[[line]]
+chat = 1
+is = "start"
+says = "Write a FastAPI service that returns the rain forecast for a field, given latitude and longitude. The data comes from a public weather service, updated hourly."
+reply = "`GET /forecast?lat=..&lon=..` returns the rain in mm for each of the next 48 hours.\n\nThe upstream is asked with `httpx`, with a timeout of 5 seconds. Its answer is not stored yet, so every call goes upstream."
+
+[[line]]
+chat = 1
+is = "same"
+says = "they only allow 1000 calls a day"
+reply = "Then answers must be kept. I round the position to 0.05 degrees, about 5 km, and keep each forecast for an hour in Redis. 200 farms in one valley then cost about 24 calls a day for each cell."
+
+[[line]]
+chat = 1
+is = "same"
+says = "do we really need Redis for that?"
+reply = "No. With one process, a dictionary with an expiry is enough. I took Redis out; the cache is in `cache.py`, 30 lines."
+
+[[line]]
+chat = 1
+is = "same"
+says = "what do we answer when they are down"
+reply = "The last forecast we have, up to 6 hours old, with `stale: true`. Without one, a 503."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Create a Dockerfile and a compose file so that my colleague can run the project on Windows"
+
+[[line]]
+chat = 1
+is = "same"
+says = "Farmers think in days, not in hours"
+reply = "`/forecast/daily` gives one total for each day, with the hours when it rains most. The day follows the time zone of the field."
+
+[[line]]
+chat = 1
+is = "same"
+says = "yesterday it said 0 and we got soaked"
+reply = "I compared: upstream had said 0.4 mm with a probability of 70%. We only passed on the amount. The answer has the probability now too."
+
+[[line]]
+chat = 1
+is = "same"
+says = "in the US they'd want inches"
+reply = "`units=in` gives inches; millimetres stay the default."
+
+[[line]]
+chat = 1
+is = "new"
+says = "explain to me how JWT refresh tokens work, I have an interview tomorrow"
+
+[[line]]
+chat = 1
+is = "same"
+says = "I get a 422 for lat=52,5"
+reply = "The comma: numbers need a point there. The error now says so: \"use a point: 52.5\"."
+
+[[line]]
+chat = 1
+is = "same"
+says = "just accept both"
+reply = "`52,5` and `52.5` both work now, for the two coordinates."
+
+[[line]]
+chat = 1
+is = "same"
+says = "can you simulate 500 people asking at the same moment?"
+reply = "I ran `hey` with 500 at a time. 12 of them asked upstream for the same cell before the first answer was stored. Now the others wait for the first. Median 9 ms, no errors."
+
+[[line]]
+chat = 1
+is = "new"
+says = "We want to sell this. Think about three price plans with me, and who our competitors are"
+
+[[line]]
+chat = 1
+is = "same"
+says = "a wrong place in the sea gives me an empty list"
+reply = "Upstream has no data over open water. The answer is now a 404 with the reason \"no forecast for this place\"."
+
+[[line]]
+chat = 1
+is = "same"
+says = "how far off are these numbers usually?"
+reply = "For the next day the amount is typically within 2 mm; after three days it is little better than the average of the season. I can store what was forecast and compare it with what fell."
+
+[[line]]
+chat = 1
+is = "same"
+says = "that would be great, once a week is enough"
+reply = "Every Sunday a job compares the week's forecasts with the measured rain and writes the mean error for each cell to `accuracy.csv`."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Send a text message to the farmer when frost is expected at night"
+
+[[line]]
+chat = 1
+is = "same"
+says = "the job didn't run last Sunday"
+reply = "The server had been restarted, and the timer lived in the process. It is a systemd timer now, which catches up on a missed run."
+
+[[line]]
+chat = 1
+is = "same"
+says = "split main.py, it has 600 lines"
+reply = "Now four files: `routes.py`, `upstream.py`, `cache.py` and `accuracy.py`. No behaviour changed; the tests pass."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Rewrite my LinkedIn profile, I'm looking for clients in agriculture"

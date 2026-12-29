@@ -1,0 +1,187 @@
+# The website of a bakery: a static site, several chats.
+
+[[line]]
+chat = 1
+is = "start"
+says = "Build the home page of our bakery website: a big photo at the top, opening hours, and three featured cakes. Plain HTML and CSS, no framework."
+reply = "I made `index.html` and `style.css`.\n\n- The hero takes the full width, with the shop name over the photo.\n- Opening hours are a table below it.\n- The three cakes are cards in a grid.\n\nThe photos are placeholders. Do you have real ones?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "yes, they are in the pictures folder"
+reply = "I used `pictures/front.jpg` for the hero and the three cake photos for the cards. The originals are 6 MB each, so I made smaller copies in `img/`."
+
+[[line]]
+chat = 1
+is = "same"
+says = "on my phone everything is squeezed together and I have to scroll sideways"
+reply = "The grid had three fixed columns. Below 700 px the cards are now stacked, and the hours table fits the screen."
+
+[[line]]
+chat = 1
+is = "same"
+says = "better, but the text over the picture is hard to read"
+reply = "I put a dark gradient between the photo and the shop name, and made the letters heavier."
+
+[[line]]
+chat = 1
+is = "same"
+says = "can we have something warmer, like cream and brown?"
+reply = "The page now uses:\n\n1. cream `#fbf3e4` for the background\n2. dark brown `#4a2c1a` for text\n3. a caramel accent for buttons and links"
+
+[[line]]
+chat = 1
+is = "same"
+says = "make 3 a bit darker"
+reply = "The caramel accent is now `#b5702a`, which also passes the contrast check on cream."
+
+[[line]]
+chat = 1
+is = "new"
+opens = 2
+says = "How do we get this online? I bought sweetcrumbs.example last year but I don't remember where"
+reply = "Look the domain up with `whois sweetcrumbs.example`: the registrar line says where you bought it.\n\nFor a static site I suggest a host that publishes from a git repository. You then point two DNS records at it.\n\nShall I prepare the repository for that?"
+
+[[line]]
+chat = 2
+is = "same"
+says = "please do"
+reply = "The repository has a deploy file now. Each push to `main` publishes the site.\n\nAt the registrar, set:\n\n1. an `A` record for the bare domain\n2. a `CNAME` for `www`"
+
+[[line]]
+chat = 2
+is = "same"
+says = "I found the registrar, there is already an A record with some other number in it"
+reply = "That is the registrar's parking page. Replace the number with the host's address; it takes up to an hour to be seen everywhere."
+
+[[line]]
+chat = 2
+is = "same"
+says = "browser says the connection is not private"
+reply = "The certificate is only issued once the DNS records are right. The host has just seen them; the certificate should be there in about ten minutes."
+
+[[line]]
+chat = 2
+is = "same"
+says = "it works now, but without www I get an error page"
+reply = "The bare domain was not added at the host. I added it to the deploy file, and it redirects to `www`."
+
+[[line]]
+chat = 1
+is = "same"
+says = "swap the second cake for the lemon tart, we don't make the other one in winter"
+reply = "The second card shows the lemon tart now, with its photo and price."
+
+[[line]]
+chat = 1
+is = "same"
+says = "the prices should be per slice, not for the whole thing"
+reply = "All three cards say the price per slice. I assumed 12 slices for each cake; correct me if that is wrong."
+
+[[line]]
+chat = 1
+is = "same"
+says = "8 for the tart"
+reply = "The tart is now counted with 8 slices: 4.50 per slice."
+
+[[line]]
+chat = 1
+is = "new"
+opens = 3
+says = "I'd like customers to be able to order a birthday cake through a form, and I get an email"
+reply = "A static page cannot send email by itself. Two ways:\n\n1. A form service: nothing to run, free up to 50 messages a month.\n2. A small function at the host that sends the mail: more work, no limit.\n\nI would start with 1. Which fields do you need?"
+
+[[line]]
+chat = 3
+is = "same"
+says = "name, phone, pick-up day, how many people, and what should be written on it"
+reply = "`order.html` has the form with those five fields. The day cannot be earlier than three days from now."
+
+[[line]]
+chat = 3
+is = "same"
+says = "Mondays we are shut"
+reply = "Mondays cannot be chosen any more; the page says why when someone tries."
+
+[[line]]
+chat = 3
+is = "same"
+says = "I tried it twice and nothing arrived"
+reply = "The form service waits for you to confirm your address first. There should be a message from it, perhaps in the spam folder."
+
+[[line]]
+chat = 3
+is = "same"
+says = "found it. now I also get ones with links to casinos"
+reply = "I added a hidden field that only robots fill in, and the service drops what has it. If more come through, we can add a captcha."
+
+[[line]]
+chat = 3
+is = "same"
+says = "let people attach a photo of what they have in mind"
+reply = "The form takes one image up to 5 MB. It arrives as an attachment."
+
+[[line]]
+chat = 3
+is = "new"
+says = "our Google listing shows the wrong opening times, how do I correct that?"
+
+[[line]]
+chat = 3
+is = "same"
+says = "after sending, they just see a white page with some code"
+reply = "That was the service's own answer. People now land on `thanks.html`, which says that you will call them back within a day."
+
+[[line]]
+chat = 2
+is = "same"
+says = "how much will this cost me each month?"
+reply = "Hosting is free at this size. You pay only the domain, about 12 a year at your registrar."
+
+[[line]]
+chat = 2
+is = "new"
+opens = 4
+says = "My sister wants to write a post every week with recipes, without touching code. What would you do?"
+reply = "I would add a small editor that runs in the browser and saves the posts as files in the repository. She logs in, writes, and presses Publish.\n\nThe posts get their own page, the newest first. Shall I set it up?"
+
+[[line]]
+chat = 4
+is = "same"
+says = "Yes, and she should be able to add pictures too"
+reply = "The editor is at `/admin`. It has a title, a photo and the text. Pictures are stored in `img/posts`.\n\nShe needs an account; send her the invitation from the settings page."
+
+[[line]]
+chat = 4
+is = "same"
+says = "she says the button stays grey after she wrote everything"
+reply = "The photo was required. It is optional now, and a missing field is marked in red."
+
+[[line]]
+chat = 4
+is = "same"
+says = "what if she deletes one by mistake?"
+reply = "Every change is kept in the history of the repository, so I can bring a post back. She cannot do that from the editor herself."
+
+[[line]]
+chat = 4
+is = "same"
+says = "ingredients should be a proper list on the side, not in the middle of the text"
+reply = "Recipes have an ingredients field now, one per line. On wide screens it stands at the right of the text."
+
+[[line]]
+chat = 1
+is = "new"
+says = "write me a friendly answer to a customer who complained that her croissants were burnt"
+
+[[line]]
+chat = 1
+is = "same"
+says = "is the big photo why it takes so long to load?"
+reply = "Yes: it was still 900 KB. It is 140 KB now, and phones get a smaller one. The page loads in under a second on a slow connection."
+
+[[line]]
+chat = 4
+is = "new"
+says = "We should have the whole site in French as well"

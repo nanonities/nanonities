@@ -1,0 +1,122 @@
+# The portfolio of a photographer, in Astro: one conversation.
+
+[[line]]
+chat = 1
+is = "start"
+says = "I'm a photographer and need a gallery page: photos in rows of different widths, a click opens one large. The site uses Astro."
+reply = "The gallery is in `src/pages/gallery.astro`. Rows are filled so that every photo keeps its proportions. A click opens the photo large, with arrows for the next one."
+
+[[line]]
+chat = 1
+is = "same"
+says = "the arrow keys on the keyboard don't do anything"
+reply = "They work now, and Escape closes the photo."
+
+[[line]]
+chat = 1
+is = "same"
+says = "on the iPad I'd expect to swipe"
+reply = "Swiping left and right changes the photo, and down closes it."
+
+[[line]]
+chat = 1
+is = "same"
+says = "weddings and landscapes should be apart"
+reply = "Each folder in `src/photos` is a category now. There are tabs above the rows, and each has its own address, such as `/gallery/weddings`."
+
+[[line]]
+chat = 1
+is = "new"
+says = "How do I write an invoice for a client in Norway, do I add tax?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "Everything jumps around while it loads"
+reply = "The page did not know the sizes in advance. They are read when the site is built, so each place is reserved, with a blurred preview in it."
+
+[[line]]
+chat = 1
+is = "same"
+says = "nice. what are those tiny blurry things made of?"
+reply = "Each is the photo at 20 pixels wide, inside the page itself as text, about 400 bytes."
+
+[[line]]
+chat = 1
+is = "same"
+says = "colours look dull compared to Lightroom"
+reply = "Your exports are in Adobe RGB, and the profile was dropped when they were made smaller. I now convert them to sRGB first."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Add a contact page with my studio's address and a map"
+
+[[line]]
+chat = 1
+is = "same"
+says = "I don't want people to save them with a right click"
+reply = "I can block the menu, but whoever wants a photo can still take a screenshot. A small watermark helps more. Which do you prefer?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "the second, bottom right, barely visible"
+reply = "Your name is at the bottom right at 25% opacity, on the large version only."
+
+[[line]]
+chat = 1
+is = "same"
+says = "for the couples I'd like a hidden one with a password"
+reply = "A static page cannot keep a secret by itself, so this needs a small function at your host. It asks for the password, then shows that couple's folder. Shall I build it?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "sure"
+reply = "`/private/<name>` asks for a password. You set them in `private.yaml`, which is not published. A visitor stays logged in for 30 days."
+
+[[line]]
+chat = 1
+is = "new"
+says = "my laptop's disk is almost full, what can I delete safely on a Mac?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "they should be able to download all of theirs at once"
+reply = "There is a button that gives one zip file with the photos in full size. It is made when the site is built."
+
+[[line]]
+chat = 1
+is = "same"
+says = "building takes twelve minutes now"
+reply = "Every photo was made smaller again each time. The results are cached by content: only new photos are worked on. A build without new ones takes 20 seconds."
+
+[[line]]
+chat = 1
+is = "same"
+says = "can the newest come first?"
+reply = "They are sorted by the date the photo was taken, the newest first."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Which visitors come to the site, and from where? I'd like some statistics, without a cookie banner"
+
+[[line]]
+chat = 1
+is = "same"
+says = "except for weddings, there the story matters"
+reply = "Weddings are shown from the first photo of the day to the last."
+
+[[line]]
+chat = 1
+is = "same"
+says = "a black background maybe"
+reply = "The gallery is dark now, `#111`; the other pages stay white. The tabs and the arrows are light."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Suggest five titles for a talk about street photography"
