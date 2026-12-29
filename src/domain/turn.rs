@@ -107,6 +107,7 @@ mod tests {
     use super::*;
     use crate::app::create;
     use crate::domain::nitty::NittyId;
+    use crate::domain::prompt::kept_prompt;
     use crate::store::Store;
 
     #[test]
@@ -124,6 +125,7 @@ mod tests {
                 user(&first),
                 user(&format!("{CLOSING_PREFIX} x")),
                 user("go on\n\n[n8s notice] `AGENTS.md` changed"),
+                user(&kept_prompt("go on")),
             ],
         );
         assert_eq!(
@@ -131,6 +133,7 @@ mod tests {
             ["the line\n\nand more", "go on"]
         );
         assert_eq!(t[0].entries, [Entry::Tool("n8s asked for the return".into())]);
+        assert_eq!(t[1].entries, [Entry::Tool("n8s asked for an answer here".into())]);
         assert_eq!(turns(&n, Vec::new())[0].prompt, "the line");
         let on = create::create_from(
             &store,

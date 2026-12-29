@@ -281,6 +281,22 @@ mod tests {
     }
 
     #[test]
+    fn an_agents_offer_and_a_kept_line_are_read_back() {
+        let (_d, _s, n) = open();
+        fs::write(n.file(SHIFT), "5 agent\ntwo\nlines").unwrap();
+        let o = offer(&n).unwrap().unwrap();
+        assert_eq!(
+            (o.since, o.line.as_str(), &o.reason),
+            (5, "two\nlines", &HoldReason::Agent)
+        );
+        hold(&n, &o).unwrap();
+        assert_eq!(offer(&n).unwrap(), Some(o));
+        assert!(!is_kept(&n, "go on").unwrap());
+        set_kept(&n, "go on").unwrap();
+        assert!(is_kept(&n, " go on\n").unwrap() && !is_kept(&n, "go").unwrap());
+    }
+
+    #[test]
     fn an_impossible_offer_is_refused_by_name() {
         let (_d, _s, n) = open();
         for (text, why) in [

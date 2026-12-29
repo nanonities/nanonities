@@ -1802,6 +1802,16 @@ mod tests {
             ..Ask::default()
         };
         assert!(!a.allows(&question, true) && !a.allows(&plan, true));
+        assert!(a.allows(&marked(&a, "n8s shift"), false));
+        for text in [
+            "n8s shift && ls",
+            "n8s shift; ls",
+            "n8s shift\nls",
+            "n8s shift > /etc/x",
+            "x n8s shift",
+        ] {
+            assert!(!a.allows(&marked(&a, text), false), "{text}");
+        }
         let edit = Ask {
             wants: "edit /p/a".into(),
             detail: "+ git push".into(),

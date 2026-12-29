@@ -293,7 +293,8 @@ pub fn by_agent(store: &Store, id: NittyId) -> Result<()> {
         !waiting(store, id),
         "another line of this chat waits to leave it. Answer this one here"
     );
-    hold(store, id, &line, HoldReason::Agent)
+    // A sandbox that only reads refuses the file.
+    hold(store, id, &line, HoldReason::Agent).context("this line cannot leave this chat. Answer it here")
 }
 
 fn hold(store: &Store, id: NittyId, message: &str, reason: HoldReason) -> Result<()> {

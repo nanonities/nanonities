@@ -155,6 +155,8 @@ mod tests {
             offer(HoldReason::Split(plan.clone())).accept(),
             Accepted::Split("go on".into(), plan)
         );
+        assert_eq!(offer(HoldReason::Late).accept(), Accepted::Moved("go on".into()));
+        assert_eq!(offer(HoldReason::Agent).accept(), Accepted::Unanswered("go on".into()));
         let handing_off = HandingOff { line: "go on".into() };
         assert_eq!(offer(HoldReason::Budget).accept(), Accepted::HandingOff(handing_off));
     }
