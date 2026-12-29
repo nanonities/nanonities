@@ -1,0 +1,187 @@
+# A booking API for meeting rooms, in Go with Postgres: several chats.
+
+[[line]]
+chat = 1
+is = "start"
+says = "Add an endpoint POST /bookings that reserves a room for a time range. Two bookings of the same room must never overlap, also under load."
+reply = "Done in `internal/booking/create.go`.\n\n- An exclusion constraint on `(room_id, tstzrange(start, end))` refuses overlaps in the database, so two servers cannot race.\n- A conflict answers 409 with the booking that is in the way.\n\nTests pass. Should back-to-back bookings be allowed?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "Yes. 10 to 11 and 11 to 12 is fine"
+reply = "The range is half-open, `[start, end)`, so that already works. I added a test."
+
+[[line]]
+chat = 1
+is = "same"
+says = "don't leak who has the room, just say it is taken"
+reply = "The 409 only has the code `room_taken` and the free slots around it now."
+
+[[line]]
+chat = 1
+is = "same"
+says = "somebody could reserve it for the next ten years"
+reply = "A booking is limited to 8 hours, and at most 90 days ahead. Both limits are in the configuration."
+
+[[line]]
+chat = 1
+is = "same"
+says = "CI is red"
+reply = "The test database there is Postgres 13 without the `btree_gist` extension. The migration now creates it, and CI is green."
+
+[[line]]
+chat = 1
+is = "new"
+opens = 2
+says = "Now authentication. Partners will call us from their servers, our own app from the browser. What do you recommend?"
+reply = "Two schemes behind one middleware:\n\n1. Partners: API keys, stored hashed, with scopes and an expiry date.\n2. The app: a short-lived token from your login service, kept in a cookie.\n\nThe handlers only see a caller with its scopes. I would build 1 first, since partners block the launch."
+
+[[line]]
+chat = 2
+is = "same"
+says = "1 first, agreed"
+reply = "Keys look like `rk_live_…`. Only a SHA-256 is stored, with the last four characters to recognise it. `cmd/keys` creates, lists and revokes them."
+
+[[line]]
+chat = 2
+is = "same"
+says = "how does a partner change theirs without downtime?"
+reply = "Two keys can be active at a time. They create the second, switch, and revoke the first. I described it in `docs/keys.md`."
+
+[[line]]
+chat = 2
+is = "same"
+says = "I see them in plain text in our logs"
+reply = "The request logger wrote every header. `Authorization` and `Cookie` are now replaced by `[redacted]`. The old log files still hold them: revoke the keys that were used so far."
+
+[[line]]
+chat = 2
+is = "same"
+says = "all four are revoked. next, the cookie part"
+reply = "The app's token is checked against the login service's public keys, which are cached for an hour. The cookie is `HttpOnly`, `Secure` and `SameSite=Lax`."
+
+[[line]]
+chat = 2
+is = "same"
+says = "from localhost:3000 the browser refuses everything"
+reply = "The development origin was not allowed. It is in `config.dev.yaml` now, not in production, and preflight requests are answered before the check."
+
+[[line]]
+chat = 2
+is = "same"
+says = "a revoked one still worked for a few minutes, is that intended?"
+reply = "It came from the 5-minute cache of keys. Revoking now sends a notification through Postgres, and every server drops the key at once."
+
+[[line]]
+chat = 1
+is = "same"
+says = "what if the meeting moves to another hour?"
+reply = "`PATCH /bookings/{id}` changes the start or the end. The same constraint checks it, in one statement, so the old slot is not lost when the new one is taken."
+
+[[line]]
+chat = 1
+is = "same"
+says = "and repeating ones, every Tuesday"
+reply = "I would store the rule and write out the bookings for 90 days, so that the constraint still protects them. If one week is taken, do you want all refused, or only that week?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "only that week, and tell the caller which"
+reply = "The answer lists the created bookings and the `skipped` dates with the reason."
+
+[[line]]
+chat = 1
+is = "new"
+opens = 3
+says = "Requests got slow since yesterday, p99 is at 2 seconds. Where do I look?"
+reply = "Start with the database: `pg_stat_statements`, sorted by total time.\n\nI looked at staging: `GET /rooms` runs one query per room for its next booking. With 400 rooms that is 401 queries. Yesterday's import added 350 rooms.\n\nShall I replace it with one query?"
+
+[[line]]
+chat = 3
+is = "same"
+says = "yes!"
+reply = "One lateral join now: 401 queries became 1. On staging `GET /rooms` went from 1.9 s to 40 ms."
+
+[[line]]
+chat = 3
+is = "same"
+says = "how did nobody notice?"
+reply = "There is no alert on latency, only on errors. I can add one at p99 over 500 ms for 5 minutes."
+
+[[line]]
+chat = 3
+is = "same"
+says = "do that and send it to the on-call channel"
+reply = "The rule is in `deploy/alerts.yaml`, and goes to `#oncall`. I fired it once on staging: the message arrived."
+
+[[line]]
+chat = 3
+is = "same"
+says = "it goes off every night around 3"
+reply = "That is the cleanup of old bookings, which locks the table for a minute. It now deletes 1,000 rows at a time, with a pause between."
+
+[[line]]
+chat = 3
+is = "same"
+says = "Quiet for three nights now, thanks. Is there anything else that will hurt once we have ten times the rooms?"
+reply = "Two things:\n\n1. `GET /rooms` has no pages. At 4,000 rooms the answer is about 3 MB.\n2. The pool has 10 connections for each server; under load requests would wait for one."
+
+[[line]]
+chat = 3
+is = "same"
+says = "give it pages of 50"
+reply = "`GET /rooms` takes `limit`, 50 unless set, and a `cursor`. The answer has `next` when there is more."
+
+[[line]]
+chat = 3
+is = "new"
+opens = 4
+says = "I want partners to be told when a booking is cancelled, instead of asking us every minute"
+reply = "Webhooks, then. The plan:\n\n- A partner registers a URL and gets a secret.\n- Each event is written to an outbox table in the same transaction as the change.\n- A worker sends it, signed, and tries again for a day.\n\nIs one event for cancellations enough to start?"
+
+[[line]]
+chat = 4
+is = "same"
+says = "created and moved ones as well"
+reply = "Three events: `booking.created`, `booking.moved`, `booking.cancelled`. Each has an id, so that a partner can ignore one it has seen."
+
+[[line]]
+chat = 4
+is = "same"
+says = "one of them has had his server down since Friday and the queue is huge"
+reply = "After 24 hours of failures the URL is switched off and its owner gets an email. Waiting events are kept for 7 days and can be sent again."
+
+[[line]]
+chat = 4
+is = "same"
+says = "how do they know it is really us?"
+reply = "Each request has a header with a timestamp and an HMAC of the body, made with their secret. `docs/webhooks.md` shows how to check it in Go, Python and Node."
+
+[[line]]
+chat = 4
+is = "same"
+says = "someone could enter an address inside our own network there"
+reply = "Good catch. The worker now resolves the name first and refuses private and loopback addresses, also after a redirect."
+
+[[line]]
+chat = 4
+is = "new"
+says = "Can you generate an OpenAPI description from the code, so that we can publish reference pages?"
+
+[[line]]
+chat = 2
+is = "same"
+says = "marketing wants a read only one for the demo"
+reply = "`cmd/keys create --scope rooms:read --expires 30d` makes one. It can list rooms and nothing else."
+
+[[line]]
+chat = 2
+is = "new"
+says = "rename the Go module, we moved from the old GitHub organisation to a new one"
+
+[[line]]
+chat = 1
+is = "new"
+says = "Draft a job ad for a second backend developer, remote, Go and Postgres"

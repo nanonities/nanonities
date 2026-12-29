@@ -1,0 +1,181 @@
+# An online shop for bicycle parts, in Django: several chats.
+
+[[line]]
+chat = 1
+is = "start"
+says = "the cart loses its items when a visitor logs in. find out why and fix it"
+reply = "The cart is stored under the session key, and Django makes a new key at login. The old cart stays behind.\n\nFix: at login, move the items of the anonymous cart to the user's cart. If both have the same part, should the quantities be added, or should the larger one win?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "add them up"
+reply = "Done in `cart/merge.py`, called from the `user_logged_in` signal. Two tests cover it: an empty user cart, and the same part in both."
+
+[[line]]
+chat = 1
+is = "same"
+says = "what happens if that gives more than we have in the warehouse?"
+reply = "Then checkout would refuse the order. I now cap the quantity at what is in stock and show a message on the cart page."
+
+[[line]]
+chat = 1
+is = "same"
+says = "ok commit"
+reply = "Committed as `Keep the cart at login`."
+
+[[line]]
+chat = 1
+is = "new"
+opens = 2
+says = "Next: search. If someone types 'brake pad shimano' they get nothing, although we have eleven of them"
+reply = "The search looks for the whole phrase in the name. The names say `Shimano B05S brake pads`, so it never matches.\n\nI suggest Postgres full text search over name, brand and description, with a ranking. No new service needed. Shall I?"
+
+[[line]]
+chat = 2
+is = "same"
+says = "go for it"
+reply = "Search uses a `SearchVector` with weights: name A, brand B, description C. `brake pad shimano` finds all eleven.\n\nThere is a migration that adds the index."
+
+[[line]]
+chat = 2
+is = "same"
+says = "typos should be forgiven, half of our customers write derailer"
+reply = "I added trigram similarity as a second step: when nothing is found, the closest names are shown under \"Did you mean\". `derailer` gives the derailleurs."
+
+[[line]]
+chat = 2
+is = "same"
+says = "takes 4 seconds on staging"
+reply = "Staging had not run the migration, so there was no index. With it, 35 ms for 18,000 parts."
+
+[[line]]
+chat = 2
+is = "same"
+says = "put the ones we can ship today first"
+reply = "Parts in stock are ranked above the others with the same relevance; the badge \"Ships today\" is shown on them."
+
+[[line]]
+chat = 2
+is = "same"
+says = "hmm no, a weak match in stock should not beat an exact one that isn't"
+reply = "Right. Availability now only decides between results whose rank differs by less than 10%."
+
+[[line]]
+chat = 2
+is = "new"
+opens = 3
+says = "we need to charge VAT by the country of the buyer from January, right now it is always 19%"
+reply = "Three parts:\n\n1. A table of rates by country, with a start date.\n2. The rate is chosen from the shipping address at checkout.\n3. The invoice shows the rate that was used.\n\nBusiness customers with a valid VAT number in another EU country pay none. Do you sell to those?"
+
+[[line]]
+chat = 3
+is = "same"
+says = "yes a few workshops in Austria and Belgium"
+reply = "Then I add a VAT number field for companies, checked against the EU's service. If the service is down, the order is taken and marked for you to look at."
+
+[[line]]
+chat = 3
+is = "same"
+says = "who keeps the percentages up to date?"
+reply = "You do, in the admin: a new row with its start date is enough. I can also write a monthly job that warns when a rate differs from the EU's published list."
+
+[[line]]
+chat = 3
+is = "same"
+says = "old orders must not change"
+reply = "They do not: each order stores its rate and amount when it is placed. I added a test that changes a rate and checks an older order."
+
+[[line]]
+chat = 3
+is = "same"
+says = "in the basket people from Vienna see one total and at the end another"
+reply = "Before an address is known, the cart used 19%. It now guesses the country from the last order or the browser's language, and says that the tax is an estimate."
+
+[[line]]
+chat = 3
+is = "same"
+says = "Switzerland?"
+reply = "Outside the EU: no VAT from you, the buyer pays import tax at the border. The checkout says so for Swiss addresses."
+
+[[line]]
+chat = 1
+is = "same"
+says = "a guest told us his things were still doubled after signing in"
+reply = "The signal ran twice when he logged in through the checkout, which logs in again. The merge now empties the anonymous cart in the same transaction, so a second run adds nothing."
+
+[[line]]
+chat = 1
+is = "same"
+says = "can you check if others were hit by this"
+reply = "I looked for carts where every quantity is even and that changed within a second of a login: 14 since Monday. None of them was ordered yet."
+
+[[line]]
+chat = 1
+is = "same"
+says = "fix those by hand then"
+reply = "The 14 carts are halved. The script is in `scripts/halve_carts.py`, with the list it changed."
+
+[[line]]
+chat = 1
+is = "new"
+opens = 4
+says = "The product photos from the supplier all have different sizes and grey backgrounds. Can we clean them automatically?"
+reply = "Yes, in a job that runs when a photo is uploaded:\n\n1. cut out the part\n2. put it on white\n3. make it square, 1200 px, with a margin of 5%\n\nThe cutting needs a model of about 170 MB on the worker. For chains and spokes it is not perfect. Try it on 50 first?"
+
+[[line]]
+chat = 4
+is = "same"
+says = "try with the saddles and the wheels"
+reply = "Saddles: 24 of 25 are clean. Wheels: 11 of 25; between the spokes the grey stays. The results are in `media/trial`."
+
+[[line]]
+chat = 4
+is = "same"
+says = "could we simply make grey into white for those"
+reply = "For the wheels that works better: 23 of 25. Silver rims lose some of their edge in the other two. I use it only for the category Wheels."
+
+[[line]]
+chat = 4
+is = "same"
+says = "run it over everything tonight, but keep the originals"
+reply = "It is scheduled for 2:00. The originals are moved to `media/original`, and `manage.py restore_photos` brings them back."
+
+[[line]]
+chat = 4
+is = "same"
+says = "the worker died at 3 am, out of memory"
+reply = "It kept every image open. It now handles one at a time and goes on where it stopped: 9,400 of 18,000 are left."
+
+[[line]]
+chat = 4
+is = "new"
+says = "what's the difference between select_related and prefetch_related again?"
+
+[[line]]
+chat = 2
+is = "same"
+says = "when I type only a part number like CS-M7100 it should jump straight to it"
+reply = "An exact part number now opens the product page. Dashes and case do not matter: `csm7100` works too."
+
+[[line]]
+chat = 2
+is = "new"
+says = "Customers ask for a way to send parts back without calling us: a page where they choose the order, the reason, and get a label to print"
+
+[[line]]
+chat = 3
+is = "same"
+says = "the accountant needs a list of all of this per quarter"
+reply = "There is a report in the admin: by quarter, country and rate, with net, tax and gross. It can be saved as CSV."
+
+[[line]]
+chat = 3
+is = "same"
+says = "she wants semicolons, her Excel is German"
+reply = "The file has semicolons and decimal commas now, and opens in a German Excel without the import dialog."
+
+[[line]]
+chat = 3
+is = "new"
+says = "Set up a nightly copy of the database to another server, we have none at all"

@@ -1,0 +1,122 @@
+# A small shop for handmade candles, Next.js and Stripe: one conversation.
+
+[[line]]
+chat = 1
+is = "start"
+says = "Integrate Stripe checkout into my candle shop (Next.js). Customers pay by card, afterwards the order is saved in the database."
+reply = "Built:\n\n1. `app/api/checkout/route.ts` creates a Stripe session from the cart.\n2. `app/api/stripe/route.ts` receives the webhook and saves the order.\n3. `app/thanks/page.tsx` is where the customer lands.\n\nYou need two keys in `.env.local`. Do you have a Stripe account?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "yes, keys are in"
+reply = "I made a test payment with card 4242 4242 4242 4242. The payment went through, but no order was saved: the webhook cannot reach your computer. Run `stripe listen --forward-to localhost:3000/api/stripe`."
+
+[[line]]
+chat = 1
+is = "same"
+says = "it prints signature verification failed"
+reply = "`stripe listen` has a secret of its own, shown when it starts. Put that in `STRIPE_WEBHOOK_SECRET` while you develop."
+
+[[line]]
+chat = 1
+is = "same"
+says = "now I have the same order three times"
+reply = "Stripe sends an event again when the answer is slow. The order now has the session's id as a unique column, so a repeated event changes nothing."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Write a text for the product page of our lavender candle, about 80 words, not too sweet"
+
+[[line]]
+chat = 1
+is = "same"
+says = "PayPal too please, my mother doesn't have a credit card"
+reply = "Stripe offers PayPal in most of Europe. I switched it on in the session; you must activate it once in the dashboard, under payment methods."
+
+[[line]]
+chat = 1
+is = "same"
+says = "what do they take from each sale?"
+reply = "For a European card 1.5% and 0.25; for PayPal it is more, about 3%. On a candle for 18 that is 0.52 or 0.80."
+
+[[line]]
+chat = 1
+is = "same"
+says = "I want 4.90 for postage, nothing above 50"
+reply = "Two shipping rates: 4.90, and free from 50 on. The checkout picks the right one from the total."
+
+[[line]]
+chat = 1
+is = "new"
+says = "The header menu covers the whole screen on small phones, fix it"
+
+[[line]]
+chat = 1
+is = "same"
+says = "somebody paid and got no mail"
+reply = "Stripe only sends receipts for live payments, and only when it is switched on in the dashboard. I would rather send our own confirmation, with the items and the address. Shall I?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "yes and in German"
+reply = "The confirmation is sent once the order is saved. The text is in `emails/confirmation.tsx`, in German."
+
+[[line]]
+chat = 1
+is = "same"
+says = "a lady wants her money back, she got a broken jar"
+reply = "In the Stripe dashboard, open the payment and choose Refund; you can give back a part. I made the webhook mark the order as refunded."
+
+[[line]]
+chat = 1
+is = "new"
+says = "Can you make me an Excel sheet to plan how much wax and wick I need to buy each month?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "how do I go from testing to the real thing?"
+reply = "1. Activate the account in Stripe, with your bank details.\n2. Put the live keys in the settings of your host.\n3. Add the webhook's address in the dashboard and copy its secret.\n4. Buy one candle yourself and refund it."
+
+[[line]]
+chat = 1
+is = "same"
+says = "stuck at 3, which events do I tick?"
+reply = "Two: `checkout.session.completed` and `charge.refunded`."
+
+[[line]]
+chat = 1
+is = "same"
+says = "works!! first real sale just came in"
+reply = "Congratulations! The order is in the database and the confirmation was sent."
+
+[[line]]
+chat = 1
+is = "new"
+says = "I'd like discount codes for people who subscribe to a newsletter. We have no newsletter yet, which service is good for that?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "Where do I see what I have to pack today?"
+reply = "There is a page `/admin/orders` with the paid orders that are not sent yet, with their address. A button marks one as sent."
+
+[[line]]
+chat = 1
+is = "same"
+says = "anyone can open that page!"
+reply = "You are right, it had no login. It is behind a password now, which you set in `ADMIN_PASSWORD`. Nobody but you had opened it, by the host's log."
+
+[[line]]
+chat = 1
+is = "new"
+says = "git says I have diverged branches and refuses to pull, what does it want from me?"
+
+[[line]]
+chat = 1
+is = "same"
+says = "customers from Switzerland cannot choose their country"
+reply = "Only Germany and Austria were allowed. I added Switzerland, with postage of 12.90, since parcels there cost more."
