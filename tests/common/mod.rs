@@ -21,12 +21,14 @@ use std::time::{Duration, Instant};
 
 const FAKE: &str = r#"#!/bin/sh
 printf '%s\0' "$@" > "$N8S_RETURN.args"
-trap 'echo INT >> "$N8S_RETURN.lines"' INT
+trap 'int=1; echo INT >> "$N8S_RETURN.lines"' INT
 echo "fake harness of nitty $N8S_NITTY"
 while :; do
+  int=
   IFS= read -r line
   st=$?
-  [ $st -gt 128 ] && continue
+  # What `read` returns after ctrl+c differs: over 128 in bash, 1 in dash.
+  [ -n "$int" ] && continue
   [ $st -ne 0 ] && exit 0
   printf '%s\n' "$line" >> "$N8S_RETURN.lines"
   case "$line" in
