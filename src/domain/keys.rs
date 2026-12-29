@@ -39,12 +39,13 @@ pub enum Verb {
     Mode,
     Map,
     Stats,
+    Bar,
     Menu,
     Quit,
 }
 
 /// Each verb, its name in `[keys]`, its key, and what the menu calls it.
-const VERBS: [(Verb, &str, &str, &str); 31] = [
+const VERBS: [(Verb, &str, &str, &str); 32] = [
     (Verb::Pane, "pane", "Tab", "the other pane"),
     (Verb::Up, "up", "M-Up", "the chat above"),
     (Verb::Down, "down", "M-Down", "the chat below"),
@@ -74,6 +75,7 @@ const VERBS: [(Verb, &str, &str, &str); 31] = [
     (Verb::Mode, "mode", "M-m", "claude's auto mode"),
     (Verb::Map, "map", "M-M", "map on or off"),
     (Verb::Stats, "stats", "", "statistics on or off"),
+    (Verb::Bar, "bar", "", "left pane on or off"),
     (Verb::Menu, "menu", "?", "all keys"),
     (Verb::Quit, "quit", "", "leave n8s"),
 ];
@@ -223,7 +225,7 @@ impl Key {
 
 /// The keys tmux takes on every screen: the name in `[screen_keys]`, the
 /// place in `tmux.conf`, the key.
-const SCREEN: [(&str, &str, &str); 11] = [
+const SCREEN: [(&str, &str, &str); 12] = [
     ("left", "@LEFT@", "M-S-Left"),
     ("right", "@RIGHT@", "M-S-Right"),
     ("up", "@UP@", "M-S-Up"),
@@ -235,6 +237,7 @@ const SCREEN: [(&str, &str, &str); 11] = [
     ("stay", "@STAY@", "M-S"),
     ("screen", "@SCREEN@", "M-R"),
     ("scroll", "@SCROLL@", "M-S-PPage"),
+    ("bar", "@BAR_KEY@", "M-B"),
 ];
 
 /// What `[keys]`, `[screen_keys]` and `focus_key` come to.

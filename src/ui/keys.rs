@@ -2,6 +2,7 @@
 //! how a pane asks the left one to do it.
 
 use crate::app::ctx::Ctx;
+use crate::app::left;
 use crate::app::tmux::KEYS;
 use crate::domain::keys::{Code, Key, Keys, Verb, quiet};
 use anyhow::Result;
@@ -79,7 +80,7 @@ pub fn asked_typing(keys: &Keys, k: &KeyEvent, typing: bool) -> Option<Asked> {
 pub fn pass(ctx: &Ctx, verb: Verb, i: usize) -> Result<()> {
     let Some(ws) = ctx.tmux.workspace()? else { return Ok(()) };
     if matches!(verb, Verb::Pane | Verb::Find | Verb::Move | Verb::Rename | Verb::Menu) {
-        ctx.tmux.select(&ws.sidebar)?;
+        left::select(ctx)?;
     }
     if verb == Verb::Pane {
         return Ok(());

@@ -387,6 +387,20 @@ impl<'a> Terminals<'a> {
         assert!(status.success());
     }
 
+    /// Clicks there, from 0, as a terminal reports the mouse.
+    pub fn click(&self, x: u16, y: u16) {
+        for end in ["M", "m"] {
+            self.press(&["-l", &format!("\x1b[<0;{};{}{end}", x + 1, y + 1)]);
+        }
+    }
+
+    /// Gives the terminal opened last another size.
+    pub fn resize(&self, width: u16, height: u16) {
+        let (w, h) = (width.to_string(), height.to_string());
+        let args = ["-S", &self.server.0, "resize-window", "-x", &w, "-y", &h];
+        assert!(Command::new("tmux").args(args).status().unwrap().success());
+    }
+
     /// What it shows, with a popup.
     pub fn screen(&self) -> String {
         let args = ["-S", &self.server.0, "capture-pane", "-p"];

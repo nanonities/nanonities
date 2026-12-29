@@ -15,6 +15,7 @@ pub mod idle;
 pub mod late;
 pub mod late_line;
 pub mod launch;
+pub mod left;
 pub mod lock;
 pub mod login;
 pub mod mode;

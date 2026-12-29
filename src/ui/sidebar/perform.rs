@@ -6,6 +6,7 @@ use super::{App, Place, went};
 use crate::app::create;
 use crate::app::ctx::Ctx;
 use crate::app::home_pane;
+use crate::app::left;
 use crate::app::regroup;
 use crate::app::rows::Item;
 use crate::app::run;
@@ -173,6 +174,12 @@ pub(super) fn perform(
             } else {
                 String::new()
             };
+        }
+        Action::Hide(hidden) => {
+            app.status.clear();
+            app.menu = None;
+            left::hide(ctx, hidden)?;
+            app.hidden = hidden;
         }
         Action::Stats => {
             let open = crate::ui::band::toggle_stats(&ctx.store)?;

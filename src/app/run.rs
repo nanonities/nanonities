@@ -16,6 +16,7 @@ use crate::domain::keys::Verb;
 use crate::domain::nitty::NittyId;
 use crate::domain::nitty::{Nitty, State, WAITING};
 use crate::store::flow::Flows;
+use crate::store::left_hidden::is_hidden;
 use anyhow::{Result, bail};
 
 /// Creates or repairs the project's workspace window.
@@ -34,6 +35,7 @@ pub fn workspace(ctx: &Ctx) -> Result<Workspace> {
         &ctx.pane_env(),
         (&path, &conf),
         !settings.headless,
+        is_hidden(&ctx.store),
     )?;
     crate::app::headless::arrange(ctx, ws, settings.headless)
 }

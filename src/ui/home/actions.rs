@@ -179,6 +179,7 @@ impl Home {
             | Verb::Rename
             | Verb::Undo
             | Verb::Stay
+            | Verb::Bar
             | Verb::Quit => return Action::Pass(verb, i),
         }
         Action::None

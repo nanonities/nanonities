@@ -7,6 +7,7 @@ pub mod embedding;
 mod error;
 pub mod flow;
 pub mod held;
+pub mod left_hidden;
 pub mod note;
 pub mod notice;
 pub mod oversize;
@@ -281,9 +282,9 @@ const PROJECT_CONFIG: &str = "\
 # [keys]                        # n8s's own keys, as tmux names them; empty: none
 # find = \"C-k\"                 # pane up down back forward waiting find new close continue
 #                              # harness screen move rename undo stay yes no never yes_chat yes_all
-#                              # yes_kind auto_off option view list mode map menu quit
+#                              # yes_kind auto_off option view list mode map stats bar menu quit
 # [screen_keys]                 # those that work on a harness's own screen too
-# new = \"M-N\"                  # left right up down new close continue harness stay screen scroll
+# new = \"M-N\"                  # left right up down new close continue harness stay screen scroll bar
 # [commands]
 # pi = \"pi\"
 # switch_at_limit = true        # ask to go on elsewhere at a usage limit

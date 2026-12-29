@@ -33,7 +33,7 @@ const GROUPS: [&[Verb]; 3] = [
         Verb::Waiting,
         Verb::Find,
     ],
-    &[Verb::Mode, Verb::Map, Verb::Stats, Verb::Quit],
+    &[Verb::Mode, Verb::Map, Verb::Stats, Verb::Bar, Verb::Quit],
 ];
 
 #[derive(Debug, Clone, PartialEq)]
