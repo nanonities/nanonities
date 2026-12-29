@@ -80,6 +80,8 @@ In a harness's own screen, its submit hook judges the line (for Claude Code,
 A chat without a screen is driven by `src/harness/drive.rs`. It reads what the
 user asks for from `drive.in` and writes the running turn to `drive.json`,
 which the timeline shows. A `Driver` per harness translates its protocol.
+A line for a chat whose driver runs an older build waits in `drive.next` until
+`n8s renew` has replaced that driver, in the same session.
 
 ### The subject changes
 
