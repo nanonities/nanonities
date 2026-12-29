@@ -144,6 +144,8 @@ pub struct App {
     at_fold: Option<NittyId>,
     pending_r: Option<Instant>,
     pub status: String,
+    /// Which n8s this pane runs, on its last line; empty: no such line.
+    pub build: String,
     pub keys: Keys,
     /// The menu, while the timeline is not there to show it.
     menu: Option<Menu>,
@@ -212,6 +214,7 @@ impl Default for App {
             at_fold: None,
             pending_r: None,
             status: String::new(),
+            build: String::new(),
             keys: Keys::default(),
             menu: None,
             guest: false,

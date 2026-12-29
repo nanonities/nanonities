@@ -154,10 +154,17 @@ impl Home {
         out
     }
 
+    /// What the driver says, with the lines that wait for a newer driver.
+    fn live_of(n: &Nitty) -> Live {
+        let mut live = Live::load(n);
+        live.queue.extend(drive::held_back(n));
+        live
+    }
+
     /// What a process that ended left to tell: its note and what it did not
     /// send. Its turn is in the transcript.
     pub(super) fn left(n: &Nitty) -> Option<Live> {
-        let live = Live::load(n);
+        let live = Self::live_of(n);
         (!live.note.is_empty() || !live.queue.is_empty()).then(|| Live {
             busy: false,
             turn: None,
@@ -176,11 +183,12 @@ impl Home {
             if k.nitty.state() != State::Open && !all {
                 continue;
             }
-            let stamp = fs::metadata(k.nitty.file(LIVE)).and_then(|m| m.modified()).ok();
+            let changed_at = |f: &str| fs::metadata(k.nitty.file(f)).and_then(|m| m.modified()).ok();
+            let stamp = changed_at(LIVE).max(changed_at(drive::NEXT));
             let fresh = stamp != k.stamp && stamp.is_some() && drive::driven(&k.nitty);
             if fresh {
                 k.stamp = stamp;
-                k.live = Some(Live::load(&k.nitty));
+                k.live = Some(Self::live_of(&k.nitty));
             }
             if !fresh && !all {
                 continue;
