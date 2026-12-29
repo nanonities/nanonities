@@ -4,7 +4,7 @@
 use crate::domain::clock::Timestamp;
 use crate::domain::entry::Entry;
 use crate::domain::nitty::{Nitty, without_header};
-use crate::domain::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX, prompt_of};
+use crate::domain::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX, KEPT_PREFIX, prompt_of};
 
 /// What n8s writes of itself in a chat; what follows it is another answer.
 pub(crate) const ASKED: &str = "n8s asked for";
@@ -79,6 +79,7 @@ pub fn turns(n: &Nitty, entries: Vec<(Option<Timestamp>, Entry)>) -> Vec<Turn> {
         let e = match e {
             Entry::User(t) if t.starts_with(CLOSING_PREFIX) => Entry::Tool(format!("{ASKED} the return")),
             Entry::User(t) if t.starts_with(HANDOFF_PREFIX) => Entry::Tool(format!("{ASKED} a handoff")),
+            Entry::User(t) if t.starts_with(KEPT_PREFIX) => Entry::Tool(format!("{ASKED} an answer here")),
             Entry::User(t) if t.starts_with("[Request interrupted") => Entry::Tool("interrupted".into()),
             Entry::User(t) => {
                 out.push(Turn {

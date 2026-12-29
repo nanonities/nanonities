@@ -18,10 +18,13 @@ use std::path::{Path, PathBuf};
 pub const RELAY: &str = "relay";
 
 /// The line on offer: `<milliseconds>`, then nothing, ` budget` or
-/// ` split <plan>` or ` late`; the line itself from the second line on.
+/// ` split <plan>`, ` late` or ` agent`; the line itself from the second line on.
 pub const SHIFT: &str = "shift";
 
 pub const PASS: &str = "shift-pass";
+
+/// The line its agent wanted to move and the user kept: it is not moved again.
+const KEPT: &str = "shift-kept";
 
 /// The line waiting for its session's handoff.
 pub const HANDOFF_WAIT: &str = "handoff-wait";
@@ -114,6 +117,7 @@ fn parse_offer(text: &str) -> Result<Option<Offer>, BadOffer> {
     let reason = match reason.split_once(' ') {
         _ if reason == "budget" => HoldReason::Budget,
         _ if reason == "late" => HoldReason::Late,
+        _ if reason == "agent" => HoldReason::Agent,
         Some(("split", plan)) => HoldReason::Split(plan.parse()?),
         _ => HoldReason::NewSubject,
     };
@@ -138,6 +142,7 @@ pub fn hold(n: &Nitty, offer: &Offer) -> Result<()> {
         HoldReason::Budget => " budget".into(),
         HoldReason::Split(plan) => format!(" split {plan}"),
         HoldReason::Late => " late".into(),
+        HoldReason::Agent => " agent".into(),
     };
     let path = n.file(SHIFT);
     fs::write(&path, format!("{}{reason}\n{}", offer.since, offer.line)).on("writing", &path)?;
@@ -210,6 +215,16 @@ pub fn may_pass(n: &Nitty) -> bool {
     n.file(PASS).exists()
 }
 
+/// The user kept `line` when its agent wanted to move it.
+pub fn set_kept(n: &Nitty, line: &str) -> Result<()> {
+    let path = n.file(KEPT);
+    fs::write(&path, line).on("writing", &path)
+}
+
+pub fn is_kept(n: &Nitty, line: &str) -> Result<bool> {
+    Ok(text(&n.file(KEPT))?.is_some_and(|kept| kept.trim() == line.trim()))
+}
+
 /// Uses the permission up: true once after [`let_pass`].
 pub fn take_pass(n: &Nitty) -> Result<bool> {
     let may = may_pass(n);
@@ -228,8 +243,8 @@ pub fn through(store: &Store, id: NittyId, line: &str) -> Result<()> {
         }
     }
     let line = line.trim_start();
-    let typed = ["[nanonities]", crate::domain::prompt::HANDOFF_PREFIX];
-    if !line.is_empty() && !typed.iter().any(|p| line.starts_with(p)) && !crate::domain::entry::from_agent(line) {
+    let typed = line.starts_with("[nanonities]") || crate::domain::prompt::is_own(line);
+    if !line.is_empty() && !typed && !crate::domain::entry::from_agent(line) {
         store.wrote(&n)?;
         new_turn(&n)?;
     }

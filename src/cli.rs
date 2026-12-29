@@ -19,7 +19,7 @@ use crate::harness::{approve, drive};
 use crate::store::topics::{self, Topics};
 use crate::store::{Store, embedding, held, note, notice};
 use crate::ui::{feedback_popup, home, login_popup, pane, sidebar, timeline, view};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Parser;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -41,6 +41,7 @@ pub fn main() -> Result<()> {
         Cmd::List => list(&ctx()?)?,
         Cmd::Search { words } => search(&store()?, &words.join(" "))?,
         Cmd::Find { words } => find(&store()?, &words.join(" "))?,
+        Cmd::Shift => shift_line(&cwd)?,
         Cmd::Open {
             id,
             detached,
@@ -109,6 +110,14 @@ fn workspace(cwd: &Path) -> Result<()> {
     embedding::preload();
     run::start(&ctx)?;
     ctx.tmux.attach()
+}
+
+/// What it prints, also as an error, is for the agent that ran it.
+fn shift_line(cwd: &Path) -> Result<()> {
+    let id = hooks::chat().context("`n8s shift` is for the agent of a chat, in its session")?;
+    shift::by_agent(&hooks::store(cwd)?, id)?;
+    println!("n8s moves this line to a chat of its own. End your turn now, without answering it.");
+    Ok(())
 }
 
 fn init(cwd: &Path) -> Result<()> {

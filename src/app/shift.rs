@@ -29,7 +29,7 @@ use crate::domain::config::{Settings, ShiftCfg};
 use crate::domain::harness::Harness;
 use crate::domain::nitty::Nitty;
 use crate::domain::nitty::NittyId;
-use crate::domain::prompt::{CLOSING_PREFIX, HANDOFF_PREFIX};
+use crate::domain::prompt::{self, CLOSING_PREFIX};
 use crate::domain::relay::Relay;
 use crate::domain::shift::{Accepted, HandingOff, HoldReason, Offer, SubjectShift, WAIT};
 use crate::domain::split::{self, Plan};
@@ -57,12 +57,15 @@ pub fn judge(ctx: &Ctx, id: NittyId, lines: &[String], reply: &str, message: &st
     let n = ctx.store.get(id)?;
     let lines: Vec<String> = lines
         .iter()
-        .filter(|l| !l.starts_with(CLOSING_PREFIX) && !l.starts_with(HANDOFF_PREFIX))
+        .filter(|l| !l.starts_with(CLOSING_PREFIX) && !prompt::is_own(l))
         .map(|l| turn::clean(&n, l))
         .collect();
     if lines.iter().all(|l| l.trim().is_empty())
         || message.trim_start().starts_with("[nanonities]")
         || classify::is_closing(message)
+        // The line before it is about to move, and what is written after it
+        // goes along: another offer would take its place.
+        || held::offer(&n)?.is_some_and(|o| o.reason == HoldReason::Agent)
     {
         return Ok(Verdict::Same);
     }
@@ -273,6 +276,26 @@ pub fn offer_late(store: &Store, id: NittyId, message: &str) -> Result<()> {
     hold(store, id, message, HoldReason::Late)
 }
 
+/// `n8s shift`, run by the agent of chat `id` in its own turn: offers to move
+/// the user's latest line, which it did not answer. It only offers: the move
+/// stops the turn, and with it the shell this runs in. An error says why the
+/// line stays, to the agent.
+pub fn by_agent(store: &Store, id: NittyId) -> Result<()> {
+    let n = store.get(id)?;
+    let line = late_line::latest(store, &n)
+        .context("nothing to move: this chat has only the line it started from. Answer it here")?;
+    anyhow::ensure!(
+        !held::is_kept(&n, &line)?,
+        "the user kept this line in this chat. Answer it here"
+    );
+    // A line of the user's that no session has yet is not written over.
+    anyhow::ensure!(
+        !waiting(store, id),
+        "another line of this chat waits to leave it. Answer this one here"
+    );
+    hold(store, id, &line, HoldReason::Agent)
+}
+
 fn hold(store: &Store, id: NittyId, message: &str, reason: HoldReason) -> Result<()> {
     let offer = Offer {
         since: clock::millis(),
@@ -324,7 +347,8 @@ pub fn accept(ctx: &Ctx, id: NittyId) -> Result<Done> {
             let place = placed(ctx, &n, &line);
             Ok(Done::Opened(vec![open_subject(ctx, &n, &place, &line)?]))
         }
-        Accepted::Moved(line) => Ok(Done::Moved(late_line::go(ctx, &n, &line)?)),
+        Accepted::Moved(line) => Ok(Done::Moved(late_line::go(ctx, &n, &line, true)?)),
+        Accepted::Unanswered(line) => Ok(Done::Moved(late_line::go(ctx, &n, &line, false)?)),
         Accepted::Split(line, plan) => Ok(Done::Opened(open_split(ctx, &n, &line, plan)?)),
         Accepted::HandingOff(waits) => {
             match running(ctx, &n)? {
@@ -384,10 +408,14 @@ pub fn keep_here(ctx: &Ctx, id: NittyId) -> Result<bool> {
         return Ok(false);
     };
     if let SubjectShift::Offered(o) = &shift
-        && o.reason == HoldReason::Late
+        && o.reason.is_in_session()
     {
         // The session has it already.
-        held::drop_offer(&n)?;
+        if o.reason == HoldReason::Agent {
+            tell_kept(ctx, &n, &o.line)?;
+        } else {
+            held::drop_offer(&n)?;
+        }
         late_line::forget(&n, &o.line)?;
         cases::add(
             &ctx.store,
@@ -429,6 +457,23 @@ pub fn keep_here(ctx: &Ctx, id: NittyId) -> Result<bool> {
     Ok(true)
 }
 
+/// The session left `line` for another chat, and the user keeps it: it is told
+/// to answer. In a turn that still runs, the harness reads that at its end.
+fn tell_kept(ctx: &Ctx, n: &Nitty, line: &str) -> Result<()> {
+    let text = prompt::kept_prompt(line);
+    let pane = if crate::app::headless::takes(ctx, n)? {
+        None
+    } else {
+        Some(running(ctx, n)?.with_context(|| format!("nitty {} has no pane to stay in", n.id))?)
+    };
+    held::set_kept(n, line)?;
+    held::drop_offer(n)?;
+    match pane {
+        None => crate::app::headless::send(ctx, n.id, &text),
+        Some(pane) => ctx.tmux.type_line(&pane, &text),
+    }
+}
+
 /// claude in its own screen: a line its hook blocked stays in its input.
 fn is_claude(n: &crate::domain::nitty::Nitty) -> bool {
     n.harness() == Some(Harness::Claude) && !crate::harness::drive::driven(n)
@@ -445,7 +490,7 @@ fn type_in(ctx: &Ctx, n: &crate::domain::nitty::Nitty, pane: &str, text: &str) -
 
 /// Whether a line of the nitty is held back from its session.
 pub fn waiting(store: &Store, id: NittyId) -> bool {
-    let late = |n: &Nitty| matches!(held::shift(n), Ok(Some(SubjectShift::Offered(o))) if o.reason == HoldReason::Late);
+    let late = |n: &Nitty| matches!(held::shift(n), Ok(Some(SubjectShift::Offered(o))) if o.reason.is_in_session());
     store.get(id).is_ok_and(|n| held::holds_line(&n) && !late(&n))
 }
 

@@ -43,6 +43,9 @@ pub enum Cmd {
         #[arg(required = true)]
         words: Vec<String>,
     },
+    /// Run by a chat's agent: the user's latest line opens a new subject. n8s
+    /// moves it to a chat of its own, unless the user keeps it.
+    Shift,
     /// Start or resume a nitty's session, and show it in the workspace.
     Open {
         id: NittyId,

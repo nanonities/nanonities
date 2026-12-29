@@ -68,6 +68,24 @@ pub const CLOSING_PREFIX: &str = "Close this nitty:";
 /// How the budget prompt starts. The subject shift never cuts it.
 pub const HANDOFF_PREFIX: &str = "Hand this nitty off:";
 
+/// How [`kept_prompt`] starts.
+pub const KEPT_PREFIX: &str = "The user keeps this line in this chat:";
+
+/// Whether n8s typed `text` into a running session itself.
+pub fn is_own(text: &str) -> bool {
+    let text = text.trim_start();
+    [HANDOFF_PREFIX, KEPT_PREFIX].iter().any(|p| text.starts_with(p))
+}
+
+/// Typed into a session whose agent wanted to move `line` with `n8s shift`,
+/// and left it unanswered.
+pub fn kept_prompt(line: &str) -> String {
+    format!(
+        "{KEPT_PREFIX} \"{}\". Answer it now, here. `n8s shift` cannot move it any more.",
+        crate::domain::text::title_of(line)
+    )
+}
+
 /// What n8s types into a session whose context is over budget. Not a
 /// return: a handoff is for whoever goes on, not for a finished chat.
 pub fn handoff_prompt(handoff_path: &Path) -> String {

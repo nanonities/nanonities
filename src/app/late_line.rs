@@ -14,7 +14,8 @@ use crate::app::shift;
 use crate::domain::clock;
 use crate::domain::config::ShiftCfg;
 use crate::domain::nitty::{Nitty, NittyId, State};
-use crate::domain::turn::Turn;
+use crate::domain::prompt::is_own;
+use crate::domain::turn::{Turn, clean};
 use crate::harness::drive::{self, Live, Request};
 use crate::store::embedding::{self, Alike};
 use crate::store::{self, Store, held};
@@ -142,6 +143,22 @@ fn since<'a>(turns: &'a [Turn], line: &str) -> Option<&'a [Turn]> {
     (at > 0).then(|| &turns[at..])
 }
 
+/// The user's latest line in `n`, unless it is the seed, which never leaves.
+/// A driver has the line of the running turn before the transcript does.
+pub fn latest(store: &Store, n: &Nitty) -> Option<String> {
+    let mut said: Vec<String> = turns_of(store, n).into_iter().map(|t| t.prompt).collect();
+    if drive::driven(n)
+        && let Some(t) = Live::load(n).turn.filter(|t| !is_own(&t.prompt))
+    {
+        let running = clean(n, &t.prompt);
+        if said.last().is_none_or(|l| l.trim() != running.trim()) {
+            said.push(running);
+        }
+    }
+    let line = said.pop()?;
+    (!said.is_empty()).then(|| line.trim().to_string())
+}
+
 /// Where the line goes, by the rule for a new line.
 fn place(ctx: &Ctx, n: &Nitty, line: &str, cfg: &ShiftCfg) -> Result<Place> {
     let home = load(n).into_iter().find(|l| l.line == line).map(|l| l.home);
@@ -160,7 +177,8 @@ fn place(ctx: &Ctx, n: &Nitty, line: &str, cfg: &ShiftCfg) -> Result<Place> {
 
 /// Moves `line`, and what was written after it, from `n` to a new chat. The
 /// new chat is shown only when `n` is, and never under the user's fingers.
-pub fn go(ctx: &Ctx, n: &Nitty, line: &str) -> Result<NittyId> {
+/// `answered`: whether the session worked on the line, or its agent left it.
+pub fn go(ctx: &Ctx, n: &Nitty, line: &str, answered: bool) -> Result<NittyId> {
     let line = line.trim();
     let cfg = shift::bars(&ctx.launch_settings()?);
     let place = place(ctx, n, line, &cfg)?;
@@ -176,7 +194,7 @@ pub fn go(ctx: &Ctx, n: &Nitty, line: &str) -> Result<NittyId> {
     } else {
         said.join("\n\n")
     };
-    let child = shift::new_subject(ctx, n, &place, line, &note(moved, runs), &text)?;
+    let child = shift::new_subject(ctx, n, &place, line, &note(moved, runs, answered), &text)?;
     held::drop_offer(n)?;
     // What was written after it went along.
     change(n, |all| {
@@ -221,16 +239,26 @@ fn interrupt(ctx: &Ctx, n: &Nitty) -> Result<()> {
 
 /// What the new chat is told of the turns that moved. No empty lines: the
 /// user's own words start after the first one (`prompt::prompt_of`).
-fn note(moved: &[Turn], stopped: bool) -> String {
+fn note(moved: &[Turn], stopped: bool, answered: bool) -> String {
     let mut out =
         String::from("The text below was sent to that chat first, and moved here when it proved to be a new subject. ");
-    out.push_str(if stopped {
+    out.push_str(if !answered {
+        "That session left it unanswered, for this chat."
+    } else if stopped {
         "That session had begun to work on it and was stopped: files may be changed already."
     } else {
         "That session has answered it already."
     });
-    out.push_str(" See what is there before you change anything, and do only what is left.");
-    for t in moved {
+    // What it said of an unanswered line is only that it moves.
+    let told = if answered {
+        moved
+    } else {
+        moved.get(1..).unwrap_or_default()
+    };
+    if !told.is_empty() {
+        out.push_str(" See what is there before you change anything, and do only what is left.");
+    }
+    for t in told {
         let reply = t.reply();
         let skip = reply.chars().count().saturating_sub(TOLD);
         let end: String = reply.chars().skip(skip).collect();
@@ -271,9 +299,17 @@ mod tests {
     #[test]
     fn the_note_has_no_empty_line_and_only_the_end_of_a_long_reply() {
         let long = format!("start\n\n{}\n\nthe end", "x".repeat(TOLD));
-        let text = note(&[turn("copy text", &long)], true);
+        let text = note(&[turn("copy text", &long)], true, true);
         assert!(!text.contains("\n\n") && text.ends_with("> the end"), "{text}");
         assert!(!text.contains("start\n") && text.contains("was stopped"), "{text}");
+    }
+
+    #[test]
+    fn an_unanswered_line_takes_only_the_replies_after_it() {
+        let text = note(&[turn("copy text", "It moves.")], true, false);
+        assert!(text.ends_with("for this chat."), "{text}");
+        let text = note(&[turn("copy text", "It moves."), turn("and paste", "ok")], false, false);
+        assert!(text.ends_with("\nIts reply to \"and paste\":\n> ok"), "{text}");
     }
 
     #[test]

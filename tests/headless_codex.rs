@@ -78,6 +78,7 @@ while next; do
       next
       told item/completed '"item":{"type":"commandExecution","id":"c","command":"ls"}'
       case "$line" in *'"accept"'*) reply "made it" ;; *) reply "did not" ;; esac ;;
+    *"move this") "$N8S_EXE" shift > "$N8S_RETURN.shift" 2>&1; reply "not for this chat" ;;
     "write the rules")
       echo "a rule" >> AGENTS.md
       told item/completed "\"item\":{\"type\":\"fileChange\",\"id\":\"f\",\"status\":\"completed\",\"changes\":[{\"path\":\"$(pwd -P)/AGENTS.md\",\"kind\":{\"type\":\"update\",\"move_path\":null},\"diff\":\"@@ -1 +1,2 @@\\n rules\\n+a rule\\n\"}]}"
@@ -268,4 +269,7 @@ fn codex_chats_run_headless_and_codex_logs_in() {
         let times = all.iter().filter(|e| **e == Entry::User(said.into())).count();
         assert_eq!(times, 1, "{said} in {all:?}");
     }
+
+    let next = NittyId(store.all().unwrap().iter().map(|n| n.id.0).max().unwrap() + 1);
+    common::agent_moves_a_line(&env, id, next);
 }
