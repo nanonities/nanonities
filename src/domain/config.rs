@@ -300,15 +300,16 @@ pub struct ShiftCfg {
 
 impl ShiftCfg {
     pub const MIN_WORDS: usize = 4;
-    /// With `OTHER_MARGIN` and `UNLIKE_BELOW`: 3% of the lines of their own
-    /// conversation leave it, and 30 of 63 new subjects are found.
+    /// With `OTHER_MARGIN` and `UNLIKE_BELOW`: 2% of the lines of their own
+    /// conversation leave it, and 28 or 29 of 63 new subjects are found.
     pub const SAME_ABOVE: f32 = 0.57;
     pub const OTHER_MARGIN: f32 = 0.08;
     /// 10 of the 160 chats judged in this project move, 9 of them rightly.
     pub const REGROUP_MARGIN: f32 = 0.10;
-    /// All that finds a new subject in a project with one conversation: alone
-    /// it finds 27 of the 63, and 3% leave wrongly. At 0.35 it found none.
-    pub const UNLIKE_BELOW: f32 = 0.55;
+    /// Low, because a short follow-up is often unlike its chat: at 0.55, 51% of
+    /// those of `tests/subjects` left wrongly. What stays is the agent's to
+    /// move, with `n8s shift`.
+    pub const UNLIKE_BELOW: f32 = 0.35;
     pub const REGROUP_TOP_BELOW: f32 = 0.35;
     pub const SAME_ABOVE_OVER_BUDGET: f32 = 0.58;
     /// 7% of the lines of other projects still find a parent.

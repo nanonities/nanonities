@@ -41,6 +41,7 @@ pub fn install_claude_settings(store: &Store, exe: &Path, connectors: bool) -> R
     let both = |a: serde_json::Value, sub: &str| serde_json::json!([a[0], hook(sub)[0]]);
     let (before, after) = (both(gate, "claude-before"), both(edited, "claude-after"));
     let mut json = serde_json::json!({
+        "permissions": { "allow": [format!("Bash({})", crate::harness::approve::SHIFT)] },
         "hooks": { "UserPromptSubmit": hook("claude-submit"), "Stop": hook("claude-stop"), "PermissionRequest": hook("claude-ask"), "PreToolUse": before, "PostToolUse": after, "PostToolUseFailure": hook("claude-after") }
     });
     if !connectors {

@@ -29,7 +29,7 @@ fn chat_dir() -> Option<PathBuf> {
 }
 
 /// The project of the chat, wherever its session works now.
-fn store(cwd: &Path) -> Result<Store> {
+pub fn store(cwd: &Path) -> Result<Store> {
     Ok(Store::find(&return_file().unwrap_or_else(|| cwd.to_path_buf()))?)
 }
 

@@ -23,6 +23,9 @@ use std::time::SystemTime;
 
 /// The project's lasting approvals, under `.nanonities/`.
 const FILE: &str = "approvals.toml";
+/// Never asked: it only offers to move the user's line, and they can refuse.
+pub const SHIFT: &str = "n8s shift";
+
 const HEAD: &str = "# Kinds of command every chat may run without asking (alt+g).\n# `n8s approvals` lists them, `n8s approvals remove <kind>` takes one out.\n";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -143,7 +146,8 @@ impl Approvals {
         if !ask.questions.is_empty() || ask.personal || ask.always_asked.is_some() {
             return false;
         }
-        auto || (!ask.kinds.is_empty() && ask.kinds.iter().all(|k| self.commands.contains(k)))
+        auto || ask.command.as_deref().is_some_and(|c| c.trim() == SHIFT)
+            || (!ask.kinds.is_empty() && ask.kinds.iter().all(|k| self.commands.contains(k)))
     }
 }
 
@@ -1798,6 +1802,16 @@ mod tests {
             ..Ask::default()
         };
         assert!(!a.allows(&question, true) && !a.allows(&plan, true));
+        assert!(a.allows(&marked(&a, "n8s shift"), false));
+        for text in [
+            "n8s shift && ls",
+            "n8s shift; ls",
+            "n8s shift\nls",
+            "n8s shift > /etc/x",
+            "x n8s shift",
+        ] {
+            assert!(!a.allows(&marked(&a, text), false), "{text}");
+        }
         let edit = Ask {
             wants: "edit /p/a".into(),
             detail: "+ git push".into(),

@@ -56,6 +56,16 @@ pub enum HoldReason {
     /// A new subject, but its session has the line already: the scores came
     /// late.
     Late,
+    /// The same, found by the session's own agent, which ran `n8s shift`
+    /// instead of answering.
+    Agent,
+}
+
+impl HoldReason {
+    /// Whether the session has the line already, so that nothing is held back.
+    pub fn is_in_session(&self) -> bool {
+        matches!(self, HoldReason::Late | HoldReason::Agent)
+    }
 }
 
 /// What a line that was not refused becomes.
@@ -69,15 +79,13 @@ pub enum Accepted {
     HandingOff(HandingOff),
     /// It leaves the session that has it.
     Moved(String),
+    /// The same, and that session did not answer it.
+    Unanswered(String),
 }
 
 impl Offer {
     pub fn is_due(&self, now: u64) -> bool {
-        let wait = if self.reason == HoldReason::Late {
-            LATE_WAIT
-        } else {
-            WAIT
-        };
+        let wait = if self.reason.is_in_session() { LATE_WAIT } else { WAIT };
         u128::from(now.saturating_sub(self.since)) >= wait.as_millis()
     }
 
@@ -87,6 +95,7 @@ impl Offer {
             HoldReason::Budget => Accepted::HandingOff(HandingOff { line: self.line }),
             HoldReason::Split(plan) => Accepted::Split(self.line, plan),
             HoldReason::Late => Accepted::Moved(self.line),
+            HoldReason::Agent => Accepted::Unanswered(self.line),
         }
     }
 }
@@ -129,8 +138,10 @@ mod tests {
             [0, 5_000, 5_999, 6_000].map(|now| o.is_due(now)),
             [false, false, false, true]
         );
-        let late = offer(HoldReason::Late);
-        assert_eq!([6_000, 9_999, 10_000].map(|now| late.is_due(now)), [false, false, true]);
+        for reason in [HoldReason::Late, HoldReason::Agent] {
+            let late = offer(reason);
+            assert_eq!([6_000, 9_999, 10_000].map(|now| late.is_due(now)), [false, false, true]);
+        }
     }
 
     #[test]
@@ -144,6 +155,8 @@ mod tests {
             offer(HoldReason::Split(plan.clone())).accept(),
             Accepted::Split("go on".into(), plan)
         );
+        assert_eq!(offer(HoldReason::Late).accept(), Accepted::Moved("go on".into()));
+        assert_eq!(offer(HoldReason::Agent).accept(), Accepted::Unanswered("go on".into()));
         let handing_off = HandingOff { line: "go on".into() };
         assert_eq!(offer(HoldReason::Budget).accept(), Accepted::HandingOff(handing_off));
     }
