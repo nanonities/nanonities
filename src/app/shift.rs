@@ -106,6 +106,7 @@ pub(crate) fn bars(s: &Settings) -> ShiftCfg {
         other_margin: Some(s.other_margin),
         regroup_margin: Some(s.regroup_margin),
         unlike_below: Some(s.unlike_below),
+        regroup_top_below: Some(s.regroup_top_below),
         same_above_over_budget: Some(s.same_above_over_budget),
         place_above: Some(s.place_above),
         join_above: Some(s.join_above),

@@ -324,10 +324,10 @@ mod tests {
         let cfg = ShiftCfg::default();
         let leaves = |home, other| leaves(home, other, false, &cfg);
         assert!(!leaves(0.60, Some(0.95)), "alike enough here");
-        assert!(leaves(0.50, Some(0.65)));
-        assert!(!leaves(0.50, Some(0.55)), "not better enough there");
-        assert!(!leaves(0.50, None));
-        assert!(leaves(0.30, None));
+        assert!(leaves(0.56, Some(0.65)));
+        assert!(!leaves(0.56, Some(0.60)), "not better enough there");
+        assert!(!leaves(0.56, None));
+        assert!(leaves(0.50, None), "a project with one conversation has no other chat");
     }
 
     #[test]
