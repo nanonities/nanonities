@@ -26,6 +26,8 @@ pub const SERVER: &str = "n8s";
 pub const SOCKET_ENV: &str = "N8S_TMUX_SOCKET";
 pub const WORKSPACE: &str = "workspace";
 pub const SIDEBAR_WIDTH: u16 = 30;
+/// The same while it is hidden.
+pub const STRIP_WIDTH: u16 = 3;
 /// The timeline's share of the right side. A starting value; the border
 /// between it and the main area can be dragged.
 pub const TIMELINE_HEIGHT: &str = "50%";
@@ -43,6 +45,8 @@ pub const STATS: &str = "@n8s_stats";
 pub const KEYS: &str = "@n8s_keys";
 /// The global line on the status bar: a session option.
 pub const GLOBAL: &str = "@n8s_global";
+/// "1" while the left pane is hidden: a session option, for `tmux.conf`.
+pub const HIDDEN: &str = "@n8s_hidden";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Socket {
@@ -56,6 +60,10 @@ pub struct Tmux {
     pub socket: Socket,
     /// The project's tmux session.
     pub session: String,
+}
+
+fn sidebar_width(hidden: bool) -> u16 {
+    if hidden { STRIP_WIDTH } else { SIDEBAR_WIDTH }
 }
 
 /// One pane of the project's session, as tmux reports it.
@@ -355,7 +363,7 @@ impl Tmux {
     /// missing or dead sidebar, a missing main area or timeline, and what
     /// [`Tmux::tidy`] does. Removes an older n8s's prompt box. Sources
     /// `conf` each time, written to `conf_path`. The timeline is only there
-    /// if `above`.
+    /// if `above`; the left pane is a strip if `hidden`.
     pub fn ensure_workspace(
         &self,
         cwd: &Path,
@@ -363,6 +371,7 @@ impl Tmux {
         env: &[(String, String)],
         conf: (&Path, &str),
         above: bool,
+        hidden: bool,
     ) -> Result<Workspace> {
         let cwd = cwd.display().to_string();
         let with = |mut args: Vec<String>, argv: &[String]| {
@@ -425,7 +434,7 @@ impl Tmux {
             }
             Some(p) => p.id.clone(),
             None => {
-                let width = SIDEBAR_WIDTH.to_string();
+                let width = sidebar_width(hidden).to_string();
                 let args = vec![
                     "split-window",
                     "-hb",
@@ -486,11 +495,26 @@ impl Tmux {
             self.set(&pane, BUILD, &build)?;
             self.set(&pane, ROLE, "timeline")?;
         }
-        let width = SIDEBAR_WIDTH.to_string();
-        self.run(&["resize-pane", "-t", &sidebar_pane, "-x", &width])?;
-        let hook = format!("resize-pane -t {sidebar_pane} -x {width}");
-        self.run(&["set-hook", "-t", &self.session, "client-resized", &hook])?;
+        self.size_sidebar(&sidebar_pane, hidden)?;
         self.workspace()?.context("the workspace window is incomplete")
+    }
+
+    /// Gives the left pane its width, now and whenever the terminal is resized.
+    pub fn size_sidebar(&self, pane: &str, hidden: bool) -> Result<()> {
+        let width = sidebar_width(hidden).to_string();
+        self.set_session(HIDDEN, if hidden { "1" } else { "" })?;
+        let hook = format!("resize-pane -t {pane} -x {width}");
+        // Not `client-resized`, as an older n8s did: tmux 3.8 runs it before the
+        // panes have their new sizes.
+        self.run(&["set-hook", "-u", "-t", &self.session, "client-resized"])?;
+        if self
+            .run(&["set-hook", "-w", "-t", pane, "window-resized", &hook])
+            .is_err()
+        {
+            // tmux 3.2 does not have it.
+            self.run(&["set-hook", "-t", &self.session, "client-resized", &hook])?;
+        }
+        self.run(&["resize-pane", "-t", pane, "-x", &width]).map(drop)
     }
 
     fn run_owned(&self, args: Vec<String>) -> Result<String> {

@@ -5,6 +5,7 @@ use super::input::Action;
 use crate::app::ctx::Ctx;
 use crate::app::fallback::{self, Choice, Offer};
 use crate::app::home_pane;
+use crate::app::left;
 use crate::app::mode;
 use crate::app::monitor;
 use crate::app::run;
@@ -74,7 +75,7 @@ fn switch(store: &Store, offer: Offer) -> Receiver<Result<String>> {
 /// The keyboard goes back to the left pane, which keeps the place it came from.
 fn back(ctx: &Ctx) -> Result<()> {
     let Some(ws) = ctx.tmux.workspace()? else { return Ok(()) };
-    ctx.tmux.select(&ws.sidebar)?;
+    left::select(ctx)?;
     ctx.tmux.sign(&ws.sidebar, Verb::Pane, 0)
 }
 

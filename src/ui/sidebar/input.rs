@@ -49,6 +49,8 @@ pub enum Action {
     },
     /// Shows or hides the map above the timeline.
     Map,
+    /// Hides the pane to a strip, or shows it again.
+    Hide(bool),
     /// Opens or closes the statistics, in the map's place.
     Stats,
     /// Reads the texts and opens the filter with this in it.
@@ -74,6 +76,12 @@ impl App {
     pub(super) fn event(&mut self, e: Event, rows: &[Item], now: Instant) -> Action {
         match e {
             Event::Key(k) => return self.key(k, rows, now),
+            // The strip is one button.
+            Event::Mouse(m) if self.hidden => {
+                if m.kind == MouseEventKind::Down(MouseButton::Left) {
+                    return Action::Hide(false);
+                }
+            }
             Event::Mouse(m) => match m.kind {
                 MouseEventKind::Down(MouseButton::Left) => return self.click_at(m.column, m.row, rows),
                 MouseEventKind::ScrollDown => return self.wheel(rows, 1),
@@ -253,8 +261,11 @@ impl App {
         self.step(rows, by)
     }
 
-    /// A click anywhere: the map's button, the graph, else a row.
+    /// A click anywhere: the button that hides the pane, the map's button, the graph, else a row.
     pub(super) fn click_at(&mut self, x: u16, y: u16, rows: &[Item]) -> Action {
+        if self.hide.contains((x, y).into()) {
+            return Action::Hide(true);
+        }
         if let Some(m) = self.menu.take()
             && let Some(p) = m.click(x, y)
         {

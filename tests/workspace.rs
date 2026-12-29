@@ -117,6 +117,7 @@ fn the_sidebar_drives_the_workspace() {
         "M-H",
         "M-S",
         "M-S-PPage",
+        "M-B",
     ] {
         assert!(keys.contains(&format!(" {k} ")), "{k} in {keys}");
     }

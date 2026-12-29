@@ -24,6 +24,7 @@ use crate::domain::activity::Run;
 use crate::domain::clock;
 use crate::domain::config::Settings;
 use crate::domain::nitty::NittyId;
+use crate::store::left_hidden;
 use crate::store::oversize::oversize;
 use crate::store::selected;
 use crate::ui::band;
@@ -283,6 +284,7 @@ impl<'a> Pane<'a> {
         self.sampler.tick(&self.watched, store);
         self.app.moving.clone_from(&self.sampler.traffic);
         self.app.readings.clone_from(&self.sampler.readings);
+        self.app.hidden = left_hidden::is_hidden(store);
         self.app.map = band::has_map(store);
         self.app.stats = band::has_stats(store);
         self.app.frame = (self.opened.elapsed().as_millis() / FRAME.as_millis()) as usize;

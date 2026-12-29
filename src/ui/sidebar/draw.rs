@@ -3,6 +3,7 @@
 use super::tree::{Entry, Stop};
 use super::{App, Kind, Spot, What};
 use crate::app::rows::Item;
+use crate::app::tmux::STRIP_WIDTH;
 use crate::domain::nitty::{NittyId, State};
 use crate::domain::search::Field;
 use crate::domain::text::{self, truncate};
@@ -25,6 +26,12 @@ pub(super) const TURN: usize = 4;
 
 pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     let area = f.area();
+    // How many chats cannot go on: first of all, whatever is scrolled.
+    let blocked = rows.iter().filter(|r| r.mark() == "!").count();
+    app.hide = Rect::default();
+    if app.hidden {
+        return draw_strip(f, blocked, area);
+    }
     let input_height = app.input.as_ref().map_or(0, |i| {
         let width = area.width.max(1) as usize;
         2 + text::wrap(&format!("{}▏", i.text), width)
@@ -64,9 +71,12 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
     } else {
         Style::default().dim()
     };
-    let mark = if app.focused { "\u{258c} " } else { "  " };
-    // How many chats cannot go on: first of all, whatever is scrolled.
-    let blocked = match rows.iter().filter(|r| r.mark() == "!").count() {
+    let mark = if app.focused { "\u{258c}« " } else { " « " };
+    app.hide = Rect {
+        width: head.width.min(STRIP_WIDTH),
+        ..head
+    };
+    let blocked = match blocked {
         0 => String::new(),
         n => format!(" ! {n} "),
     };
@@ -116,6 +126,16 @@ pub fn draw(f: &mut Frame, app: &mut App, rows: &[Item], project: &str) {
         Style::default().dark_gray()
     };
     f.render_widget(Paragraph::new(help).style(hint), keys);
+}
+
+/// The pane while it is hidden: the button that shows it, and under it how
+/// many chats cannot go on.
+fn draw_strip(f: &mut Frame, blocked: usize, area: Rect) {
+    let mut lines = vec![Line::from(" » ".bold())];
+    if blocked > 0 {
+        lines.push(Line::from(format!("!{:<2}", blocked.min(99)).red().bold().reversed()));
+    }
+    f.render_widget(Paragraph::new(lines), area);
 }
 
 /// One line per chat waiting for a lock; the last one counts the rest.

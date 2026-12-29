@@ -891,7 +891,7 @@ fn a_chat_at_work_says_what_moves_and_its_mark_rests_with_it() {
 fn a_blocked_chat_is_red_and_counted_on_top() {
     let mut rows: Vec<Item> = (1..=3).map(|i| item(NittyId(i), None, 1, State::Open, 0)).collect();
     let mut app = App::default();
-    assert_eq!(screen(&mut app, &rows, 20)[0].trim_end(), "  proj");
+    assert_eq!(screen(&mut app, &rows, 20)[0].trim_end(), " « proj");
     (rows[0].waiting, rows[0].asks) = (true, true);
     (rows[2].waiting, rows[2].asks) = (true, true);
     (rows[1].waiting, rows[1].question) = (true, Some("which?".into()));
@@ -1564,4 +1564,46 @@ fn a_waiting_line_is_no_news_and_hides_none() {
     app.tell_waiting(says("67: over budget"));
     app.tell_waiting(None);
     assert_eq!((app.status.as_str(), app.is_unread()), ("", false), "it waits no more");
+}
+
+#[test]
+fn hidden_the_pane_is_a_strip_that_is_one_button() {
+    let mut rows: Vec<Item> = (1..=3)
+        .map(|i| item(NittyId(i), None, 1, State::Open, u64::from(i)))
+        .collect();
+    let mut app = App {
+        cursor: Some(NittyId(3)),
+        ..App::default()
+    };
+    let now = Instant::now();
+    let click = |x, y| {
+        Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: x,
+            row: y,
+            modifiers: KeyModifiers::NONE,
+        })
+    };
+    assert!(screen(&mut app, &rows, 11)[0].starts_with(" « proj"));
+    assert_eq!(app.event(click(1, 0), &rows, now), Action::Hide(true));
+    assert_eq!(app.event(click(3, 0), &rows, now), Action::None);
+    app.focused = true;
+    assert!(screen(&mut app, &rows, 11)[0].starts_with("▌« proj"));
+    assert_eq!(app.event(Event::Key(sign(Verb::Bar)), &rows, now), Action::Hide(true));
+
+    app.hidden = true;
+    let strip = |app: &mut App, rows: &[Item]| -> Vec<String> {
+        let s = screen(app, rows, 11);
+        s.iter().map(|l| l.trim_end().to_string()).collect()
+    };
+    let s = strip(&mut app, &rows);
+    assert!(s[0] == " »" && s[1..].iter().all(String::is_empty), "{s:?}");
+    (rows[0].waiting, rows[0].asks) = (true, true);
+    (rows[1].waiting, rows[1].asks) = (true, true);
+    assert_eq!(strip(&mut app, &rows)[..3], [" »", "!2", ""]);
+    // Anywhere on it, also where a row was.
+    for y in [0, 1, 3, 10] {
+        assert_eq!(app.event(click(1, y), &rows, now), Action::Hide(false));
+    }
+    assert_eq!(app.event(Event::Key(sign(Verb::Bar)), &rows, now), Action::Hide(false));
 }

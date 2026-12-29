@@ -172,6 +172,9 @@ pub struct App {
     /// What each line of the list as last drawn selects; none on a section's
     /// heading or a blank line.
     lines: Vec<Option<Spot>>,
+    /// The pane is a strip, and where the button that hides it was last drawn.
+    pub hidden: bool,
+    hide: Rect,
     /// The map is on, and where its button was last drawn.
     pub map: bool,
     button: Rect,
@@ -223,6 +226,8 @@ impl Default for App {
             offset: 0,
             list_top: 0,
             lines: Vec::new(),
+            hidden: false,
+            hide: Rect::default(),
             map: false,
             button: Rect::default(),
             stats: false,
