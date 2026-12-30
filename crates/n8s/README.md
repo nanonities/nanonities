@@ -8,7 +8,7 @@ subject each.
 cargo install n8s --locked
 ```
 
-You also need tmux, and pi or Claude Code, installed and logged in. How to use
+You also need tmux, and pi, Claude Code or Codex, installed and logged in. How to use
 it is in the
 [README of nanonities](https://github.com/nanonities/nanonities#readme).
 

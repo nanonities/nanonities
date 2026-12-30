@@ -9,9 +9,18 @@ again. The usual remedy is manual: notice that the subject changed, ask for a
 handoff, clear, paste. n8s does that for you: a new subject gets a new session
 with a small context, and the sessions are arranged as a tree of chats.
 
-n8s is not an agent. It runs [pi](https://pi.dev) or
-[Claude Code](https://claude.com/claude-code) as they are, with your login,
-models and tools.
+Building with an agent is a continuous brainstorm. We compared the prompts of
+our own conversations by meaning, with embeddings, and they have the shape of a
+mind map: some prompts go on from the one before, some branch off beside it,
+some start a subject of their own. So n8s is a mind map that draws itself. You
+never say whether the next node is a child or a sibling: before a prompt is
+sent, a small embedding model on your machine (currently Qwen3) finds where it
+belongs, and the context stays small.
+
+n8s is not an agent. It runs [pi](https://pi.dev),
+[Claude Code](https://claude.com/claude-code) or
+[Codex](https://github.com/openai/codex) as they are, with your login, models
+and tools. Codex support is new, and works best with `headless = true`.
 
 **Status:** early. It is developed and tested on Linux. macOS is untested, and
 the network marks and the memory figures need Linux.
@@ -39,7 +48,7 @@ the network marks and the memory figures need Linux.
 
 ## Install
 
-You need a recent stable Rust, tmux, and pi or Claude Code, installed and
+You need a recent stable Rust, tmux, and pi, Claude Code or Codex, installed and
 logged in.
 
 ```sh

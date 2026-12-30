@@ -1,2 +1,2 @@
 # Builds, then restarts this project's workspace.
-cd /home/v/nanonities && cargo build && sh ./restart.sh
+cd "$(dirname "$(readlink -f "$0")")" && cargo build && sh ./restart.sh
