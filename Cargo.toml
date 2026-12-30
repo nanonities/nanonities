@@ -6,7 +6,7 @@ default-members = ["."]
 
 [package]
 name = "nanonities"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "A tree of short LLM agent sessions: one subject per session, a return to continue from"
 license = "MIT OR Apache-2.0"
